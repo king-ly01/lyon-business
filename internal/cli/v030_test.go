@@ -1274,7 +1274,7 @@ func TestV030AutoCompactionE2E(t *testing.T) {
 		t.Errorf("summarizer request must be a plain completion: tools=%v model=%v", summarizer["tools"], summarizer["model"])
 	}
 	smsgs := v030Messages(t, summarizer)
-	if len(smsgs) != 2 || smsgs[0].Role != "system" || smsgs[0].Content != "Summarize the earlier conversation concisely. Preserve decisions, constraints, file paths, and open tasks." || smsgs[1].Role != "user" {
+	if len(smsgs) != 2 || smsgs[0].Role != "system" || smsgs[0].Content != "Summarize the earlier conversation concisely using bullet points (<= 400 words). Preserve decisions, constraints, file paths, and open tasks." || smsgs[1].Role != "user" {
 		t.Fatalf("summarizer request shape: %+v", smsgs)
 	}
 	transcript := smsgs[1].Content
@@ -1446,7 +1446,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.4.4"},
+		"clientInfo": map[string]any{"name": "lyonex", "version": "0.4.5"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{

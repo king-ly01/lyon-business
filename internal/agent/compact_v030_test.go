@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/king-ly01/lyonex/internal/model"
@@ -1191,4 +1192,392 @@ func TestRunTurnContinuesWhenAutoCompactSummarizerFails(t *testing.T) {
 	if e.Messages[len(e.Messages)-2].Content != "keep going" {
 		t.Errorf("user message missing from history: %+v", e.Messages[len(e.Messages)-2])
 	}
+}
+
+func TestTrimBytesHeadTailAndPrepareCompactOlder(t *testing.T) {
+	isolateAgentTest(t)
+
+	t.Run("trimBytesHeadTail respects byte limit and valid UTF-8", func(t *testing.T) {
+		for _, maxBytes := range []int{-5, 0, 1, 2, 3, 4, 25, 28, 31, 64, 256, 512} {
+			for _, input := range []string{
+				"",
+				"short",
+				strings.Repeat("a", 1024),
+				"HEAD-" + strings.Repeat("漢", 400) + "-TAIL",
+				"HEAD-" + strings.Repeat("😀", 300) + "-TAIL",
+				"mix-" + strings.Repeat("µ漢😀a", 200) + "-end",
+			} {
+				got := trimBytesHeadTail(input, maxBytes)
+				if maxBytes <= 0 {
+					if got != "" {
+						t.Fatalf("trimBytesHeadTail(..., %d) = %q, want empty", maxBytes, got)
+					}
+					continue
+				}
+				if len(got) > maxBytes {
+					t.Fatalf("limit %d: len(out) = %d > %d", maxBytes, len(got), maxBytes)
+				}
+				if !utf8.ValidString(got) {
+					t.Fatalf("limit %d: invalid UTF-8 output %q", maxBytes, got)
+				}
+				if len(input) <= maxBytes && got != input {
+					t.Fatalf("limit %d: short input changed from %q to %q", maxBytes, input, got)
+				}
+			}
+		}
+	})
+
+	t.Run("prepareCompactOlder shrinks bulky payloads without mutating history", func(t *testing.T) {
+		hugeASCIITool := "ASCII_HEAD:" + strings.Repeat("A", 50*1024) + ":ASCII_TAIL"
+		hugeCJKTool := "CJK_HEAD:" + strings.Repeat("漢", 20*1024) + ":CJK_TAIL"
+		hugeArgsASCII := `{"path":"big.txt","payload":"` + strings.Repeat("X", 10*1024) + `"}`
+		hugeArgsCJK := `{"query":"` + strings.Repeat("龍", 4*1024) + `"}`
+		hugeImageURL := "data:image/png;base64," + strings.Repeat("B", 16*1024)
+
+		orig := []model.Message{
+			{
+				Role:             "user",
+				Content:          "inspect files and images",
+				ReasoningContent: strings.Repeat("R", 4096),
+				LyonThinking:     strings.Repeat("T", 4096),
+				LyonElapsedMS:    1234,
+				ContentParts: []model.ContentPart{
+					{Type: "text", Text: "look at this"},
+					{Type: "image_url", ImageURL: &model.ImageURL{URL: hugeImageURL, Detail: "high"}},
+				},
+			},
+			{
+				Role:             "assistant",
+				ReasoningContent: "secret chain of thought",
+				LyonThinking:     "local thinking",
+				LyonElapsedMS:    999,
+				ToolCalls: []model.ToolCall{
+					makeToolCall("c1", "write_file", hugeArgsASCII),
+					makeToolCall("c2", "search_cjk", hugeArgsCJK),
+				},
+			},
+			{Role: "tool", ToolCallID: "c1", Name: "write_file", Content: hugeASCIITool},
+			{Role: "tool", ToolCallID: "c2", Name: "search_cjk", Content: hugeCJKTool},
+		}
+
+		// Snapshot original fields to assert non-mutation.
+		origTool0 := orig[2].Content
+		origTool1 := orig[3].Content
+		origArg0 := orig[1].ToolCalls[0].Function.Arguments
+		origArg1 := orig[1].ToolCalls[1].Function.Arguments
+		origReasoning := orig[0].ReasoningContent
+		origThinking := orig[0].LyonThinking
+		origImageURL := orig[0].ContentParts[1].ImageURL.URL
+
+		prepared := prepareCompactOlder(orig)
+		if len(prepared) != len(orig) {
+			t.Fatalf("prepared len = %d, want %d", len(prepared), len(orig))
+		}
+
+		// Original messages and nested slices must stay completely untouched.
+		if orig[2].Content != origTool0 || orig[3].Content != origTool1 ||
+			orig[1].ToolCalls[0].Function.Arguments != origArg0 ||
+			orig[1].ToolCalls[1].Function.Arguments != origArg1 ||
+			orig[0].ReasoningContent != origReasoning ||
+			orig[0].LyonThinking != origThinking ||
+			orig[0].ContentParts[1].ImageURL == nil ||
+			orig[0].ContentParts[1].ImageURL.URL != origImageURL {
+			t.Fatal("prepareCompactOlder mutated caller message slice")
+		}
+
+		// Prepared tool outputs bounded strictly <= 512 bytes and valid UTF-8.
+		for _, idx := range []int{2, 3} {
+			got := prepared[idx].Content
+			if len(got) > compactToolOutputMaxBytes {
+				t.Errorf("prepared[%d].Content len = %d, want <= %d", idx, len(got), compactToolOutputMaxBytes)
+			}
+			if !utf8.ValidString(got) {
+				t.Errorf("prepared[%d].Content is not valid UTF-8", idx)
+			}
+		}
+
+		// Prepared tool call arguments bounded strictly <= 256 bytes and valid UTF-8.
+		for j, tc := range prepared[1].ToolCalls {
+			if len(tc.Function.Arguments) > compactToolCallArgsMaxBytes {
+				t.Errorf("prepared[1].ToolCalls[%d].Arguments len = %d, want <= %d", j, len(tc.Function.Arguments), compactToolCallArgsMaxBytes)
+			}
+			if !utf8.ValidString(tc.Function.Arguments) {
+				t.Errorf("prepared[1].ToolCalls[%d].Arguments is not valid UTF-8", j)
+			}
+		}
+
+		// Heavy local/multimodal fields stripped cleanly.
+		for i, m := range prepared {
+			if m.ReasoningContent != "" || m.LyonThinking != "" || m.LyonElapsedMS != 0 {
+				t.Errorf("prepared[%d] retained reasoning/thinking bloat: %+v", i, m)
+			}
+		}
+		if len(prepared[0].ContentParts) != 2 || prepared[0].ContentParts[1].ImageURL != nil ||
+			prepared[0].ContentParts[1].Type != "text" || prepared[0].ContentParts[1].Text != "[image]" {
+			t.Errorf("image part not replaced cleanly: %+v", prepared[0].ContentParts)
+		}
+
+		// Rendered transcript keeps CJK tool output <= 512 bytes rather than inflating via 200-rune limit.
+		cjkLine := messageLine(prepared[3])
+		if len(cjkLine) > compactToolOutputMaxBytes || !utf8.ValidString(cjkLine) {
+			t.Errorf("rendered CJK tool line len = %d (valid=%t), want <= %d", len(cjkLine), utf8.ValidString(cjkLine), compactToolOutputMaxBytes)
+		}
+		directCJKLine := messageLine(model.Message{Role: "tool", Content: hugeCJKTool})
+		if len(directCJKLine) > compactToolOutputMaxBytes || !utf8.ValidString(directCJKLine) {
+			t.Errorf("direct messageLine on CJK tool output len = %d (valid=%t), want <= %d", len(directCJKLine), utf8.ValidString(directCJKLine), compactToolOutputMaxBytes)
+		}
+	})
+
+	t.Run("compaction request shrinks older payloads and keeps recent memory intact", func(t *testing.T) {
+		hugeOlderTool := "OLD_HEAD:" + strings.Repeat("漢", 20*1024) + ":OLD_TAIL"
+		hugeOlderArgs := `{"data":"` + strings.Repeat("龍", 4*1024) + `"}`
+		hugeRecentTool := "RECENT_HEAD:" + strings.Repeat("Z", 50*1024) + ":RECENT_TAIL"
+
+		orig := []model.Message{
+			{Role: "user", Content: "step 1"},
+			{Role: "assistant", ToolCalls: []model.ToolCall{makeToolCall("old_1", "big_tool", hugeOlderArgs)}},
+			{Role: "tool", ToolCallID: "old_1", Name: "big_tool", Content: hugeOlderTool},
+			{Role: "user", Content: "step 2"},
+			{Role: "assistant", Content: "ack"},
+			{Role: "assistant", ToolCalls: []model.ToolCall{makeToolCall("rec_1", "read_file", `{"path":"recent.txt"}`)}},
+			{Role: "tool", ToolCallID: "rec_1", Name: "read_file", Content: hugeRecentTool},
+			{Role: "user", Content: "recent q"},
+			{Role: "assistant", Content: "recent a"},
+		}
+		split := splitRecentIndex(orig)
+		if split != 5 {
+			t.Fatalf("splitRecentIndex = %d, want 5", split)
+		}
+
+		fs := newFakeServer(t, respondChat("- compacted bullets", "", nil, model.Usage{}))
+		e := &Engine{
+			Client:   fs.client(),
+			Model:    "mock-model",
+			Messages: cloneMessages(orig),
+		}
+		before, after, err := e.Compact(context.Background())
+		if err != nil {
+			t.Fatalf("Compact: %v", err)
+		}
+		if before != len(orig) || after != 1+(len(orig)-split) {
+			t.Fatalf("before=%d after=%d, want %d/%d", before, after, len(orig), 1+(len(orig)-split))
+		}
+		if fs.callCount() != 1 {
+			t.Fatalf("calls = %d, want 1", fs.callCount())
+		}
+
+		rawBody := fs.requestBody(0)
+		if !utf8.Valid(rawBody) {
+			t.Fatal("compaction request body is not valid UTF-8")
+		}
+		body := decodeRequest(t, rawBody)
+		msgs, ok := body["messages"].([]any)
+		if !ok || len(msgs) != 2 {
+			t.Fatalf("unexpected summarizer messages: %#v", body["messages"])
+		}
+		sysMsg := msgs[0].(map[string]any)["content"].(string)
+		if !strings.HasPrefix(sysMsg, "Summarize the earlier conversation concisely") || !strings.Contains(sysMsg, "<= 400 words") {
+			t.Errorf("unexpected compaction system prompt: %q", sysMsg)
+		}
+		userMsg := msgs[1].(map[string]any)["content"].(string)
+		if strings.Contains(userMsg, strings.Repeat("龍", 20)) {
+			t.Errorf("compaction request leaked huge 10KiB tool_calls arguments")
+		}
+		for _, line := range strings.Split(userMsg, "\n") {
+			if strings.HasPrefix(line, "tool: ") {
+				payload := strings.TrimPrefix(line, "tool: ")
+				if len(payload) > compactToolOutputMaxBytes {
+					t.Errorf("summarizer tool line payload = %d bytes, want <= %d", len(payload), compactToolOutputMaxBytes)
+				}
+			}
+		}
+
+		// Recent bulky message in e.Messages must remain untouched in memory.
+		if e.Messages[2].Content != hugeRecentTool {
+			t.Errorf("recent tool output in memory was altered (len=%d, want=%d)", len(e.Messages[2].Content), len(hugeRecentTool))
+		}
+		if !reflect.DeepEqual(e.Messages[1:], orig[split:]) {
+			t.Errorf("recent messages altered after compaction")
+		}
+	})
+}
+
+func TestCompactionPromptAndResponsesPromptCacheKey(t *testing.T) {
+	isolateAgentTest(t)
+
+	fs := newFakeServer(t, func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"- bullet summary\"}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":4,\"output_tokens\":2,\"total_tokens\":6}}}\n\n")
+	})
+	client := fs.client()
+	client.API = "responses"
+
+	e := &Engine{
+		Client:    client,
+		Model:     "gpt-5.2",
+		SessionID: "sess-compact-cache",
+		Messages:  makeMessages(8),
+	}
+	before, after, err := e.Compact(context.Background())
+	if err != nil {
+		t.Fatalf("Compact: %v", err)
+	}
+	if before != 8 || after != 5 || e.Messages[0].Content != "- bullet summary" {
+		t.Fatalf("unexpected compaction result: before=%d after=%d summary=%q", before, after, e.Messages[0].Content)
+	}
+	if fs.callCount() != 1 {
+		t.Fatalf("calls = %d, want 1", fs.callCount())
+	}
+	body := decodeRequest(t, fs.requestBody(0))
+	if got := body["prompt_cache_key"]; got != "lyonex:sess-compact-cache" {
+		t.Errorf("prompt_cache_key = %#v, want %q", got, "lyonex:sess-compact-cache")
+	}
+	instructions, _ := body["instructions"].(string)
+	if !strings.HasPrefix(instructions, "Summarize the earlier conversation concisely") ||
+		!strings.Contains(instructions, "bullet points (<= 400 words)") {
+		t.Errorf("instructions = %q", instructions)
+	}
+}
+
+func TestCompactTimeoutFastFallback(t *testing.T) {
+	isolateAgentTest(t)
+
+	if DefaultCompactTimeout != 45*time.Second {
+		t.Fatalf("DefaultCompactTimeout = %v, want 45s", DefaultCompactTimeout)
+	}
+	if got := (&Engine{}).compactTimeout(); got != 45*time.Second {
+		t.Fatalf("default compactTimeout() = %v, want 45s", got)
+	}
+	if got := (&Engine{CompactTimeout: -5 * time.Second}).compactTimeout(); got != 45*time.Second {
+		t.Fatalf("negative compactTimeout() = %v, want 45s", got)
+	}
+	if got := (&Engine{CompactTimeout: 50 * time.Millisecond}).compactTimeout(); got != 50*time.Millisecond {
+		t.Fatalf("configured compactTimeout() = %v, want 50ms", got)
+	}
+
+	hangingHandler := func(_ http.ResponseWriter, r *http.Request, _ []byte) {
+		<-r.Context().Done()
+	}
+
+	t.Run("maybeAutoCompact and RunTurn fall back rapidly on hanging summarizer", func(t *testing.T) {
+		orig := prunableHistory(5000)
+		fs := newFakeServer(t,
+			hangingHandler,
+			respondChat("Turn succeeded after timeout fallback.", "", nil, model.Usage{}),
+		)
+		// Enable default retry budget (6) to prove timeout + CloneWithMaxRetries does not stall.
+		client := fs.client()
+		client.MaxRetries = model.DefaultMaxRetries
+		client.RetryBaseDelay = 200 * time.Millisecond
+
+		e := &Engine{
+			Client:            client,
+			Model:             "mock-model",
+			Messages:          cloneMessages(orig),
+			AutoCompactTokens: 1500,
+			CompactTimeout:    50 * time.Millisecond,
+		}
+		start := time.Now()
+		res, err := e.RunTurn(context.Background(), "continue", Hooks{})
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("RunTurn failed on summarizer timeout: %v", err)
+		}
+		if res.Response != "Turn succeeded after timeout fallback." {
+			t.Fatalf("Response = %q", res.Response)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("RunTurn with timed-out summarizer took %v, want < 500ms", elapsed)
+		}
+		if fs.callCount() != 2 {
+			t.Fatalf("callCount = %d, want 2 (1 timed-out compact + 1 turn)", fs.callCount())
+		}
+		if !strings.HasPrefix(e.Messages[2].Content, "[pruned earlier tool output") {
+			t.Errorf("oldest tool output was not pruned after timeout: %q", e.Messages[2].Content)
+		}
+	})
+
+	t.Run("maybeAutoCompact falls back to deterministic summary when pruning insufficient", func(t *testing.T) {
+		orig := prunableHistory(5000)
+		fs := newFakeServer(t, hangingHandler)
+		e := &Engine{
+			Client:           fs.client(),
+			Model:            "mock-model",
+			Messages:         cloneMessages(orig),
+			AutoCompactChars: 10,
+			CompactTimeout:   50 * time.Millisecond,
+		}
+		start := time.Now()
+		e.maybeAutoCompact(context.Background())
+		elapsed := time.Since(start)
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("maybeAutoCompact took %v, want < 500ms", elapsed)
+		}
+		if len(e.Messages) != 5 || e.Messages[0].Role != "system" || !strings.Contains(e.Messages[0].Content, "compacted") {
+			t.Fatalf("expected deterministic fallback after timeout, got %+v", e.Messages)
+		}
+	})
+
+	t.Run("manual Compact falls back rapidly to deterministic summary", func(t *testing.T) {
+		orig := prunableHistory(5000)
+		fs := newFakeServer(t, hangingHandler)
+		client := fs.client()
+		client.MaxRetries = model.DefaultMaxRetries
+
+		e := &Engine{
+			Client:         client,
+			Model:          "mock-model",
+			Messages:       cloneMessages(orig),
+			CompactTimeout: 50 * time.Millisecond,
+		}
+		start := time.Now()
+		before, after, err := e.Compact(context.Background())
+		elapsed := time.Since(start)
+		if err != nil {
+			t.Fatalf("Compact failed on summarizer timeout: %v", err)
+		}
+		if elapsed >= 500*time.Millisecond {
+			t.Fatalf("Compact took %v, want < 500ms", elapsed)
+		}
+		if before != 13 || after != 5 || e.Messages[0].Role != "system" || !strings.Contains(e.Messages[0].Content, "compacted") {
+			t.Fatalf("unexpected fallback result: before=%d after=%d summary=%+v", before, after, e.Messages[0])
+		}
+		if fs.callCount() != 1 {
+			t.Fatalf("callCount = %d, want 1", fs.callCount())
+		}
+	})
+
+	t.Run("transient 503 retries at most once on summarizer", func(t *testing.T) {
+		fs := newFakeServer(t,
+			func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				http.Error(w, "busy", http.StatusServiceUnavailable)
+			},
+			func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				http.Error(w, "still busy", http.StatusServiceUnavailable)
+			},
+		)
+		client := fs.client()
+		client.MaxRetries = model.DefaultMaxRetries
+		client.RetryBaseDelay = time.Millisecond
+
+		e := &Engine{
+			Client:   client,
+			Model:    "mock-model",
+			Messages: makeMessages(8),
+		}
+		before, after, err := e.Compact(context.Background())
+		if err != nil {
+			t.Fatalf("Compact: %v", err)
+		}
+		if before != 8 || after != 5 || !strings.Contains(e.Messages[0].Content, "compacted") {
+			t.Fatalf("unexpected fallback result: before=%d after=%d msg=%+v", before, after, e.Messages[0])
+		}
+		if fs.callCount() != 2 {
+			t.Fatalf("callCount = %d, want 2 (1 initial + 1 capped retry)", fs.callCount())
+		}
+		if client.MaxRetries != model.DefaultMaxRetries {
+			t.Errorf("original client MaxRetries mutated to %d", client.MaxRetries)
+		}
+	})
 }

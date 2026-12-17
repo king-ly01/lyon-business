@@ -101,6 +101,7 @@ type Engine struct {
 	MaxToolCallsOverride int
 	AutoCompactChars     int
 	AutoCompactTokens    int
+	CompactTimeout       time.Duration
 
 	// modelMu guards live changes to Client, Model and ReasoningEffort.
 	modelMu         sync.RWMutex

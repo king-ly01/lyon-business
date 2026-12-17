@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -39,6 +40,13 @@ const (
 	// prunedToolBodyChars is the head/tail excerpt kept when an earlier tool
 	// body is pruned after a summarizer failure.
 	prunedToolBodyChars = 200
+
+	compactToolOutputMaxBytes   = 512
+	compactToolCallArgsMaxBytes = 256
+
+	// DefaultCompactTimeout bounds each model-based compaction request before
+	// falling back to local pruning or deterministic summarization.
+	DefaultCompactTimeout = 45 * time.Second
 )
 
 // TrimHeadTail bounds s to at most maxChars runes while keeping the beginning
@@ -77,6 +85,65 @@ func TrimHeadTail(s string, maxChars int) string {
 		tail -= size
 	}
 	return s[:head] + marker + s[tail:]
+}
+
+// trimBytesHeadTail bounds s to at most maxBytes bytes while keeping valid
+// UTF-8 rune boundaries at the beginning and end of the text.
+func trimBytesHeadTail(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	keepBudget := maxBytes
+	for {
+		headEnd := utf8PrefixBound(s, keepBudget/2)
+		tailStart := utf8SuffixBound(s, keepBudget-keepBudget/2)
+		if tailStart < headEnd {
+			tailStart = headEnd
+		}
+		kept := headEnd + (len(s) - tailStart)
+		marker := fmt.Sprintf("\n...[truncated %d bytes]...\n", len(s)-kept)
+		if kept+len(marker) <= maxBytes {
+			return s[:headEnd] + marker + s[tailStart:]
+		}
+		keepBudget = maxBytes - len(marker)
+		if keepBudget < 0 {
+			return s[:utf8PrefixBound(s, maxBytes)]
+		}
+	}
+}
+
+func utf8PrefixBound(s string, maxBytes int) int {
+	if maxBytes <= 0 {
+		return 0
+	}
+	if maxBytes >= len(s) {
+		return len(s)
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return i
+}
+
+func utf8SuffixBound(s string, maxBytes int) int {
+	if maxBytes <= 0 {
+		return len(s)
+	}
+	if maxBytes >= len(s) {
+		return 0
+	}
+	i := len(s) - maxBytes
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return i
 }
 
 // EstimateTokens approximates the prompt tokens needed for msgs: each rune in
@@ -380,20 +447,70 @@ func CompactionReasoningEffort(modelID string) string {
 	return "none"
 }
 
+func (e *Engine) compactTimeout() time.Duration {
+	if e != nil && e.CompactTimeout > 0 {
+		return e.CompactTimeout
+	}
+	return DefaultCompactTimeout
+}
+
+// prepareCompactOlder clones older and shrinks bulky tool outputs, tool call
+// arguments, reasoning, local thinking, and image payloads before constructing
+// the compaction prompt without mutating the caller's message slice.
+func prepareCompactOlder(older []model.Message) []model.Message {
+	if len(older) == 0 {
+		return nil
+	}
+	prepared := make([]model.Message, len(older))
+	for i, m := range older {
+		m.ReasoningContent = ""
+		m.ReasoningSource = ""
+		m.LyonThinking = ""
+		m.LyonElapsedMS = 0
+		if m.Role == "tool" && len(m.Content) > compactToolOutputMaxBytes {
+			m.Content = trimBytesHeadTail(m.Content, compactToolOutputMaxBytes)
+		}
+		if len(m.ToolCalls) > 0 {
+			calls := make([]model.ToolCall, len(m.ToolCalls))
+			for j, tc := range m.ToolCalls {
+				if len(tc.Function.Arguments) > compactToolCallArgsMaxBytes {
+					tc.Function.Arguments = trimBytesHeadTail(tc.Function.Arguments, compactToolCallArgsMaxBytes)
+				}
+				calls[j] = tc
+			}
+			m.ToolCalls = calls
+		}
+		if len(m.ContentParts) > 0 {
+			parts := make([]model.ContentPart, len(m.ContentParts))
+			for j, cp := range m.ContentParts {
+				if cp.Type == "image_url" || cp.ImageURL != nil {
+					parts[j] = model.ContentPart{Type: "text", Text: "[image]"}
+					continue
+				}
+				parts[j] = cp
+			}
+			m.ContentParts = parts
+		}
+		prepared[i] = m
+	}
+	return prepared
+}
+
 func (e *Engine) summarizeWithModel(ctx context.Context, older []model.Message) string {
-	transcript := formatTranscript(older)
 	client := e.CurrentClient()
 	if client == nil {
 		return ""
 	}
+	transcript := formatTranscript(prepareCompactOlder(older))
 	modelID := e.CurrentModel()
 	req := model.ChatRequest{
 		Model:           modelID,
+		SessionID:       e.SessionID,
 		ReasoningEffort: CompactionReasoningEffort(modelID),
 		Messages: []model.Message{
 			{
 				Role:    "system",
-				Content: "Summarize the earlier conversation concisely. Preserve decisions, constraints, file paths, and open tasks.",
+				Content: "Summarize the earlier conversation concisely using bullet points (<= 400 words). Preserve decisions, constraints, file paths, and open tasks.",
 			},
 			{
 				Role:    "user",
@@ -401,7 +518,11 @@ func (e *Engine) summarizeWithModel(ctx context.Context, older []model.Message) 
 			},
 		},
 	}
-	resp, err := client.StreamChat(ctx, req, nil)
+	compactCtx, cancel := context.WithTimeout(ctx, e.compactTimeout())
+	defer cancel()
+
+	summarizeClient := client.CloneWithMaxRetries(min(client.MaxRetries, 1))
+	resp, err := summarizeClient.StreamChat(compactCtx, req, nil)
 	if err != nil || resp == nil {
 		return ""
 	}
@@ -442,7 +563,11 @@ func messageLine(m model.Message) string {
 		text = "tool_calls: " + strings.Join(names, ", ")
 	}
 	text = strings.Join(strings.Fields(text), " ")
-	return TrimHeadTail(text, transcriptLineChars)
+	line := TrimHeadTail(text, transcriptLineChars)
+	if m.Role == "tool" && len(line) > compactToolOutputMaxBytes {
+		line = trimBytesHeadTail(line, compactToolOutputMaxBytes)
+	}
+	return line
 }
 
 func deterministicSummary(older []model.Message) string {
