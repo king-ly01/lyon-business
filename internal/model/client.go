@@ -49,7 +49,7 @@ func (e *APIError) Error() string {
 }
 
 // ErrTruncatedStream indicates an upstream SSE stream ended prematurely without
-// a terminal completion marker or usable assistant output.
+// a terminal completion marker or completed status.
 var ErrTruncatedStream = errors.New("upstream SSE stream truncated before completion")
 
 const DefaultMaxRetries = 6
@@ -323,13 +323,78 @@ func isRetryableStreamErr(err error) bool {
 }
 
 func checkTruncatedStream(sawTerminal bool, content, reasoning string, toolCalls []ToolCall, markerDesc string) error {
-	if sawTerminal || content != "" || len(toolCalls) > 0 {
+	if sawTerminal {
 		return nil
 	}
-	if reasoning != "" {
-		return fmt.Errorf("%w: received %d bytes of reasoning without content, tool calls, or %s", ErrTruncatedStream, len(reasoning), markerDesc)
+	toolCallBytes := 0
+	for _, tc := range toolCalls {
+		toolCallBytes += len(tc.Function.Name) + len(tc.Function.Arguments)
 	}
-	return fmt.Errorf("%w: stream ended without content, tool calls, or %s", ErrTruncatedStream, markerDesc)
+	if content != "" || reasoning != "" || len(toolCalls) > 0 {
+		return fmt.Errorf(
+			"%w: received %d bytes of content, %d bytes of reasoning, and %d tool_calls (%d bytes) without %s",
+			ErrTruncatedStream, len(content), len(reasoning), len(toolCalls), toolCallBytes, markerDesc,
+		)
+	}
+	return fmt.Errorf("%w: stream ended without %s", ErrTruncatedStream, markerDesc)
+}
+
+// decodeSSEJSON parses one non-empty SSE data frame into dst.
+// Wrapping ErrTruncatedStream lets mid-frame disconnects retry when unflushed.
+func decodeSSEJSON(data string, dst any) error {
+	if err := json.Unmarshal([]byte(data), dst); err != nil {
+		return fmt.Errorf("%w: malformed SSE event JSON: %v", ErrTruncatedStream, err)
+	}
+	return nil
+}
+
+type responsesEventResponse struct {
+	Status            string          `json:"status"`
+	Error             json.RawMessage `json:"error"`
+	IncompleteDetails *struct {
+		Reason string `json:"reason"`
+	} `json:"incomplete_details"`
+	Usage *struct {
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+		TotalTokens  int `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+func (r *responsesEventResponse) nonTerminalDetails() (status, reason string, failed bool) {
+	if r == nil {
+		return "", "", false
+	}
+	status = strings.ToLower(strings.TrimSpace(r.Status))
+	if r.IncompleteDetails != nil {
+		reason = strings.TrimSpace(r.IncompleteDetails.Reason)
+	}
+	switch status {
+	case "incomplete", "failed", "canceled", "cancelled":
+		failed = true
+	}
+	return status, reason, failed
+}
+
+func responsesTruncatedEventError(eventType, status, reason, code, msg string) error {
+	detail := eventType
+	if status != "" && !strings.Contains(detail, status) {
+		detail += " (" + status + ")"
+	}
+	if reason != "" {
+		detail += ": " + reason
+	}
+	code = strings.TrimSpace(code)
+	msg = strings.TrimSpace(msg)
+	switch {
+	case code != "" && msg != "":
+		detail += " (" + code + ": " + msg + ")"
+	case code != "":
+		detail += " (" + code + ")"
+	case msg != "":
+		detail += " (" + msg + ")"
+	}
+	return fmt.Errorf("%w: responses stream ended with %s", ErrTruncatedStream, detail)
 }
 
 func (c *Client) doStreamWithRetry(
@@ -766,8 +831,8 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 			} `json:"choices"`
 			Usage *Usage `json:"usage"`
 		}
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			continue
+		if err := decodeSSEJSON(data, &chunk); err != nil {
+			return nil, err
 		}
 		if err := parseStreamError(chunk.Error, lang); err != nil {
 			return nil, err
@@ -996,28 +1061,23 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 		}
 
 		var ev struct {
-			Error  json.RawMessage `json:"error"`
-			Type   string          `json:"type"`
-			Delta  string          `json:"delta"`
-			ItemID string          `json:"item_id"`
-			Item   *struct {
+			Error   json.RawMessage `json:"error"`
+			Type    string          `json:"type"`
+			Code    string          `json:"code"`
+			Message string          `json:"message"`
+			Delta   string          `json:"delta"`
+			ItemID  string          `json:"item_id"`
+			Item    *struct {
 				ID        string `json:"id"`
 				Type      string `json:"type"`
 				CallID    string `json:"call_id"`
 				Name      string `json:"name"`
 				Arguments string `json:"arguments"`
 			} `json:"item"`
-			Response *struct {
-				Error json.RawMessage `json:"error"`
-				Usage *struct {
-					InputTokens  int `json:"input_tokens"`
-					OutputTokens int `json:"output_tokens"`
-					TotalTokens  int `json:"total_tokens"`
-				} `json:"usage"`
-			} `json:"response"`
+			Response *responsesEventResponse `json:"response"`
 		}
-		if err := json.Unmarshal([]byte(data), &ev); err != nil {
-			continue
+		if err := decodeSSEJSON(data, &ev); err != nil {
+			return nil, err
 		}
 		if err := parseStreamError(ev.Error, lang); err != nil {
 			return nil, err
@@ -1064,7 +1124,13 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 			if tc, ok := toolByItemID[ev.ItemID]; ok {
 				tc.Function.Arguments += ev.Delta
 			}
+		case "response.incomplete", "response.failed", "response.canceled", "response.cancelled", "error":
+			status, reason, _ := ev.Response.nonTerminalDetails()
+			return nil, responsesTruncatedEventError(ev.Type, status, reason, ev.Code, ev.Message)
 		case "response.completed", "response.done":
+			if status, reason, failed := ev.Response.nonTerminalDetails(); failed {
+				return nil, responsesTruncatedEventError(ev.Type, status, reason, ev.Code, ev.Message)
+			}
 			sawCompleted = true
 			if ev.Response != nil && ev.Response.Usage != nil {
 				u := ev.Response.Usage

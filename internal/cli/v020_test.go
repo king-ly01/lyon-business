@@ -483,9 +483,9 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 		t.Fatalf("apply exit=%d stderr=%q\n%s", code, stderr, out)
 	}
 	for _, want := range []string{
-		"Update available: 0.4.3 -> 0.5.0",
+		"Update available: 0.4.4 -> 0.5.0",
 		"Verified SHA256 " + goodHex,
-		"Updated Lyonex 0.4.3 -> 0.5.0",
+		"Updated Lyonex 0.4.4 -> 0.5.0",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)

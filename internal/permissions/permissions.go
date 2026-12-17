@@ -108,13 +108,40 @@ func loadPolicyFile(path string) (PolicyFile, error) {
 	return pf, nil
 }
 
-func savePolicyFile(path string, pf PolicyFile) error {
+func marshalPolicyFile(pf PolicyFile) ([]byte, error) {
 	data, err := json.MarshalIndent(pf, "", "  ")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	data = append(data, '\n')
-	return config.WriteFileSecure(path, data)
+	return append(data, '\n'), nil
+}
+
+// updatePolicyFile atomically loads path, applies mutate, writes the result
+// under cross-process target lock, and returns the persisted policy.
+func updatePolicyFile(path string, mutate func(*PolicyFile) error) (PolicyFile, error) {
+	var updated PolicyFile
+	err := config.WithTargetLock(path, func() error {
+		pf, err := loadPolicyFile(path)
+		if err != nil {
+			return err
+		}
+		if err := mutate(&pf); err != nil {
+			return err
+		}
+		data, err := marshalPolicyFile(pf)
+		if err != nil {
+			return err
+		}
+		if err := config.WriteFileSecureUnlocked(path, data); err != nil {
+			return err
+		}
+		updated = pf
+		return nil
+	})
+	if err != nil {
+		return PolicyFile{}, err
+	}
+	return updated, nil
 }
 
 // failClosedPolicy is the most restrictive policy: plan mode, read-only sandbox, every
@@ -418,51 +445,57 @@ func (m *Manager) SetRule(scope Scope, cap Capability, dec Decision) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	return m.updateScopePolicyLocked(scope, func(pf *PolicyFile) error {
+		if pf.Rules == nil {
+			pf.Rules = make(map[Capability]Decision)
+		}
+		pf.Rules[cap] = dec
+		return nil
+	})
+}
+
+func (m *Manager) updateScopePolicyLocked(scope Scope, mutate func(*PolicyFile) error) error {
 	switch scope {
 	case ScopeSession:
-		if m.session.Rules == nil {
-			m.session.Rules = make(map[Capability]Decision)
+		if err := mutate(&m.session); err != nil {
+			return err
 		}
-		m.session.Rules[cap] = dec
 		m.syncSessionLocked()
 		return nil
 	case ScopeProject:
-		if strings.TrimSpace(m.workspace) == "" {
-			return errors.New("no workspace configured for project permissions")
-		}
-		next := m.project
-		nextRules := make(map[Capability]Decision, len(m.project.Rules)+1)
-		for k, v := range m.project.Rules {
-			nextRules[k] = v
-		}
-		nextRules[cap] = dec
-		next.Rules = nextRules
-		return m.saveProjectPolicy(next)
+		return m.updateProjectPolicyLocked(mutate)
 	case ScopeGlobal:
-		if m.global.Rules == nil {
-			m.global.Rules = make(map[Capability]Decision)
-		}
-		m.global.Rules[cap] = dec
-		cfgDir, err := config.ConfigDir()
-		if err != nil {
-			return err
-		}
-		return savePolicyFile(filepath.Join(cfgDir, "permissions.json"), m.global)
+		return m.updateGlobalPolicyLocked(mutate)
 	default:
 		return errors.New("unknown permission scope")
 	}
 }
 
-// saveProjectPolicy persists next as the project policy and, because editing it is an
-// explicit act of trust in this workspace, records the workspace as trusted.
-func (m *Manager) saveProjectPolicy(next PolicyFile) error {
+func (m *Manager) updateGlobalPolicyLocked(mutate func(*PolicyFile) error) error {
+	cfgDir, err := config.ConfigDir()
+	if err != nil {
+		return err
+	}
+	updated, err := updatePolicyFile(filepath.Join(cfgDir, "permissions.json"), mutate)
+	if err != nil {
+		return err
+	}
+	m.global = updated
+	return nil
+}
+
+// updateProjectPolicyLocked persists the mutated project policy under lock and,
+// because editing it is an explicit act of trust in this workspace, records the
+// workspace as trusted.
+func (m *Manager) updateProjectPolicyLocked(mutate func(*PolicyFile) error) error {
 	if strings.TrimSpace(m.workspace) == "" {
 		return errors.New("no workspace configured for project permissions")
 	}
-	if err := savePolicyFile(filepath.Join(m.workspace, ".lyonex", "permissions.json"), next); err != nil {
+	updated, err := updatePolicyFile(filepath.Join(m.workspace, ".lyonex", "permissions.json"), mutate)
+	if err != nil {
 		return err
 	}
-	m.project = next
+	m.project = updated
 	return TrustWorkspace(m.workspace)
 }
 
@@ -526,26 +559,8 @@ func (m *Manager) SetSandbox(scope Scope, mode sandbox.Mode) error {
 	if err != nil {
 		return err
 	}
-	switch scope {
-	case ScopeSession:
-		m.session.Sandbox = parsed
-		m.syncSessionLocked()
+	return m.updateScopePolicyLocked(scope, func(pf *PolicyFile) error {
+		pf.Sandbox = parsed
 		return nil
-	case ScopeProject:
-		if strings.TrimSpace(m.workspace) == "" {
-			return errors.New("no workspace configured for project permissions")
-		}
-		next := m.project
-		next.Sandbox = parsed
-		return m.saveProjectPolicy(next)
-	case ScopeGlobal:
-		m.global.Sandbox = parsed
-		cfgDir, err := config.ConfigDir()
-		if err != nil {
-			return err
-		}
-		return savePolicyFile(filepath.Join(cfgDir, "permissions.json"), m.global)
-	default:
-		return errors.New("unknown permission scope")
-	}
+	})
 }

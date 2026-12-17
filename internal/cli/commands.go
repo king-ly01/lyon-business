@@ -687,13 +687,11 @@ func (a *app) cmdConnect() {
 		API:       apiType,
 		APIKeyEnv: preset.DefaultKeyEnv,
 	}
-	if pf, err := config.LoadProfiles(); err == nil {
+	if err := config.UpdateProfiles(func(pf *config.ProfilesFile) error {
 		pf.UpsertProfile(p)
-		if err := config.SaveProfiles(pf); err != nil {
-			fmt.Fprintf(a.stderr, "warning: save profiles: %v\n", err)
-		}
-	} else {
-		fmt.Fprintf(a.stderr, "warning: load profiles: %v\n", err)
+		return nil
+	}); err != nil {
+		fmt.Fprintf(a.stderr, "warning: save profiles: %v\n", err)
 	}
 
 	resolvedKey := apiKey
@@ -1429,29 +1427,26 @@ func (a *app) persistActiveModel(p config.Profile, newModel string) {
 	if strings.TrimSpace(p.Provider) == "" {
 		p.Provider = "custom"
 	}
-	pf, err := config.LoadProfiles()
-	if err != nil {
-		pf = &config.ProfilesFile{}
-		fmt.Fprintf(a.stderr, "warning: load profiles: %v\n", err)
-	}
-	upsert := true
-	for i := range pf.Profiles {
-		if pf.Profiles[i].Name == p.Name {
-			pf.RecordLastSelection(p.Name, newModel)
-			upsert = false
-			break
+	if err := config.UpdateProfiles(func(pf *config.ProfilesFile) error {
+		upsert := true
+		for i := range pf.Profiles {
+			if pf.Profiles[i].Name == p.Name {
+				pf.RecordLastSelection(p.Name, newModel)
+				upsert = false
+				break
+			}
 		}
-	}
-	if upsert {
-		p.Model = newModel
-		pf.UpsertProfile(p)
+		if upsert {
+			p.Model = newModel
+			pf.UpsertProfile(p)
+		}
+		return nil
+	}); err != nil {
+		fmt.Fprintf(a.stderr, "warning: save profiles: %v\n", err)
 	}
 	a.profile.Name = p.Name
 	if strings.TrimSpace(a.profile.Provider) == "" {
 		a.profile.Provider = p.Provider
-	}
-	if serr := config.SaveProfiles(pf); serr != nil {
-		fmt.Fprintf(a.stderr, "warning: save profiles: %v\n", serr)
 	}
 }
 

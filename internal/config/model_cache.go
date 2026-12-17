@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
-	"syscall"
 	"time"
 )
 
@@ -364,8 +362,6 @@ func CanonicalModelEndpoint(rawBaseURL string) string {
 	}
 }
 
-var modelCacheMu sync.Mutex
-
 // LoadModelCache reads model-cache.json from ConfigDir under lock.
 // A missing file returns an empty initialized ModelCache.
 func LoadModelCache() (*ModelCache, error) {
@@ -373,57 +369,40 @@ func LoadModelCache() (*ModelCache, error) {
 }
 
 func accessModelCache(update func(*ModelCache)) (*ModelCache, error) {
-	modelCacheMu.Lock()
-	defer modelCacheMu.Unlock()
-
 	dir, err := ConfigDir()
 	if err != nil {
 		return nil, err
 	}
-	if err := EnsureDir(dir); err != nil {
-		return nil, err
-	}
-	lock, err := os.OpenFile(filepath.Join(dir, ".model-cache.lock"), os.O_CREATE|os.O_RDWR, FileMode)
-	if err != nil {
-		return nil, err
-	}
-	defer lock.Close()
-	for {
-		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+	var cache *ModelCache
+	lockPath := filepath.Join(dir, ".model-cache.lock")
+	if err := WithFileLock(lockPath, func() error {
+		path := filepath.Join(dir, "model-cache.json")
+		loaded := &ModelCache{}
+		data, err := os.ReadFile(path)
 		if err == nil {
-			break
+			if err := json.Unmarshal(data, loaded); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
 		}
-		if !errors.Is(err, syscall.EINTR) {
-			return nil, err
+		if loaded.Endpoints == nil {
+			loaded.Endpoints = make(map[string]EndpointModelCache)
 		}
-	}
-	defer func() {
-		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
-	}()
-
-	path := filepath.Join(dir, "model-cache.json")
-	cache := &ModelCache{}
-	data, err := os.ReadFile(path)
-	if err == nil {
-		if err := json.Unmarshal(data, cache); err != nil {
-			return nil, err
+		if update != nil {
+			update(loaded)
+			encoded, err := json.MarshalIndent(loaded, "", "  ")
+			if err != nil {
+				return err
+			}
+			encoded = append(encoded, '\n')
+			if err := WriteFileSecure(path, encoded); err != nil {
+				return err
+			}
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	if cache.Endpoints == nil {
-		cache.Endpoints = make(map[string]EndpointModelCache)
-	}
-	if update == nil {
-		return cache, nil
-	}
-	update(cache)
-	data, err = json.MarshalIndent(cache, "", "  ")
-	if err != nil {
-		return nil, err
-	}
-	data = append(data, '\n')
-	if err := WriteFileSecure(path, data); err != nil {
+		cache = loaded
+		return nil
+	}); err != nil {
 		return nil, err
 	}
 	return cache, nil

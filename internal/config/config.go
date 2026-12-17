@@ -1,12 +1,17 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/king-ly01/lyonex/internal/i18n"
 )
@@ -135,8 +140,131 @@ func EnsureDir(dir string) error {
 	return os.Chmod(dir, DirMode)
 }
 
-// WriteFileSecure atomically writes data to path with 0600 permissions.
-func WriteFileSecure(path string, data []byte) error {
+var (
+	fileLocksMu sync.Mutex
+	fileLocks   = make(map[string]*sync.Mutex)
+)
+
+func fileLockMutex(lockPath string) *sync.Mutex {
+	key := filepath.Clean(lockPath)
+	if canon, err := canonicalTargetPath(lockPath); err == nil {
+		key = canon
+	} else if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	fileLocksMu.Lock()
+	defer fileLocksMu.Unlock()
+	mu := fileLocks[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		fileLocks[key] = mu
+	}
+	return mu
+}
+
+// WithFileLock acquires an in-process mutex for lockPath and a cross-process
+// exclusive advisory flock before running fn.
+func WithFileLock(lockPath string, fn func() error) error {
+	if strings.TrimSpace(lockPath) == "" {
+		return errors.New("lock path cannot be empty")
+	}
+	mu := fileLockMutex(lockPath)
+	mu.Lock()
+	defer mu.Unlock()
+
+	if err := EnsureDir(filepath.Dir(lockPath)); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, FileMode)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+	defer func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	}()
+	if fn == nil {
+		return nil
+	}
+	return fn()
+}
+
+func canonicalTargetPath(targetPath string) (string, error) {
+	if strings.TrimSpace(targetPath) == "" {
+		return "", errors.New("target path cannot be empty")
+	}
+	abs, err := filepath.Abs(targetPath)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+
+	// Walk upward until an existing ancestor resolves cleanly so symlinked
+	// parents map to the same lock path even before target creation.
+	cur := abs
+	var tail []string
+	for {
+		resolved, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			parts := make([]string, 0, 1+len(tail))
+			parts = append(parts, resolved)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...), nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func lockDir() string {
+	if cfgDir, err := ConfigDir(); err == nil && strings.TrimSpace(cfgDir) != "" {
+		return filepath.Join(cfgDir, ".locks")
+	}
+	return filepath.Join(os.TempDir(), fmt.Sprintf("lyonex-locks-%d", os.Getuid()))
+}
+
+func lockPathForTarget(targetPath string) (string, error) {
+	canonical, err := canonicalTargetPath(targetPath)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(canonical))
+	return filepath.Join(lockDir(), hex.EncodeToString(sum[:])+".lock"), nil
+}
+
+// WithTargetLock acquires an exclusive advisory lock associated with targetPath
+// before running fn. Callers inside fn should write with WriteFileSecureUnlocked
+// to avoid self-deadlock.
+func WithTargetLock(targetPath string, fn func() error) error {
+	lockPath, err := lockPathForTarget(targetPath)
+	if err != nil {
+		return err
+	}
+	return WithFileLock(lockPath, fn)
+}
+
+func writeFileSecureUnlocked(path string, data []byte) error {
+	if strings.TrimSpace(path) == "" {
+		return errors.New("target path cannot be empty")
+	}
 	dir := filepath.Dir(path)
 	if err := EnsureDir(dir); err != nil {
 		return err
@@ -174,6 +302,20 @@ func WriteFileSecure(path string, data []byte) error {
 	return os.Chmod(path, FileMode)
 }
 
+// WriteFileSecureUnlocked atomically writes data to path with 0600 permissions
+// without acquiring the target lock. Callers must already hold WithTargetLock(path, ...).
+func WriteFileSecureUnlocked(path string, data []byte) error {
+	return writeFileSecureUnlocked(path, data)
+}
+
+// WriteFileSecure atomically writes data to path with 0600 permissions under a
+// cross-process advisory file lock for path.
+func WriteFileSecure(path string, data []byte) error {
+	return WithTargetLock(path, func() error {
+		return writeFileSecureUnlocked(path, data)
+	})
+}
+
 func sanitizeKeyName(name string) (string, error) {
 	n := strings.TrimSpace(name)
 	if n == "" {
@@ -191,13 +333,15 @@ func sanitizeKeyName(name string) (string, error) {
 	return n, nil
 }
 
-// LoadProfiles reads profiles.json from ConfigDir. Returns an empty ProfilesFile if not found.
-func LoadProfiles() (*ProfilesFile, error) {
+func profilesPath() (string, error) {
 	dir, err := ConfigDir()
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	path := filepath.Join(dir, "profiles.json")
+	return filepath.Join(dir, "profiles.json"), nil
+}
+
+func loadProfilesFromPath(path string) (*ProfilesFile, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return &ProfilesFile{}, nil
@@ -212,18 +356,60 @@ func LoadProfiles() (*ProfilesFile, error) {
 	return &pf, nil
 }
 
-// SaveProfiles writes profiles.json with 0600 permissions.
-func SaveProfiles(pf *ProfilesFile) error {
-	dir, err := ConfigDir()
-	if err != nil {
-		return err
-	}
+func marshalProfiles(pf *ProfilesFile) ([]byte, error) {
 	data, err := json.MarshalIndent(pf, "", "  ")
 	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// LoadProfiles reads profiles.json from ConfigDir. Returns an empty ProfilesFile if not found.
+func LoadProfiles() (*ProfilesFile, error) {
+	path, err := profilesPath()
+	if err != nil {
+		return nil, err
+	}
+	return loadProfilesFromPath(path)
+}
+
+// SaveProfiles writes profiles.json with 0600 permissions.
+func SaveProfiles(pf *ProfilesFile) error {
+	path, err := profilesPath()
+	if err != nil {
 		return err
 	}
-	data = append(data, '\n')
-	return WriteFileSecure(filepath.Join(dir, "profiles.json"), data)
+	data, err := marshalProfiles(pf)
+	if err != nil {
+		return err
+	}
+	return WriteFileSecure(path, data)
+}
+
+// UpdateProfiles atomically loads profiles.json, runs fn under target lock, and
+// writes the updated file back with 0600 permissions.
+func UpdateProfiles(fn func(*ProfilesFile) error) error {
+	if fn == nil {
+		return nil
+	}
+	path, err := profilesPath()
+	if err != nil {
+		return err
+	}
+	return WithTargetLock(path, func() error {
+		pf, err := loadProfilesFromPath(path)
+		if err != nil {
+			return err
+		}
+		if err := fn(pf); err != nil {
+			return err
+		}
+		data, err := marshalProfiles(pf)
+		if err != nil {
+			return err
+		}
+		return WriteFileSecureUnlocked(path, data)
+	})
 }
 
 func (pf *ProfilesFile) profileByName(name string) *Profile {

@@ -2,11 +2,17 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func isolateConfigEnv(t *testing.T) string {
@@ -606,4 +612,528 @@ func TestResolveActiveConnection(t *testing.T) {
 			t.Errorf("unexpected flag-only profile=%+v key=%q", p2, key2)
 		}
 	})
+}
+
+func TestLockPathCanonicalAndPlacement(t *testing.T) {
+	cfgHome := isolateConfigEnv(t)
+	cfgDir, err := ConfigDir()
+	if err != nil {
+		t.Fatalf("ConfigDir: %v", err)
+	}
+
+	realDir := t.TempDir()
+	linkDir := filepath.Join(t.TempDir(), "ws-link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+
+	// Lock paths match across symlinked vs real ancestors even before subdirs exist.
+	targetReal := filepath.Join(realDir, ".lyonex", "permissions.json")
+	targetLink := filepath.Join(linkDir, ".lyonex", "permissions.json")
+	lockReal, err := lockPathForTarget(targetReal)
+	if err != nil {
+		t.Fatalf("lockPathForTarget real: %v", err)
+	}
+	lockLink, err := lockPathForTarget(targetLink)
+	if err != nil {
+		t.Fatalf("lockPathForTarget link: %v", err)
+	}
+	if lockReal != lockLink {
+		t.Fatalf("lock path mismatch for symlinked parent:\nreal=%s\nlink=%s", lockReal, lockLink)
+	}
+	expectedPrefix := filepath.Join(cfgDir, ".locks") + string(filepath.Separator)
+	if !strings.HasPrefix(lockReal, expectedPrefix) || !strings.HasSuffix(lockReal, ".lock") {
+		t.Fatalf("lockReal = %q, want under %q ending in .lock", lockReal, expectedPrefix)
+	}
+
+	// Writing into a project directory creates no .lock clutter inside that directory.
+	if err := WriteFileSecure(targetLink, []byte(`{"mode":"auto"}`+"\n")); err != nil {
+		t.Fatalf("WriteFileSecure: %v", err)
+	}
+	entries, err := os.ReadDir(filepath.Join(realDir, ".lyonex"))
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "permissions.json" {
+		t.Fatalf("unexpected entries in project dir: %+v", entries)
+	}
+
+	if err := WithFileLock("  ", func() error { return nil }); err == nil {
+		t.Fatal("WithFileLock with empty path must fail")
+	}
+
+	// Corrupt profiles.json fails UpdateProfiles without clobbering disk.
+	profilesFile := filepath.Join(cfgHome, "lyonex", "profiles.json")
+	if err := WriteFileSecure(profilesFile, []byte("{corrupt")); err != nil {
+		t.Fatalf("WriteFileSecure corrupt profiles: %v", err)
+	}
+	if err := UpdateProfiles(func(pf *ProfilesFile) error {
+		pf.UpsertProfile(Profile{Name: "should-not-write", BaseURL: "https://example.invalid/v1", Model: "m"})
+		return nil
+	}); err == nil {
+		t.Fatal("UpdateProfiles on corrupt profiles.json must fail")
+	}
+	after, err := os.ReadFile(profilesFile)
+	if err != nil || string(after) != "{corrupt" {
+		t.Fatalf("corrupt profiles.json modified: err=%v content=%q", err, string(after))
+	}
+
+	// Fallback lock dir when ConfigDir() cannot be resolved.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", "")
+	fallbackTarget := filepath.Join(t.TempDir(), "fallback.json")
+	fallbackLock, err := lockPathForTarget(fallbackTarget)
+	if err != nil {
+		t.Fatalf("lockPathForTarget fallback: %v", err)
+	}
+	wantFallbackDir := filepath.Join(os.TempDir(), fmt.Sprintf("lyonex-locks-%d", os.Getuid()))
+	if filepath.Dir(fallbackLock) != wantFallbackDir {
+		t.Fatalf("fallback lock dir = %q, want %q", filepath.Dir(fallbackLock), wantFallbackDir)
+	}
+	if err := WriteFileSecure(fallbackTarget, []byte("ok\n")); err != nil {
+		t.Fatalf("WriteFileSecure fallback: %v", err)
+	}
+	info, err := os.Stat(fallbackTarget)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("fallback target stat = %v (err=%v), want mode 0600", info, err)
+	}
+}
+
+func TestConcurrentGoroutinesWriteFileSecureAndUpdateProfiles(t *testing.T) {
+	isolateConfigEnv(t)
+
+	target := filepath.Join(t.TempDir(), "shared.json")
+	type payload struct {
+		Worker  int    `json:"worker"`
+		Iter    int    `json:"iter"`
+		Padding string `json:"padding"`
+	}
+
+	const workers = 12
+	const iters = 10
+
+	var inCrit atomic.Int32
+	var maxCrit atomic.Int32
+	var critErrs sync.Mutex
+	var firstCritErr error
+
+	var wg sync.WaitGroup
+	stopReader := make(chan struct{})
+	readerErr := make(chan error, 1)
+	go func() {
+		defer close(readerErr)
+		for {
+			select {
+			case <-stopReader:
+				return
+			default:
+			}
+			data, err := os.ReadFile(target)
+			if err != nil {
+				continue
+			}
+			var p payload
+			if err := json.Unmarshal(data, &p); err != nil {
+				readerErr <- fmt.Errorf("corrupt JSON observed: %w (len=%d)", err, len(data))
+				return
+			}
+			if len(p.Padding) != 2048 {
+				readerErr <- fmt.Errorf("truncated payload len=%d", len(p.Padding))
+				return
+			}
+		}
+	}()
+
+	pad := strings.Repeat("a", 2048)
+	for w := range workers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := range iters {
+				if err := WithTargetLock(target, func() error {
+					cur := inCrit.Add(1)
+					for {
+						prev := maxCrit.Load()
+						if cur <= prev || maxCrit.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					if cur != 1 {
+						critErrs.Lock()
+						if firstCritErr == nil {
+							firstCritErr = fmt.Errorf("concurrent entry in WithTargetLock: %d", cur)
+						}
+						critErrs.Unlock()
+					}
+					raw, err := json.Marshal(payload{Worker: worker, Iter: i, Padding: pad})
+					if err != nil {
+						inCrit.Add(-1)
+						return err
+					}
+					err = WriteFileSecureUnlocked(target, raw)
+					inCrit.Add(-1)
+					return err
+				}); err != nil {
+					critErrs.Lock()
+					if firstCritErr == nil {
+						firstCritErr = err
+					}
+					critErrs.Unlock()
+					return
+				}
+			}
+		}(w)
+	}
+	wg.Wait()
+	close(stopReader)
+	if err := <-readerErr; err != nil {
+		t.Fatal(err)
+	}
+	if firstCritErr != nil {
+		t.Fatal(firstCritErr)
+	}
+	if maxCrit.Load() != 1 {
+		t.Fatalf("max concurrent WithTargetLock holders = %d, want 1", maxCrit.Load())
+	}
+	info, err := os.Stat(target)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("target stat = %v (err=%v), want 0600", info, err)
+	}
+
+	// Multi-goroutine UpdateProfiles must retain every profile.
+	const profWorkers = 16
+	errs := make(chan error, profWorkers)
+	var pwg sync.WaitGroup
+	for w := range profWorkers {
+		pwg.Add(1)
+		go func(worker int) {
+			defer pwg.Done()
+			name := fmt.Sprintf("goroutine-prof-%02d", worker)
+			errs <- UpdateProfiles(func(pf *ProfilesFile) error {
+				pf.UpsertProfile(Profile{
+					Name:     name,
+					Provider: "custom",
+					BaseURL:  "https://example.invalid/v1",
+					Model:    "model-" + name,
+					API:      "chat",
+				})
+				return nil
+			})
+		}(w)
+	}
+	pwg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("UpdateProfiles goroutine error: %v", err)
+		}
+	}
+	pf, err := LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles: %v", err)
+	}
+	if len(pf.Profiles) != profWorkers {
+		t.Fatalf("got %d profiles, want %d: %+v", len(pf.Profiles), profWorkers, pf.Profiles)
+	}
+}
+
+func TestConfigFlockHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_CONFIG_FLOCK_HELPER") != "1" {
+		return
+	}
+	mode := os.Getenv("GO_CONFIG_HELPER_MODE")
+	switch mode {
+	case "target-lock-mutex":
+		target := os.Getenv("GO_TARGET_PATH")
+		critMarker := os.Getenv("GO_CRIT_MARKER")
+		counterPath := os.Getenv("GO_COUNTER_PATH")
+		holdMS, err := strconv.Atoi(os.Getenv("GO_HOLD_MS"))
+		if err != nil {
+			t.Fatalf("invalid GO_HOLD_MS: %v", err)
+		}
+		if err := WithTargetLock(target, func() error {
+			f, err := os.OpenFile(critMarker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if err != nil {
+				return fmt.Errorf("critical section overlap at %s: %w", critMarker, err)
+			}
+			_ = f.Close()
+			defer func() {
+				_ = os.Remove(critMarker)
+			}()
+
+			count := 0
+			if raw, err := os.ReadFile(counterPath); err == nil {
+				count, err = strconv.Atoi(strings.TrimSpace(string(raw)))
+				if err != nil {
+					return err
+				}
+			} else if !os.IsNotExist(err) {
+				return err
+			}
+			time.Sleep(time.Duration(holdMS) * time.Millisecond)
+			return WriteFileSecureUnlocked(counterPath, []byte(strconv.Itoa(count+1)+"\n"))
+		}); err != nil {
+			t.Fatalf("target-lock-mutex: %v", err)
+		}
+
+	case "write-stress":
+		target := os.Getenv("GO_TARGET_PATH")
+		workerID, err := strconv.Atoi(os.Getenv("GO_WORKER_ID"))
+		if err != nil {
+			t.Fatalf("invalid GO_WORKER_ID: %v", err)
+		}
+		iters, err := strconv.Atoi(os.Getenv("GO_ITERS"))
+		if err != nil {
+			t.Fatalf("invalid GO_ITERS: %v", err)
+		}
+		pad := strings.Repeat("z", 4096)
+		for i := range iters {
+			body, err := json.Marshal(struct {
+				Worker  int    `json:"worker"`
+				Iter    int    `json:"iter"`
+				Padding string `json:"padding"`
+			}{Worker: workerID, Iter: i, Padding: pad})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			body = append(body, '\n')
+			if err := WriteFileSecure(target, body); err != nil {
+				t.Fatalf("WriteFileSecure(w=%d,i=%d): %v", workerID, i, err)
+			}
+		}
+
+	case "update-profiles":
+		workerID, err := strconv.Atoi(os.Getenv("GO_WORKER_ID"))
+		if err != nil {
+			t.Fatalf("invalid GO_WORKER_ID: %v", err)
+		}
+		perWorker, err := strconv.Atoi(os.Getenv("GO_PROFILES_PER_WORKER"))
+		if err != nil {
+			t.Fatalf("invalid GO_PROFILES_PER_WORKER: %v", err)
+		}
+		for i := range perWorker {
+			name := fmt.Sprintf("subproc-p-%02d-%02d", workerID, i)
+			if err := UpdateProfiles(func(pf *ProfilesFile) error {
+				pf.UpsertProfile(Profile{
+					Name:     name,
+					Provider: "custom",
+					BaseURL:  "https://example.invalid/v1",
+					Model:    "model-" + name,
+					API:      "chat",
+				})
+				return nil
+			}); err != nil {
+				t.Fatalf("UpdateProfiles(%s): %v", name, err)
+			}
+		}
+
+	default:
+		t.Fatalf("unknown GO_CONFIG_HELPER_MODE: %q", mode)
+	}
+}
+
+func runConfigHelperSubprocess(t *testing.T, extraEnv ...string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestConfigFlockHelperProcess$")
+	cmd.Env = append(os.Environ(), "GO_WANT_CONFIG_FLOCK_HELPER=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
+	return cmd
+}
+
+func TestSubprocessWriteFileSecureAndTargetLockFlock(t *testing.T) {
+	t.Run("MutualExclusionAndSymlinkCanonicalization", func(t *testing.T) {
+		isolateConfigEnv(t)
+		realDir := t.TempDir()
+		linkDir := filepath.Join(t.TempDir(), "ws-link")
+		if err := os.Symlink(realDir, linkDir); err != nil {
+			t.Fatalf("Symlink: %v", err)
+		}
+		critMarker := filepath.Join(t.TempDir(), "in-critical")
+		counterPath := filepath.Join(t.TempDir(), "counter.txt")
+
+		const workers = 6
+		cmds := make([]*exec.Cmd, workers)
+		outs := make([]strings.Builder, workers)
+		for w := range workers {
+			baseDir := realDir
+			if w%2 == 1 {
+				baseDir = linkDir
+			}
+			target := filepath.Join(baseDir, "nested", "state.json")
+			cmd := runConfigHelperSubprocess(t,
+				"GO_CONFIG_HELPER_MODE=target-lock-mutex",
+				"GO_TARGET_PATH="+target,
+				"GO_CRIT_MARKER="+critMarker,
+				"GO_COUNTER_PATH="+counterPath,
+				"GO_HOLD_MS=20",
+			)
+			cmd.Stdout = &outs[w]
+			cmd.Stderr = &outs[w]
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start helper %d: %v", w, err)
+			}
+			cmds[w] = cmd
+		}
+		for w, cmd := range cmds {
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("helper %d failed: %v\n%s", w, err, outs[w].String())
+			}
+		}
+
+		if _, err := os.Stat(critMarker); !os.IsNotExist(err) {
+			t.Fatalf("critMarker left behind: err=%v", err)
+		}
+		raw, err := os.ReadFile(counterPath)
+		if err != nil {
+			t.Fatalf("read counter: %v", err)
+		}
+		if got := strings.TrimSpace(string(raw)); got != strconv.Itoa(workers) {
+			t.Fatalf("counter = %q, want %d (lost increment under flock)", got, workers)
+		}
+	})
+
+	t.Run("ConcurrentWriteFileSecureZeroCorruption", func(t *testing.T) {
+		isolateConfigEnv(t)
+		projDir := filepath.Join(t.TempDir(), "proj", ".lyonex")
+		target := filepath.Join(projDir, "state.json")
+
+		stopReader := make(chan struct{})
+		readerErr := make(chan error, 1)
+		go func() {
+			defer close(readerErr)
+			for {
+				select {
+				case <-stopReader:
+					return
+				default:
+				}
+				data, err := os.ReadFile(target)
+				if err != nil {
+					continue
+				}
+				var parsed struct {
+					Worker  int    `json:"worker"`
+					Iter    int    `json:"iter"`
+					Padding string `json:"padding"`
+				}
+				if err := json.Unmarshal(data, &parsed); err != nil {
+					readerErr <- fmt.Errorf("corrupt JSON during cross-process WriteFileSecure: %w", err)
+					return
+				}
+				if len(parsed.Padding) != 4096 {
+					readerErr <- fmt.Errorf("truncated padding len=%d, want 4096", len(parsed.Padding))
+					return
+				}
+			}
+		}()
+
+		const workers = 6
+		const iters = 12
+		cmds := make([]*exec.Cmd, workers)
+		outs := make([]strings.Builder, workers)
+		for w := range workers {
+			cmd := runConfigHelperSubprocess(t,
+				"GO_CONFIG_HELPER_MODE=write-stress",
+				"GO_TARGET_PATH="+target,
+				fmt.Sprintf("GO_WORKER_ID=%d", w),
+				fmt.Sprintf("GO_ITERS=%d", iters),
+			)
+			cmd.Stdout = &outs[w]
+			cmd.Stderr = &outs[w]
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start write worker %d: %v", w, err)
+			}
+			cmds[w] = cmd
+		}
+		for w, cmd := range cmds {
+			if err := cmd.Wait(); err != nil {
+				close(stopReader)
+				t.Fatalf("write worker %d failed: %v\n%s", w, err, outs[w].String())
+			}
+		}
+		close(stopReader)
+		if err := <-readerErr; err != nil {
+			t.Fatal(err)
+		}
+
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatalf("stat target: %v", err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("target mode = %o, want 0600", info.Mode().Perm())
+		}
+		entries, err := os.ReadDir(projDir)
+		if err != nil {
+			t.Fatalf("ReadDir(projDir): %v", err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "state.json" {
+			t.Fatalf("unexpected files in projDir: %+v", entries)
+		}
+	})
+}
+
+func TestSubprocessUpdateProfilesNoLostUpdates(t *testing.T) {
+	cfgHome := isolateConfigEnv(t)
+
+	const workers = 8
+	const perWorker = 2
+	cmds := make([]*exec.Cmd, workers)
+	outs := make([]strings.Builder, workers)
+	for w := range workers {
+		cmd := runConfigHelperSubprocess(t,
+			"GO_CONFIG_HELPER_MODE=update-profiles",
+			fmt.Sprintf("GO_WORKER_ID=%d", w),
+			fmt.Sprintf("GO_PROFILES_PER_WORKER=%d", perWorker),
+		)
+		cmd.Stdout = &outs[w]
+		cmd.Stderr = &outs[w]
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start profile worker %d: %v", w, err)
+		}
+		cmds[w] = cmd
+	}
+	for w, cmd := range cmds {
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("profile worker %d failed: %v\n%s", w, err, outs[w].String())
+		}
+	}
+
+	pf, err := LoadProfiles()
+	if err != nil {
+		t.Fatalf("LoadProfiles: %v", err)
+	}
+	wantTotal := workers * perWorker
+	if len(pf.Profiles) != wantTotal {
+		t.Fatalf("got %d profiles, want %d: %+v", len(pf.Profiles), wantTotal, pf.Profiles)
+	}
+	byName := make(map[string]Profile, len(pf.Profiles))
+	for _, p := range pf.Profiles {
+		byName[p.Name] = p
+	}
+	for w := range workers {
+		for i := range perWorker {
+			name := fmt.Sprintf("subproc-p-%02d-%02d", w, i)
+			got, ok := byName[name]
+			if !ok {
+				t.Fatalf("missing profile %q after concurrent subprocess updates", name)
+			}
+			if got.Model != "model-"+name || got.BaseURL != "https://example.invalid/v1" {
+				t.Fatalf("unexpected profile %q: %+v", name, got)
+			}
+		}
+	}
+
+	dirInfo, err := os.Stat(filepath.Join(cfgHome, "lyonex"))
+	if err != nil || dirInfo.Mode().Perm() != 0o700 {
+		t.Fatalf("config dir stat = %v (err=%v), want 0700", dirInfo, err)
+	}
+	fileInfo, err := os.Stat(filepath.Join(cfgHome, "lyonex", "profiles.json"))
+	if err != nil || fileInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("profiles.json stat = %v (err=%v), want 0600", fileInfo, err)
+	}
 }

@@ -1501,6 +1501,9 @@ func TestBuildSystemPrompt(t *testing.T) {
 			if strings.Contains(prompt, "Workspace:") {
 				t.Errorf("prompt reports a workspace when none is active:\n%s", prompt)
 			}
+			if strings.Contains(prompt, "Top-level files:") {
+				t.Errorf("prompt reports a workspace snapshot when none is active:\n%s", prompt)
+			}
 		})
 	})
 
@@ -1542,6 +1545,173 @@ func TestBuildSystemPrompt(t *testing.T) {
 				t.Errorf("%s section size = %d bytes, want <= %d", name, len([]byte(section)), maxPromptFileBytes)
 			}
 		}
+	})
+
+	t.Run("workspace snapshot", func(t *testing.T) {
+		extractSnapshotLine := func(t *testing.T, prompt string) string {
+			t.Helper()
+			var found string
+			count := 0
+			for _, line := range strings.Split(prompt, "\n") {
+				if strings.HasPrefix(line, workspaceSnapshotPrefix) {
+					found = line
+					count++
+				}
+			}
+			if count != 1 {
+				t.Fatalf("snapshot line count = %d, want 1\nprompt:\n%s", count, prompt)
+			}
+			if len(found) > maxWorkspaceSnapshotBytes {
+				t.Errorf("snapshot line bytes = %d, want <= %d: %q", len(found), maxWorkspaceSnapshotBytes, found)
+			}
+			if !utf8.ValidString(found) {
+				t.Errorf("snapshot line is not valid UTF-8: %q", found)
+			}
+			return found
+		}
+
+		t.Run("empty directory and git-only directory", func(t *testing.T) {
+			emptyDir := t.TempDir()
+			prompt := BuildSystemPrompt(emptyDir, "en", nil)
+			if got, want := extractSnapshotLine(t, prompt), "Top-level files: (empty directory)"; got != want {
+				t.Errorf("empty dir snapshot = %q, want %q", got, want)
+			}
+
+			gitOnly := t.TempDir()
+			if err := os.Mkdir(filepath.Join(gitOnly, ".git"), 0o755); err != nil {
+				t.Fatalf("mkdir .git: %v", err)
+			}
+			if err := os.WriteFile(filepath.Join(gitOnly, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+				t.Fatalf("write HEAD: %v", err)
+			}
+			promptGit := BuildSystemPrompt(gitOnly, "en", nil)
+			line := extractSnapshotLine(t, promptGit)
+			if line != "Top-level files: (empty directory)" {
+				t.Errorf("git-only snapshot = %q, want %q", line, "Top-level files: (empty directory)")
+			}
+			if strings.Contains(line, ".git") {
+				t.Errorf("snapshot line must exclude .git: %q", line)
+			}
+		})
+
+		t.Run("sorted dirs and files deterministic across calls", func(t *testing.T) {
+			dir := t.TempDir()
+			for _, sub := range []string{".git", ".lyonex", "docs", "alpha"} {
+				if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
+					t.Fatalf("mkdir %s: %v", sub, err)
+				}
+			}
+			for _, file := range []string{"zeta.txt", "beta.go"} {
+				if err := os.WriteFile(filepath.Join(dir, file), []byte("x"), 0o644); err != nil {
+					t.Fatalf("write %s: %v", file, err)
+				}
+			}
+
+			first := BuildSystemPrompt(dir, "en", nil)
+			line := extractSnapshotLine(t, first)
+			want := "Top-level files: .lyonex/, alpha/, beta.go, docs/, zeta.txt"
+			if line != want {
+				t.Errorf("snapshot = %q, want %q", line, want)
+			}
+			if strings.Contains(line, ".git") {
+				t.Errorf("snapshot must skip .git: %q", line)
+			}
+
+			idxWS := strings.Index(first, "Workspace: "+dir)
+			idxPlat := strings.Index(first, "Platform: ")
+			idxSnap := strings.Index(first, line)
+			idxGuide := strings.Index(first, "## Workspace Execution Guide")
+			if !(idxWS >= 0 && idxWS < idxPlat && idxPlat < idxSnap && idxSnap < idxGuide) {
+				t.Errorf("unexpected prompt section order: ws=%d plat=%d snap=%d guide=%d", idxWS, idxPlat, idxSnap, idxGuide)
+			}
+
+			for i := 0; i < 4; i++ {
+				if again := BuildSystemPrompt(dir, "en", nil); again != first {
+					t.Fatalf("call %d produced different prompt (prompt cache stability broken)", i)
+				}
+			}
+		})
+
+		t.Run("caps entries at 24 with more suffix", func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+				t.Fatalf("mkdir .git: %v", err)
+			}
+			for i := 1; i <= 28; i++ {
+				name := fmt.Sprintf("f%02d.txt", i)
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+					t.Fatalf("write %s: %v", name, err)
+				}
+			}
+
+			line := extractSnapshotLine(t, BuildSystemPrompt(dir, "en", nil))
+			const wantSuffix = ", ... (+4 more)"
+			if !strings.HasSuffix(line, wantSuffix) {
+				t.Fatalf("snapshot = %q, want suffix %q", line, wantSuffix)
+			}
+			if !strings.Contains(line, "f24.txt") || strings.Contains(line, "f25.txt") {
+				t.Errorf("snapshot entry boundary wrong: %q", line)
+			}
+			body := strings.TrimSuffix(strings.TrimPrefix(line, workspaceSnapshotPrefix), wantSuffix)
+			parts := strings.Split(body, ", ")
+			if len(parts) != maxWorkspaceSnapshotEntries {
+				t.Errorf("displayed entries = %d, want %d (%q)", len(parts), maxWorkspaceSnapshotEntries, line)
+			}
+		})
+
+		t.Run("byte cap and CJK multibyte UTF-8 safety", func(t *testing.T) {
+			dir := t.TempDir()
+			for i := 1; i <= 14; i++ {
+				name := fmt.Sprintf("模块_%02d_%s.go", i, strings.Repeat("界", 18))
+				if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644); err != nil {
+					t.Fatalf("write %s: %v", name, err)
+				}
+			}
+			line := extractSnapshotLine(t, BuildSystemPrompt(dir, "en", nil))
+			idx := strings.Index(line, ", ... (+")
+			if idx < 0 {
+				t.Fatalf("expected truncation suffix in %q", line)
+			}
+			body := line[len(workspaceSnapshotPrefix):idx]
+			parts := strings.Split(body, ", ")
+			if len(parts) == 0 || len(parts) >= 14 {
+				t.Fatalf("displayed entries = %d, want 1..13 (%q)", len(parts), line)
+			}
+			if wantSuffix := fmt.Sprintf(", ... (+%d more)", 14-len(parts)); !strings.HasSuffix(line, wantSuffix) {
+				t.Errorf("snapshot = %q, want suffix %q", line, wantSuffix)
+			}
+			if !strings.Contains(line, "模块_01_") {
+				t.Errorf("expected first entry in %q", line)
+			}
+
+			// Directly cover huge single-entry (>450 byte) UTF-8 truncation as well.
+			singleHuge := formatWorkspaceEntries([]string{strings.Repeat("界", 180)})
+			if len(singleHuge) > maxWorkspaceSnapshotBytes || !utf8.ValidString(singleHuge) {
+				t.Errorf("singleHuge invalid: len=%d valid=%v %q", len(singleHuge), utf8.ValidString(singleHuge), singleHuge)
+			}
+			if !strings.HasSuffix(singleHuge, "...") {
+				t.Errorf("singleHuge missing ellipsis: %q", singleHuge)
+			}
+
+			hugeWithMore := formatWorkspaceEntries([]string{strings.Repeat("界", 165), "next.txt"})
+			if len(hugeWithMore) > maxWorkspaceSnapshotBytes || !utf8.ValidString(hugeWithMore) {
+				t.Errorf("hugeWithMore invalid: len=%d valid=%v %q", len(hugeWithMore), utf8.ValidString(hugeWithMore), hugeWithMore)
+			}
+			if !strings.HasSuffix(hugeWithMore, ", ... (+1 more)") {
+				t.Errorf("hugeWithMore missing suffix: %q", hugeWithMore)
+			}
+		})
+
+		t.Run("missing workspace directory", func(t *testing.T) {
+			missing := filepath.Join(t.TempDir(), "does-not-exist")
+			prompt := BuildSystemPrompt(missing, "en", nil)
+			if !strings.Contains(prompt, "Workspace: "+missing) {
+				t.Errorf("prompt missing Workspace line:\n%s", prompt)
+			}
+			if strings.Contains(prompt, workspaceSnapshotPrefix) {
+				t.Errorf("missing dir must not emit snapshot line:\n%s", prompt)
+			}
+		})
 	})
 }
 

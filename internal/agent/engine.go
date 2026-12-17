@@ -33,9 +33,12 @@ const (
 )
 
 const (
-	maxPromptFileBytes     = 16 * 1024
-	promptTruncationMarker = "\n...[truncated]"
-	maxConcurrentDelegates = 4
+	maxPromptFileBytes          = 16 * 1024
+	promptTruncationMarker      = "\n...[truncated]"
+	maxConcurrentDelegates      = 4
+	maxWorkspaceSnapshotEntries = 24
+	maxWorkspaceSnapshotBytes   = 512
+	workspaceSnapshotPrefix     = "Top-level files: "
 )
 
 // ExtraDir describes an additional workspace directory exposed to the model via @alias.
@@ -100,9 +103,12 @@ type Engine struct {
 	AutoCompactTokens    int
 
 	// modelMu guards live changes to Client, Model and ReasoningEffort.
-	modelMu     sync.RWMutex
-	extraDirsMu sync.RWMutex
-	usageMu     sync.Mutex
+	modelMu         sync.RWMutex
+	extraDirsMu     sync.RWMutex
+	usageMu         sync.Mutex
+	delegateSemOnce sync.Once
+	delegateSem     chan struct{}
+	gitRunner       func(ctx context.Context, dir string, args ...string) (string, error)
 }
 
 var ErrReadOnlySession = errors.New("attached terminal cannot modify shared session history")
@@ -181,6 +187,12 @@ func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) stri
 		fmt.Fprintf(&b, "\nWorkspace: %s\n", workspace)
 	}
 	fmt.Fprintf(&b, "Platform: Linux (%s/%s). Use Linux/POSIX paths and shell commands.\n", runtime.GOOS, runtime.GOARCH)
+	if workspace != "" {
+		if snap := formatWorkspaceSnapshot(workspace); snap != "" {
+			b.WriteString(snap)
+			b.WriteString("\n")
+		}
+	}
 	b.WriteString(`
 ## Workspace Execution Guide
 OS: linux. Prefer python3 for scripts.
@@ -225,6 +237,87 @@ Wrap up once verification and tests pass.
 	return b.String()
 }
 
+func formatWorkspaceSnapshot(workspace string) string {
+	if workspace == "" {
+		return ""
+	}
+	entries, err := os.ReadDir(workspace)
+	if err != nil {
+		return ""
+	}
+
+	items := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".git" {
+			continue
+		}
+		name = sanitizeSnapshotName(name)
+		if entry.IsDir() {
+			name += "/"
+		}
+		items = append(items, name)
+	}
+	return formatWorkspaceEntries(items)
+}
+
+func sanitizeSnapshotName(name string) string {
+	if !utf8.ValidString(name) {
+		name = strings.ToValidUTF8(name, "\uFFFD")
+	}
+	if strings.ContainsAny(name, "\r\n") {
+		name = strings.NewReplacer("\r", " ", "\n", " ").Replace(name)
+	}
+	return name
+}
+
+func formatWorkspaceEntries(items []string) string {
+	if len(items) == 0 {
+		return workspaceSnapshotPrefix + "(empty directory)"
+	}
+
+	var b strings.Builder
+	b.Grow(min(maxWorkspaceSnapshotBytes, 128))
+	b.WriteString(workspaceSnapshotPrefix)
+
+	limit := min(len(items), maxWorkspaceSnapshotEntries)
+	included := 0
+	for i := 0; i < limit; i++ {
+		sep := ""
+		if i > 0 {
+			sep = ", "
+		}
+		remainingAfter := len(items) - (i + 1)
+		suffixAfter := ""
+		if remainingAfter > 0 {
+			suffixAfter = fmt.Sprintf(", ... (+%d more)", remainingAfter)
+		}
+		if b.Len()+len(sep)+len(items[i])+len(suffixAfter) <= maxWorkspaceSnapshotBytes {
+			b.WriteString(sep)
+			b.WriteString(items[i])
+			included++
+			continue
+		}
+		if i == 0 {
+			// Even the first entry exceeds the byte budget; truncate it UTF-8 safely.
+			budget := maxWorkspaceSnapshotBytes - b.Len() - len("...") - len(suffixAfter)
+			if budget > 0 {
+				b.WriteString(truncateUTF8Bytes(items[0], budget))
+				b.WriteString("...")
+				b.WriteString(suffixAfter)
+				return b.String()
+			}
+			return truncateUTF8Bytes(workspaceSnapshotPrefix+strings.TrimPrefix(suffixAfter, ", "), maxWorkspaceSnapshotBytes)
+		}
+		break
+	}
+
+	if remaining := len(items) - included; remaining > 0 {
+		fmt.Fprintf(&b, ", ... (+%d more)", remaining)
+	}
+	return b.String()
+}
+
 func readBoundedPromptFile(path string) (string, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -252,6 +345,9 @@ func readBoundedPromptFile(path string) (string, bool) {
 }
 
 func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
@@ -1008,31 +1104,12 @@ func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolC
 	}
 
 	results := make([]toolExecResult, len(batch))
-	var sem chan struct{}
-	if len(batch) > 0 && batch[0].tool.Name() == "delegate" {
-		sem = make(chan struct{}, maxConcurrentDelegates)
-	}
 	var wg sync.WaitGroup
 	for k := range batch {
 		wg.Add(1)
 		go func(k int) {
 			defer wg.Done()
 			call := batch[k]
-			if sem != nil {
-				select {
-				case sem <- struct{}{}:
-				case <-ctx.Done():
-					err := ctx.Err()
-					walErr := e.recordToolEnd(call.tc.ID, "", err)
-					results[k] = toolExecResult{
-						err:    err,
-						walErr: walErr,
-						text:   formatToolResult("", err),
-					}
-					return
-				}
-				defer func() { <-sem }()
-			}
 			results[k] = e.runApprovedTool(ctx, call.tc, call.tool, call.rawArgs)
 		}(k)
 	}

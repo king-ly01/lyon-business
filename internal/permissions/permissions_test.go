@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -1559,4 +1560,409 @@ func TestCloneForDelegateSharesNoStateWithParent(t *testing.T) {
 	if got := child.EffectiveRule(CapShell); got != Allow {
 		t.Errorf("clone shell after parent changes = %s, want the allow the child set itself", got)
 	}
+}
+
+func TestConcurrentGoroutinesTrustAndPolicyUpdates(t *testing.T) {
+	isolateConfig(t)
+	ws := t.TempDir()
+
+	// Concurrent SetRule/SetSandbox across separate Manager instances on ScopeGlobal.
+	globalRules := map[Capability]Decision{
+		CapRead:  Deny,
+		CapWrite: Allow,
+		CapShell: Allow,
+		CapWeb:   Deny,
+		CapMCP:   Allow,
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, len(globalRules)+1)
+	for cap, dec := range globalRules {
+		wg.Add(1)
+		go func(c Capability, d Decision) {
+			defer wg.Done()
+			m, err := NewManager("", CLIOverrides{})
+			if err != nil {
+				errs <- err
+				return
+			}
+			errs <- m.SetRule(ScopeGlobal, c, d)
+		}(cap, dec)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		m, err := NewManager("", CLIOverrides{})
+		if err != nil {
+			errs <- err
+			return
+		}
+		errs <- m.SetSandbox(ScopeGlobal, sandbox.ModeReadOnly)
+	}()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent global policy update failed: %v", err)
+		}
+	}
+
+	reloadedGlobal, err := NewManager("", CLIOverrides{})
+	if err != nil {
+		t.Fatalf("NewManager global reload: %v", err)
+	}
+	for cap, want := range globalRules {
+		if got := reloadedGlobal.EffectiveRule(cap); got != want {
+			t.Fatalf("global %s = %s, want %s", cap, got, want)
+		}
+	}
+	if got := reloadedGlobal.EffectiveSandbox(); got != sandbox.ModeReadOnly {
+		t.Fatalf("global sandbox = %s, want %s", got, sandbox.ModeReadOnly)
+	}
+
+	// Concurrent SetRule/SetSandbox across separate Manager instances on ScopeProject.
+	projectRules := map[Capability]Decision{
+		CapRead:  Ask,
+		CapWrite: Deny,
+		CapShell: Ask,
+		CapWeb:   Deny,
+		CapMCP:   Allow,
+	}
+	perrs := make(chan error, len(projectRules)+1)
+	var pwg sync.WaitGroup
+	for cap, dec := range projectRules {
+		pwg.Add(1)
+		go func(c Capability, d Decision) {
+			defer pwg.Done()
+			m, err := NewManager(ws, CLIOverrides{})
+			if err != nil {
+				perrs <- err
+				return
+			}
+			perrs <- m.SetRule(ScopeProject, c, d)
+		}(cap, dec)
+	}
+	pwg.Add(1)
+	go func() {
+		defer pwg.Done()
+		m, err := NewManager(ws, CLIOverrides{})
+		if err != nil {
+			perrs <- err
+			return
+		}
+		perrs <- m.SetSandbox(ScopeProject, sandbox.ModeWorkspaceWrite)
+	}()
+	pwg.Wait()
+	close(perrs)
+	for err := range perrs {
+		if err != nil {
+			t.Fatalf("concurrent project policy update failed: %v", err)
+		}
+	}
+
+	reloadedProj, err := NewManager(ws, CLIOverrides{})
+	if err != nil {
+		t.Fatalf("NewManager project reload: %v", err)
+	}
+	if !reloadedProj.IsTrusted() {
+		t.Fatal("project must be trusted after ScopeProject saves")
+	}
+	if got := reloadedProj.project.Sandbox; got != sandbox.ModeWorkspaceWrite {
+		t.Fatalf("project sandbox = %s, want %s", got, sandbox.ModeWorkspaceWrite)
+	}
+	for cap, want := range projectRules {
+		if got := reloadedProj.project.Rules[cap]; got != want {
+			t.Fatalf("project rule %s = %s, want %s", cap, got, want)
+		}
+	}
+}
+
+func TestPermissionsFlockHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_PERMISSIONS_HELPER") != "1" {
+		return
+	}
+	mode := os.Getenv("GO_PERM_HELPER_MODE")
+	ws := os.Getenv("GO_WORKSPACE")
+	switch mode {
+	case "trust":
+		if err := TrustWorkspace(ws); err != nil {
+			t.Fatalf("TrustWorkspace(%q): %v", ws, err)
+		}
+	case "revoke":
+		if err := RevokeWorkspace(ws); err != nil {
+			t.Fatalf("RevokeWorkspace(%q): %v", ws, err)
+		}
+	case "set-rule":
+		scope := Scope(os.Getenv("GO_SCOPE"))
+		cap := Capability(os.Getenv("GO_CAP"))
+		dec := Decision(os.Getenv("GO_DECISION"))
+		m, err := NewManager(ws, CLIOverrides{})
+		if err != nil {
+			t.Fatalf("NewManager(%q): %v", ws, err)
+		}
+		if err := m.SetRule(scope, cap, dec); err != nil {
+			t.Fatalf("SetRule(%s,%s,%s): %v", scope, cap, dec, err)
+		}
+	case "set-sandbox":
+		scope := Scope(os.Getenv("GO_SCOPE"))
+		sb := sandbox.Mode(os.Getenv("GO_SANDBOX"))
+		m, err := NewManager(ws, CLIOverrides{})
+		if err != nil {
+			t.Fatalf("NewManager(%q): %v", ws, err)
+		}
+		if err := m.SetSandbox(scope, sb); err != nil {
+			t.Fatalf("SetSandbox(%s,%s): %v", scope, sb, err)
+		}
+	default:
+		t.Fatalf("unknown GO_PERM_HELPER_MODE: %q", mode)
+	}
+}
+
+func runPermissionsHelperSubprocess(t *testing.T, extraEnv ...string) *exec.Cmd {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestPermissionsFlockHelperProcess$")
+	cmd.Env = append(os.Environ(), "GO_WANT_PERMISSIONS_HELPER=1")
+	cmd.Env = append(cmd.Env, extraEnv...)
+	return cmd
+}
+
+func TestSubprocessTrustWorkspaceNoLostUpdates(t *testing.T) {
+	isolateConfig(t)
+	const n = 8
+	dirs := make([]string, n)
+	want := make([]string, n)
+	for i := range n {
+		dirs[i] = t.TempDir()
+		want[i] = mustCanonical(t, dirs[i])
+	}
+	sort.Strings(want)
+
+	cmds := make([]*exec.Cmd, n)
+	outs := make([]strings.Builder, n)
+	for i, dir := range dirs {
+		cmd := runPermissionsHelperSubprocess(t,
+			"GO_PERM_HELPER_MODE=trust",
+			"GO_WORKSPACE="+dir,
+		)
+		cmd.Stdout = &outs[i]
+		cmd.Stderr = &outs[i]
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start trust helper %d: %v", i, err)
+		}
+		cmds[i] = cmd
+	}
+	for i, cmd := range cmds {
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("trust helper %d failed: %v\n%s", i, err, outs[i].String())
+		}
+	}
+
+	got, err := TrustedWorkspaces()
+	if err != nil {
+		t.Fatalf("TrustedWorkspaces: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("trusted workspaces after concurrent subprocess trusts:\ngot:  %v\nwant: %v", got, want)
+	}
+	trustPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
+	info, err := os.Stat(trustPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("trusted.json stat = %v (err=%v), want 0600", info, err)
+	}
+
+	// Concurrent revokes + new trusts across processes also serialize cleanly.
+	extra := []string{t.TempDir(), t.TempDir()}
+	var batch []*exec.Cmd
+	var batchOuts []*strings.Builder
+	for i := range 4 {
+		out := &strings.Builder{}
+		cmd := runPermissionsHelperSubprocess(t,
+			"GO_PERM_HELPER_MODE=revoke",
+			"GO_WORKSPACE="+dirs[i],
+		)
+		cmd.Stdout, cmd.Stderr = out, out
+		batch = append(batch, cmd)
+		batchOuts = append(batchOuts, out)
+	}
+	for _, dir := range extra {
+		out := &strings.Builder{}
+		cmd := runPermissionsHelperSubprocess(t,
+			"GO_PERM_HELPER_MODE=trust",
+			"GO_WORKSPACE="+dir,
+		)
+		cmd.Stdout, cmd.Stderr = out, out
+		batch = append(batch, cmd)
+		batchOuts = append(batchOuts, out)
+	}
+	for i, cmd := range batch {
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("start mixed helper %d: %v", i, err)
+		}
+	}
+	for i, cmd := range batch {
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("mixed helper %d failed: %v\n%s", i, err, batchOuts[i].String())
+		}
+	}
+
+	wantAfter := make([]string, 0, n-4+len(extra))
+	for _, dir := range dirs[4:] {
+		wantAfter = append(wantAfter, mustCanonical(t, dir))
+	}
+	for _, dir := range extra {
+		wantAfter = append(wantAfter, mustCanonical(t, dir))
+	}
+	sort.Strings(wantAfter)
+
+	gotAfter, err := TrustedWorkspaces()
+	if err != nil {
+		t.Fatalf("TrustedWorkspaces after mixed batch: %v", err)
+	}
+	if !reflect.DeepEqual(gotAfter, wantAfter) {
+		t.Fatalf("trusted workspaces after mixed batch:\ngot:  %v\nwant: %v", gotAfter, wantAfter)
+	}
+}
+
+func TestSubprocessSetRuleNoLostUpdates(t *testing.T) {
+	t.Run("ScopeGlobal", func(t *testing.T) {
+		isolateConfig(t)
+		wantRules := map[Capability]Decision{
+			CapRead:  Deny,
+			CapWrite: Allow,
+			CapShell: Allow,
+			CapWeb:   Deny,
+			CapMCP:   Allow,
+		}
+		var cmds []*exec.Cmd
+		var outs []*strings.Builder
+		for cap, dec := range wantRules {
+			out := &strings.Builder{}
+			cmd := runPermissionsHelperSubprocess(t,
+				"GO_PERM_HELPER_MODE=set-rule",
+				"GO_SCOPE="+string(ScopeGlobal),
+				"GO_CAP="+string(cap),
+				"GO_DECISION="+string(dec),
+			)
+			cmd.Stdout, cmd.Stderr = out, out
+			cmds = append(cmds, cmd)
+			outs = append(outs, out)
+		}
+		sbOut := &strings.Builder{}
+		sbCmd := runPermissionsHelperSubprocess(t,
+			"GO_PERM_HELPER_MODE=set-sandbox",
+			"GO_SCOPE="+string(ScopeGlobal),
+			"GO_SANDBOX="+string(sandbox.ModeReadOnly),
+		)
+		sbCmd.Stdout, sbCmd.Stderr = sbOut, sbOut
+		cmds = append(cmds, sbCmd)
+		outs = append(outs, sbOut)
+
+		for i, cmd := range cmds {
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start global helper %d: %v", i, err)
+			}
+		}
+		for i, cmd := range cmds {
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("global helper %d failed: %v\n%s", i, err, outs[i].String())
+			}
+		}
+
+		m, err := NewManager("", CLIOverrides{})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		for cap, want := range wantRules {
+			if got := m.EffectiveRule(cap); got != want {
+				t.Fatalf("global %s = %s, want %s", cap, got, want)
+			}
+		}
+		if got := m.EffectiveSandbox(); got != sandbox.ModeReadOnly {
+			t.Fatalf("global sandbox = %s, want %s", got, sandbox.ModeReadOnly)
+		}
+		info, err := os.Stat(globalPolicyPath(t))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("global permissions.json stat = %v (err=%v), want 0600", info, err)
+		}
+	})
+
+	t.Run("ScopeProject", func(t *testing.T) {
+		isolateConfig(t)
+		ws := t.TempDir()
+		wantRules := map[Capability]Decision{
+			CapRead:  Ask,
+			CapWrite: Allow,
+			CapShell: Allow,
+			CapWeb:   Deny,
+			CapMCP:   Allow,
+		}
+		var cmds []*exec.Cmd
+		var outs []*strings.Builder
+		for cap, dec := range wantRules {
+			out := &strings.Builder{}
+			cmd := runPermissionsHelperSubprocess(t,
+				"GO_PERM_HELPER_MODE=set-rule",
+				"GO_WORKSPACE="+ws,
+				"GO_SCOPE="+string(ScopeProject),
+				"GO_CAP="+string(cap),
+				"GO_DECISION="+string(dec),
+			)
+			cmd.Stdout, cmd.Stderr = out, out
+			cmds = append(cmds, cmd)
+			outs = append(outs, out)
+		}
+		sbOut := &strings.Builder{}
+		sbCmd := runPermissionsHelperSubprocess(t,
+			"GO_PERM_HELPER_MODE=set-sandbox",
+			"GO_WORKSPACE="+ws,
+			"GO_SCOPE="+string(ScopeProject),
+			"GO_SANDBOX="+string(sandbox.ModeReadOnly),
+		)
+		sbCmd.Stdout, sbCmd.Stderr = sbOut, sbOut
+		cmds = append(cmds, sbCmd)
+		outs = append(outs, sbOut)
+
+		for i, cmd := range cmds {
+			if err := cmd.Start(); err != nil {
+				t.Fatalf("start project helper %d: %v", i, err)
+			}
+		}
+		for i, cmd := range cmds {
+			if err := cmd.Wait(); err != nil {
+				t.Fatalf("project helper %d failed: %v\n%s", i, err, outs[i].String())
+			}
+		}
+
+		m, err := NewManager(ws, CLIOverrides{})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		if !m.IsTrusted() {
+			t.Fatal("workspace must be trusted after ScopeProject updates")
+		}
+		for cap, want := range wantRules {
+			if got := m.EffectiveRule(cap); got != want {
+				t.Fatalf("project %s = %s, want %s", cap, got, want)
+			}
+		}
+		if got := m.EffectiveSandbox(); got != sandbox.ModeReadOnly {
+			t.Fatalf("project sandbox = %s, want %s", got, sandbox.ModeReadOnly)
+		}
+
+		projDir := filepath.Join(ws, ".lyonex")
+		entries, err := os.ReadDir(projDir)
+		if err != nil {
+			t.Fatalf("ReadDir(%s): %v", projDir, err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "permissions.json" {
+			t.Fatalf("unexpected files in %s: %+v", projDir, entries)
+		}
+		info, err := os.Stat(filepath.Join(projDir, "permissions.json"))
+		if err != nil || info.Mode().Perm() != 0o600 {
+			t.Fatalf("project permissions.json stat = %v (err=%v), want 0600", info, err)
+		}
+	})
 }

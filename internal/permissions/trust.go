@@ -53,14 +53,19 @@ func canonicalWorkspace(workspace string) (string, error) {
 	return resolved, nil
 }
 
-// loadTrustLocked reads trusted.json into canonical form: blank entries and entries
-// that cannot be canonicalized are dropped, and the result is sorted and unique.
-// A missing file is an empty list. The caller holds trustMu.
+// loadTrustLocked reads trusted.json into canonical form. The caller holds trustMu.
 func loadTrustLocked() ([]string, error) {
 	path, err := trustFilePath()
 	if err != nil {
 		return nil, err
 	}
+	return loadTrustFromPath(path)
+}
+
+// loadTrustFromPath reads path into canonical form: blank entries and entries
+// that cannot be canonicalized are dropped, and the result is sorted and unique.
+// A missing file is an empty list.
+func loadTrustFromPath(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{}, nil
@@ -89,17 +94,38 @@ func loadTrustLocked() ([]string, error) {
 	return out, nil
 }
 
-// saveTrustLocked writes the trusted list with 0600 permissions. The caller holds trustMu.
-func saveTrustLocked(workspaces []string) error {
-	path, err := trustFilePath()
-	if err != nil {
-		return err
-	}
+// saveTrustToPathUnlocked writes the trusted list with 0600 permissions.
+// Callers must hold trustMu and config.WithTargetLock(path, ...).
+func saveTrustToPathUnlocked(path string, workspaces []string) error {
 	data, err := json.MarshalIndent(trustFile{Workspaces: workspaces}, "", "  ")
 	if err != nil {
 		return err
 	}
-	return config.WriteFileSecure(path, append(data, '\n'))
+	return config.WriteFileSecureUnlocked(path, append(data, '\n'))
+}
+
+func updateTrust(workspace string, mutate func(list []string, canonical string) ([]string, bool)) error {
+	trustMu.Lock()
+	defer trustMu.Unlock()
+	canonical, err := canonicalWorkspace(workspace)
+	if err != nil {
+		return err
+	}
+	path, err := trustFilePath()
+	if err != nil {
+		return err
+	}
+	return config.WithTargetLock(path, func() error {
+		list, err := loadTrustFromPath(path)
+		if err != nil {
+			return err
+		}
+		next, changed := mutate(list, canonical)
+		if !changed {
+			return nil
+		}
+		return saveTrustToPathUnlocked(path, next)
+	})
 }
 
 // IsWorkspaceTrusted reports whether workspace, or any symlink to it, is in the trusted
@@ -128,47 +154,31 @@ func TrustedWorkspaces() ([]string, error) {
 // TrustWorkspace adds workspace to the trusted list. Adding an entry that is already
 // present leaves the file untouched.
 func TrustWorkspace(workspace string) error {
-	trustMu.Lock()
-	defer trustMu.Unlock()
-	canonical, err := canonicalWorkspace(workspace)
-	if err != nil {
-		return err
-	}
-	list, err := loadTrustLocked()
-	if err != nil {
-		return err
-	}
-	if slices.Contains(list, canonical) {
-		return nil
-	}
-	list = append(list, canonical)
-	slices.Sort(list)
-	return saveTrustLocked(list)
+	return updateTrust(workspace, func(list []string, canonical string) ([]string, bool) {
+		if slices.Contains(list, canonical) {
+			return nil, false
+		}
+		list = append(list, canonical)
+		slices.Sort(list)
+		return list, true
+	})
 }
 
 // RevokeWorkspace removes workspace from the trusted list. Removing an entry that is
 // not present leaves the file untouched.
 func RevokeWorkspace(workspace string) error {
-	trustMu.Lock()
-	defer trustMu.Unlock()
-	canonical, err := canonicalWorkspace(workspace)
-	if err != nil {
-		return err
-	}
-	list, err := loadTrustLocked()
-	if err != nil {
-		return err
-	}
-	kept := make([]string, 0, len(list))
-	for _, ws := range list {
-		if ws != canonical {
-			kept = append(kept, ws)
+	return updateTrust(workspace, func(list []string, canonical string) ([]string, bool) {
+		kept := make([]string, 0, len(list))
+		for _, ws := range list {
+			if ws != canonical {
+				kept = append(kept, ws)
+			}
 		}
-	}
-	if len(kept) == len(list) {
-		return nil
-	}
-	return saveTrustLocked(kept)
+		if len(kept) == len(list) {
+			return nil, false
+		}
+		return kept, true
+	})
 }
 
 // IsTrusted reports whether the active workspace is trusted. It fails closed: an empty
