@@ -10,13 +10,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sync"
 
+	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/tools"
 )
 
 type AttachClient struct {
-	ActorID string
-	desc    Descriptor
+	ActorID    string
+	desc       Descriptor
+	mu         sync.Mutex
+	totalUsage model.Usage
 }
 
 func NewAttachClient(desc Descriptor) *AttachClient {
@@ -24,6 +28,20 @@ func NewAttachClient(desc Descriptor) *AttachClient {
 }
 
 func (c *AttachClient) Descriptor() Descriptor { return c.desc }
+
+func (c *AttachClient) setTotalUsage(u model.Usage) {
+	c.mu.Lock()
+	c.totalUsage = u
+	c.mu.Unlock()
+}
+
+// TotalUsage returns the latest cumulative session token usage observed from
+// the host via state snapshots or terminal turn events.
+func (c *AttachClient) TotalUsage() model.Usage {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.totalUsage
+}
 
 var transportClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
@@ -80,6 +98,9 @@ func (c *AttachClient) State(ctx context.Context) (*StateSnapshot, error) {
 	if err := json.NewDecoder(body).Decode(&s); err != nil {
 		return nil, err
 	}
+	if s.TotalUsage != nil {
+		c.setTotalUsage(*s.TotalUsage)
+	}
 	return &s, nil
 }
 
@@ -120,6 +141,9 @@ func (c *AttachClient) stream(ctx context.Context, events chan<- Event) error {
 				continue
 			}
 			lastSeq = max(lastSeq, ev.Seq)
+		}
+		if ev.TotalUsage != nil {
+			c.setTotalUsage(*ev.TotalUsage)
 		}
 		select {
 		case events <- ev:

@@ -659,9 +659,8 @@ func TestFormatPromptCatalog(t *testing.T) {
 		Body:        largeBody,
 		Scope:       ScopeProject,
 	}
-	// Global skills are shared across workspaces and can be huge, so only an
-	// index line may reach the prompt. Every "技能" is two 3-byte runes and the
-	// 160-byte bound falls inside one, so a byte-naive cut would split it.
+	// Global skills are shared across workspaces and can be numerous, so only a
+	// compact name-only index bounded to maxGlobalIndexBytes may reach the prompt.
 	brief := Skill{
 		Name:        "brief-skill",
 		Description: "  Works   everywhere\n\tfor every task  ",
@@ -678,8 +677,7 @@ func TestFormatPromptCatalog(t *testing.T) {
 	}
 	const (
 		available = "## Available Skills\n\nSkills are reusable instructions. Follow the relevant skill when its description matches the task.\n"
-		index     = "## Global Skills Index (use `load_skill` or `/skills` to view details)"
-		briefLine = "- **brief-skill** (global): Works everywhere for every task — /fake/path/brief/SKILL.md\n"
+		index     = "## Global Skills Index (2 available; use `load_skill` or `/skills` to view details)"
 	)
 
 	// Project skills keep the full format; globals are indexed after them.
@@ -700,59 +698,98 @@ func TestFormatPromptCatalog(t *testing.T) {
 		t.Error("catalog contains the full oversized project body, want a bounded preview")
 	}
 
-	// Globals follow in input order, one line each, and never with their bodies.
-	if heading, last := strings.Index(out, index), strings.Index(out, "### large-skill"); heading < last {
+	// Globals follow in input order as compact names only, without descriptions, paths, or bodies.
+	heading := strings.Index(out, index)
+	last := strings.Index(out, "### large-skill")
+	if heading < last {
 		t.Errorf("global index missing or before the full skills (index %d, full skills %d):\n%s", heading, last, out)
 	}
-	for _, want := range []string{index + "\n\n" + briefLine, "- **wide** (global): 技能技能", wide.Path} {
-		if !strings.Contains(out, want) {
-			t.Errorf("catalog missing %q:\n%s", want, out)
-		}
+	globalSection := out[heading:]
+	if len(globalSection) > maxGlobalIndexBytes {
+		t.Errorf("global index section length = %d, want <= %d", len(globalSection), maxGlobalIndexBytes)
+	}
+	if want := index + "\n\n`brief-skill`, `wide`\n"; globalSection != want {
+		t.Errorf("global index = %q, want %q", globalSection, want)
 	}
 	for _, text := range []struct{ what, value string }{
 		{"brief body", brief.Body},
+		{"brief description", "Works everywhere"},
+		{"brief path", brief.Path},
 		{"wide body", wide.Body},
-		{"full wide description", wide.Description},
+		{"wide description", "技能"},
+		{"wide path", wide.Path},
 	} {
 		if strings.Contains(out, text.value) {
-			t.Errorf("catalog contains the %s, want an index line only", text.what)
+			t.Errorf("catalog contains the %s, want a compact name-only index", text.what)
 		}
-	}
-
-	// The wide description is cut to about 160 bytes, moving back to a rune start,
-	// while keeping the full path intact.
-	var wideLine string
-	for _, line := range strings.Split(out, "\n") {
-		if strings.HasPrefix(line, "- **wide** (global): ") {
-			wideLine = line
-		}
-	}
-	wideBodyPart, widePathPart, hasPath := strings.Cut(strings.TrimPrefix(wideLine, "- **wide** (global): "), " — ")
-	if !hasPath || widePathPart != wide.Path {
-		t.Errorf("wide entry = %q, want trailing path %q", wideLine, wide.Path)
-	}
-	wideKept := strings.TrimSuffix(wideBodyPart, "...")
-	if !strings.HasSuffix(wideBodyPart, "...") || !strings.HasPrefix(wide.Description, wideKept) {
-		t.Errorf("wide description = %q, want a truncated prefix of wide.Description", wideBodyPart)
-	}
-	if len(wideBodyPart) > maxGlobalIndexDescBytes || len(wideKept) < maxGlobalIndexDescBytes-6 {
-		t.Errorf("wide description keeps %d bytes (%d with ellipsis), want within %d-byte bound", len(wideKept), len(wideBodyPart), maxGlobalIndexDescBytes)
 	}
 	if !utf8.ValidString(out) {
 		t.Error("catalog is not valid UTF-8")
 	}
 
-	// Global-only input has no full-skill section, an empty description drops
-	// the colon, and every entry stays a single line in input order.
+	// Global-only input has no full-skill section and preserves order.
 	bare := Skill{Name: "bare", Description: " \n\t", Path: "/fake/path/bare/SKILL.md", Body: "BARE-BODY", Scope: ScopeGlobal}
 	out = FormatPromptCatalog([]Skill{brief, bare, wide})
-	if want := index + "\n\n" + briefLine + "- **bare** (global) — /fake/path/bare/SKILL.md\n- **wide** (global): "; !strings.HasPrefix(out, want) {
-		t.Errorf("global-only catalog = %q, want prefix %q", out, want)
+	wantGlobalOnly := "## Global Skills Index (3 available; use `load_skill` or `/skills` to view details)\n\n`brief-skill`, `bare`, `wide`\n"
+	if out != wantGlobalOnly {
+		t.Errorf("global-only catalog = %q, want %q", out, wantGlobalOnly)
 	}
 	if strings.Contains(out, "## Available Skills") || strings.Contains(out, "BODY") {
 		t.Errorf("global-only catalog leaks a full-skill section or a body:\n%s", out)
 	}
-	if got := strings.Count(out, "\n- **"); got != 3 {
-		t.Errorf("global-only catalog lists %d entries, want 3:\n%s", got, out)
+}
+
+func TestFormatPromptCatalog99GlobalSkillsCappedAt2KiB(t *testing.T) {
+	projectSkill := Skill{
+		Name:        "project-workflow",
+		Description: "Project-specific workflow instructions that must stay full",
+		Path:        "/workspace/.lyonex/skills/project-workflow/SKILL.md",
+		Body:        "Always run unit tests and go vet before replying.",
+		Scope:       ScopeProject,
+	}
+	input := []Skill{projectSkill}
+	for i := 1; i <= 99; i++ {
+		input = append(input, Skill{
+			Name:        fmt.Sprintf("global-enterprise-skill-capability-%02d", i),
+			Description: strings.Repeat("Very long global skill description ", 5),
+			Path:        fmt.Sprintf("/global/config/skills/global-enterprise-skill-capability-%02d/SKILL.md", i),
+			Body:        strings.Repeat("GLOBAL-BODY ", 100),
+			Scope:       ScopeGlobal,
+		})
+	}
+
+	out := FormatPromptCatalog(input)
+	if !utf8.ValidString(out) {
+		t.Fatal("catalog is not valid UTF-8")
+	}
+	// Project skill stays full.
+	for _, want := range []string{
+		"### project-workflow (project)",
+		projectSkill.Path,
+		projectSkill.Description,
+		projectSkill.Body,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("catalog missing project skill detail %q", want)
+		}
+	}
+
+	const headerPrefix = "## Global Skills Index (99 available; use `load_skill` or `/skills` to view details)"
+	idx := strings.Index(out, headerPrefix)
+	if idx < 0 {
+		t.Fatalf("missing 99-skill global index header in:\n%s", out)
+	}
+	globalSection := out[idx:]
+	if len(globalSection) > maxGlobalIndexBytes {
+		t.Fatalf("global index section is %d bytes, want <= %d:\n%s", len(globalSection), maxGlobalIndexBytes, globalSection)
+	}
+	if !strings.Contains(globalSection, "global-enterprise-skill-capability-01") {
+		t.Errorf("expected earliest global skill in index:\n%s", globalSection)
+	}
+	if !strings.Contains(globalSection, "... (+") || !strings.Contains(globalSection, "more; use `/skills` or `load_skill`)") {
+		t.Errorf("expected truncation suffix for overflowing 99 global skills:\n%s", globalSection)
+	}
+	if strings.Contains(globalSection, "Very long global skill description") || strings.Contains(globalSection, "SKILL.md") || strings.Contains(globalSection, "GLOBAL-BODY") {
+		t.Errorf("global index leaked descriptions, paths, or bodies:\n%s", globalSection)
 	}
 }

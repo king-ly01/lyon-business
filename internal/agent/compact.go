@@ -405,7 +405,7 @@ func (e *Engine) summarizeWithModel(ctx context.Context, older []model.Message) 
 	if err != nil || resp == nil {
 		return ""
 	}
-	e.addUsage(resp.Usage)
+	e.AddUsage(resp.Usage)
 	return strings.TrimSpace(resp.Content)
 }
 

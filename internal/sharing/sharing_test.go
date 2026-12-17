@@ -10,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/tools"
 )
 
@@ -617,5 +619,123 @@ func TestTakeover(t *testing.T) {
 	}
 	if d, err := LoadDescriptor("election"); err != nil || d.Token != token {
 		t.Fatal("replacement descriptor lost")
+	}
+}
+
+func TestCumulativeUsageSyncAndTakeover(t *testing.T) {
+	ctx := setup(t)
+	var mu sync.Mutex
+	hostUsage := model.Usage{PromptTokens: 120, CompletionTokens: 30, TotalTokens: 150}
+	getHostUsage := func() model.Usage {
+		mu.Lock()
+		defer mu.Unlock()
+		return hostUsage
+	}
+
+	const sid = "usage-sync"
+	oldLink, err := AcquireOrAttach(ctx, sid, time.Second, func() (*Host, error) {
+		return NewHost(HostConfig{SessionID: sid, CurrentUsage: getHostUsage})
+	})
+	if err != nil || oldLink.Mode != ModeHost || oldLink.Host == nil {
+		t.Fatalf("acquire host: %+v err=%v", oldLink, err)
+	}
+	defer oldLink.Host.Close()
+
+	// Mid-session peer attaches BEFORE any new turn runs and receives prior usage immediately.
+	peerLink, err := AcquireOrAttach(ctx, sid, time.Second, func() (*Host, error) {
+		t.Fatal("unexpected second host creation")
+		return nil, nil
+	})
+	if err != nil || peerLink.Mode != ModeClient || peerLink.Client == nil {
+		t.Fatalf("attach peer: %+v err=%v", peerLink, err)
+	}
+	if got := peerLink.Client.TotalUsage(); got != hostUsage {
+		t.Fatalf("initial peer TotalUsage = %+v, want %+v", got, hostUsage)
+	}
+
+	events, errs := peerLink.Client.Subscribe(ctx)
+	snapEv := receive(t, ctx, events)
+	if snapEv.Type != EventSnapshot || snapEv.TotalUsage == nil || *snapEv.TotalUsage != hostUsage {
+		t.Fatalf("snapshot event = %+v, want TotalUsage %+v", snapEv, hostUsage)
+	}
+
+	// Host finishes a turn and broadcasts EventTurnDone without explicitly populating TotalUsage:
+	// Host populates TotalUsage from CurrentUsage while step Usage stays distinct.
+	stepUsage := model.Usage{PromptTokens: 80, CompletionTokens: 20, TotalTokens: 100}
+	mu.Lock()
+	hostUsage = model.Usage{PromptTokens: 200, CompletionTokens: 50, TotalTokens: 250}
+	wantAfterTurn := hostUsage
+	mu.Unlock()
+	oldLink.Host.Broadcast(Event{Type: EventUsage, Usage: &stepUsage})
+	oldLink.Host.Broadcast(Event{Type: EventTurnDone, Actor: "host"})
+
+	evUsage := receive(t, ctx, events)
+	if evUsage.Type != EventUsage || evUsage.Usage == nil || *evUsage.Usage != stepUsage || evUsage.TotalUsage != nil {
+		t.Fatalf("step usage event = %+v", evUsage)
+	}
+	evDone := receive(t, ctx, events)
+	if evDone.Type != EventTurnDone || evDone.TotalUsage == nil || *evDone.TotalUsage != wantAfterTurn {
+		t.Fatalf("turn_done event = %+v, want TotalUsage %+v", evDone, wantAfterTurn)
+	}
+	if got := peerLink.Client.TotalUsage(); got != wantAfterTurn {
+		t.Fatalf("peer TotalUsage after turn = %+v, want %+v", got, wantAfterTurn)
+	}
+
+	// Host closes; peer sees EventHostClosing with TotalUsage and takes over preserving cumulative totals.
+	if err := oldLink.Host.Close(); err != nil {
+		t.Fatal(err)
+	}
+	evClose := receive(t, ctx, events)
+	if evClose.Type != EventHostClosing || evClose.TotalUsage == nil || *evClose.TotalUsage != wantAfterTurn {
+		t.Fatalf("closing event = %+v, want TotalUsage %+v", evClose, wantAfterTurn)
+	}
+	if err := receive(t, ctx, errs); !errors.Is(err, ErrHostClosed) {
+		t.Fatalf("stream err = %v, want ErrHostClosed", err)
+	}
+
+	inheritedUsage := peerLink.Client.TotalUsage()
+	if inheritedUsage != wantAfterTurn {
+		t.Fatalf("inherited usage = %+v, want %+v", inheritedUsage, wantAfterTurn)
+	}
+	newLink, err := AcquireOrAttach(ctx, sid, time.Second, func() (*Host, error) {
+		h, err := NewHost(HostConfig{SessionID: sid})
+		if err == nil {
+			h.SetTotalUsage(inheritedUsage)
+		}
+		return h, err
+	})
+	if err != nil || newLink.Mode != ModeHost || newLink.Host == nil {
+		t.Fatalf("takeover host: %+v err=%v", newLink, err)
+	}
+	defer newLink.Host.Close()
+
+	observer := NewAttachClient(newLink.Descriptor)
+	snap, err := observer.State(ctx)
+	if err != nil || snap.TotalUsage == nil || *snap.TotalUsage != wantAfterTurn {
+		t.Fatalf("takeover host State = %+v err=%v, want TotalUsage %+v", snap, err, wantAfterTurn)
+	}
+
+	// Without CurrentUsage callback, Host accumulates EventUsage and respects explicit TotalUsage overrides.
+	accHost := start(t, HostConfig{SessionID: "acc-only"})
+	accClient := NewAttachClient(accHost.Descriptor())
+	accEvents, _ := accClient.Subscribe(ctx)
+	if ev := receive(t, ctx, accEvents); ev.Type != EventSnapshot || ev.TotalUsage != nil {
+		t.Fatalf("expected nil initial TotalUsage on fresh host, got %+v", ev)
+	}
+	accHost.Broadcast(Event{Type: EventUsage, Usage: &model.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}})
+	accHost.Broadcast(Event{Type: EventUsage, Usage: &model.Usage{PromptTokens: 20, CompletionTokens: 10, TotalTokens: 30}})
+	accHost.Broadcast(Event{Type: EventTurnDone, Actor: "host"})
+	receive(t, ctx, accEvents)
+	receive(t, ctx, accEvents)
+	doneAcc := receive(t, ctx, accEvents)
+	wantAcc := model.Usage{PromptTokens: 30, CompletionTokens: 15, TotalTokens: 45}
+	if doneAcc.TotalUsage == nil || *doneAcc.TotalUsage != wantAcc {
+		t.Fatalf("accumulated turn_done = %+v, want %+v", doneAcc, wantAcc)
+	}
+	override := model.Usage{PromptTokens: 99, CompletionTokens: 1, TotalTokens: 100}
+	accHost.Broadcast(Event{Type: EventTurnDone, Actor: "host", TotalUsage: &override})
+	doneOverride := receive(t, ctx, accEvents)
+	if doneOverride.TotalUsage == nil || *doneOverride.TotalUsage != override || accClient.TotalUsage() != override {
+		t.Fatalf("override turn_done = %+v client=%+v, want %+v", doneOverride, accClient.TotalUsage(), override)
 	}
 }

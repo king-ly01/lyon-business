@@ -35,7 +35,14 @@ const (
 const (
 	maxPromptFileBytes     = 16 * 1024
 	promptTruncationMarker = "\n...[truncated]"
+	maxConcurrentDelegates = 4
 )
+
+// ExtraDir describes an additional workspace directory exposed to the model via @alias.
+type ExtraDir struct {
+	Alias string
+	Path  string
+}
 
 type ApprovalChoice int
 
@@ -77,6 +84,7 @@ type Engine struct {
 	Lang                 string
 	Skills               []skills.Skill
 	Agents               []agents.AgentDef
+	ExtraDirs            []ExtraDir
 	HooksManager         *hooks.Manager
 	SystemOverride       string
 	Tasks                *tools.TaskManager
@@ -92,8 +100,9 @@ type Engine struct {
 	AutoCompactTokens    int
 
 	// modelMu guards live changes to Client, Model and ReasoningEffort.
-	modelMu sync.RWMutex
-	usageMu sync.Mutex
+	modelMu     sync.RWMutex
+	extraDirsMu sync.RWMutex
+	usageMu     sync.Mutex
 }
 
 var ErrReadOnlySession = errors.New("attached terminal cannot modify shared session history")
@@ -140,6 +149,24 @@ func (e *Engine) CurrentClient() *model.Client {
 	e.modelMu.RLock()
 	defer e.modelMu.RUnlock()
 	return e.Client
+}
+
+// SetExtraDirs replaces the list of extra directories exposed in the system prompt.
+func (e *Engine) SetExtraDirs(dirs []ExtraDir) {
+	copied := append([]ExtraDir(nil), dirs...)
+	e.extraDirsMu.Lock()
+	e.ExtraDirs = copied
+	e.extraDirsMu.Unlock()
+}
+
+// ExtraDirsSnapshot returns a concurrency-safe copy of the configured extra directories.
+func (e *Engine) ExtraDirsSnapshot() []ExtraDir {
+	e.extraDirsMu.RLock()
+	defer e.extraDirsMu.RUnlock()
+	if len(e.ExtraDirs) == 0 {
+		return nil
+	}
+	return append([]ExtraDir(nil), e.ExtraDirs...)
 }
 
 // BuildSystemPrompt assembles the system prompt for the engine.
@@ -345,7 +372,8 @@ func (e *Engine) appendPendingImages(pendingImages []model.Message) error {
 	return nil
 }
 
-func (e *Engine) addUsage(u model.Usage) {
+// AddUsage accumulates token usage in a concurrency-safe manner.
+func (e *Engine) AddUsage(u model.Usage) {
 	e.usageMu.Lock()
 	defer e.usageMu.Unlock()
 	e.TotalUsage.PromptTokens += u.PromptTokens
@@ -353,7 +381,8 @@ func (e *Engine) addUsage(u model.Usage) {
 	e.TotalUsage.TotalTokens += u.TotalTokens
 }
 
-func (e *Engine) snapshotUsage() model.Usage {
+// SnapshotUsage returns a concurrency-safe copy of the accumulated token usage.
+func (e *Engine) SnapshotUsage() model.Usage {
 	e.usageMu.Lock()
 	defer e.usageMu.Unlock()
 	return e.TotalUsage
@@ -361,11 +390,43 @@ func (e *Engine) snapshotUsage() model.Usage {
 
 func (e *Engine) buildRequestMessages() []model.Message {
 	systemPrompt := BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
+	if extraDirs := e.ExtraDirsSnapshot(); len(extraDirs) > 0 {
+		var eb strings.Builder
+		eb.WriteString("\n## Extra Directories\n\n")
+		wrote := false
+		for _, dir := range extraDirs {
+			path := strings.TrimSpace(dir.Path)
+			if path == "" {
+				continue
+			}
+			alias := strings.TrimPrefix(strings.TrimSpace(dir.Alias), "@")
+			if alias == "" {
+				fmt.Fprintf(&eb, "- %s\n", path)
+			} else {
+				fmt.Fprintf(&eb, "- @%s: %s\n", alias, path)
+			}
+			wrote = true
+		}
+		if wrote {
+			systemPrompt += eb.String()
+		}
+	}
 	if len(e.Agents) > 0 {
 		var ab strings.Builder
 		ab.WriteString("\n## Custom Agents\n\nUse `delegate` with `agent` set to one of:\n")
 		for _, ag := range e.Agents {
-			fmt.Fprintf(&ab, "- %s (%s)", ag.Name, ag.Mode)
+			meta := strings.TrimSpace(ag.Mode)
+			if effort := strings.TrimSpace(ag.Effort); effort != "" {
+				if meta != "" {
+					meta += ", "
+				}
+				meta += "effort=" + effort
+			}
+			if meta != "" {
+				fmt.Fprintf(&ab, "- %s (%s)", ag.Name, meta)
+			} else {
+				fmt.Fprintf(&ab, "- %s", ag.Name)
+			}
 			if strings.TrimSpace(ag.Description) != "" {
 				fmt.Fprintf(&ab, ": %s", ag.Description)
 			}
@@ -456,19 +517,32 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 	}
 	var wave []parallelToolCall
 	var waveKind permissions.Capability
+	var waveDelegate bool
 	targets := make(map[string]bool)
 	for _, tc := range calls {
 		tool, ok := e.lookupTool(tc.Function.Name)
 		if !ok {
 			break
 		}
-		kind := tool.Capability()
+		args := normalizeToolArgs(tc.Function.Arguments)
+		kind := e.effectiveCapability(tool, args)
 		if e.Perms != nil {
 			if decision, _ := e.Perms.Evaluate(kind); decision != permissions.Allow {
 				break
 			}
 		}
 		name := tool.Name()
+		if name == "delegate" {
+			if len(wave) > 0 && !waveDelegate {
+				break
+			}
+			waveDelegate = true
+			wave = append(wave, parallelToolCall{tc: tc, tool: tool, rawArgs: args})
+			continue
+		}
+		if waveDelegate {
+			break
+		}
 		if kind == permissions.CapWeb && (name == "web_fetch" || name == "web_search") {
 			kind = permissions.CapRead
 		}
@@ -476,11 +550,10 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 			break
 		}
 		waveKind = kind
-		args := normalizeToolArgs(tc.Function.Arguments)
 		switch kind {
 		case permissions.CapRead:
 			switch name {
-			case "ask_question", "delegate", "task", "update_tasks":
+			case "ask_question", "task", "update_tasks":
 				return wave
 			}
 		case permissions.CapWrite:
@@ -645,7 +718,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 			return nil, errors.New("empty model response")
 		}
 
-		e.addUsage(resp.Usage)
+		e.AddUsage(resp.Usage)
 
 		thinkingText := resp.ReasoningContent
 		if strings.TrimSpace(thinkingText) == "" {
@@ -680,7 +753,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 				Response:  resp.Content,
 				Reasoning: thinkingText,
 				Steps:     step + 1,
-				Usage:     e.snapshotUsage(),
+				Usage:     e.SnapshotUsage(),
 			}, nil
 		}
 
@@ -702,7 +775,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 				return &TurnResult{
 					Response: i18n.T(e.Lang, "max_tool_calls_reached", maxToolCalls),
 					Steps:    step + 1,
-					Usage:    e.snapshotUsage(),
+					Usage:    e.SnapshotUsage(),
 				}, nil
 			}
 
@@ -765,7 +838,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 	return &TurnResult{
 		Response: i18n.T(e.Lang, "max_steps_reached", maxSteps),
 		Steps:    maxSteps,
-		Usage:    e.snapshotUsage(),
+		Usage:    e.SnapshotUsage(),
 	}, nil
 }
 
@@ -935,12 +1008,31 @@ func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolC
 	}
 
 	results := make([]toolExecResult, len(batch))
+	var sem chan struct{}
+	if len(batch) > 0 && batch[0].tool.Name() == "delegate" {
+		sem = make(chan struct{}, maxConcurrentDelegates)
+	}
 	var wg sync.WaitGroup
 	for k := range batch {
 		wg.Add(1)
 		go func(k int) {
 			defer wg.Done()
 			call := batch[k]
+			if sem != nil {
+				select {
+				case sem <- struct{}{}:
+				case <-ctx.Done():
+					err := ctx.Err()
+					walErr := e.recordToolEnd(call.tc.ID, "", err)
+					results[k] = toolExecResult{
+						err:    err,
+						walErr: walErr,
+						text:   formatToolResult("", err),
+					}
+					return
+				}
+				defer func() { <-sem }()
+			}
 			results[k] = e.runApprovedTool(ctx, call.tc, call.tool, call.rawArgs)
 		}(k)
 	}

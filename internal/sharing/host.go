@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
 	"github.com/king-ly01/lyonex/internal/tools"
 )
@@ -32,11 +33,12 @@ type TurnRequest struct {
 }
 
 type HostConfig struct {
-	SessionID string
-	OnTurn    func(ctx context.Context, req TurnRequest)
-	OnCancel  func()
-	OnCompact func(ctx context.Context, actor string) (before, after int, err error)
-	OnEffort  func(effort string) error
+	SessionID    string
+	OnTurn       func(ctx context.Context, req TurnRequest)
+	OnCancel     func()
+	OnCompact    func(ctx context.Context, actor string) (before, after int, err error)
+	OnEffort     func(effort string) error
+	CurrentUsage func() model.Usage
 }
 
 type Host struct {
@@ -53,6 +55,7 @@ type Host struct {
 	workDone chan struct{}
 	hostLock *os.File
 	state    StateSnapshot
+	usageGen uint64
 	turns    int
 	subs     map[chan []byte]struct{}
 	pending  map[string]*pending
@@ -106,6 +109,31 @@ func (h *Host) setHostLock(f *os.File) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.hostLock = f
+}
+
+func nonZeroUsagePtr(u model.Usage) *model.Usage {
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 {
+		return nil
+	}
+	cp := u
+	return &cp
+}
+
+func cloneUsagePtr(u *model.Usage) *model.Usage {
+	if u == nil {
+		return nil
+	}
+	cp := *u
+	return &cp
+}
+
+// SetTotalUsage sets the cumulative session token usage exposed in state
+// snapshots and terminal turn events when CurrentUsage is unset.
+func (h *Host) SetTotalUsage(u model.Usage) {
+	h.mu.Lock()
+	h.state.TotalUsage = nonZeroUsagePtr(u)
+	h.usageGen++
+	h.mu.Unlock()
 }
 
 func (h *Host) SetBusy(b bool) {
@@ -190,22 +218,98 @@ func (h *Host) message(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (h *Host) getState(w http.ResponseWriter, r *http.Request) {
+func (h *Host) snapshotStateAndSubscribe(subscribe bool) (StateSnapshot, chan []byte, error) {
 	h.mu.Lock()
 	if h.ctx.Err() != nil {
 		h.mu.Unlock()
+		return StateSnapshot{}, nil, ErrHostClosed
+	}
+	gen := h.usageGen
+	getUsage := h.cfg.CurrentUsage
+	if getUsage == nil {
+		s := h.state
+		s.TotalUsage = cloneUsagePtr(h.state.TotalUsage)
+		var ch chan []byte
+		if subscribe {
+			ch = make(chan []byte, 256)
+			h.subs[ch] = struct{}{}
+		}
+		h.mu.Unlock()
+		return s, ch, nil
+	}
+	h.mu.Unlock()
+
+	live := nonZeroUsagePtr(getUsage())
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ctx.Err() != nil {
+		return StateSnapshot{}, nil, ErrHostClosed
+	}
+	s := h.state
+	if h.usageGen == gen {
+		s.TotalUsage = live
+	} else {
+		s.TotalUsage = cloneUsagePtr(h.state.TotalUsage)
+	}
+	var ch chan []byte
+	if subscribe {
+		ch = make(chan []byte, 256)
+		h.subs[ch] = struct{}{}
+	}
+	return s, ch, nil
+}
+
+func (h *Host) getState(w http.ResponseWriter, r *http.Request) {
+	state, _, err := h.snapshotStateAndSubscribe(false)
+	if err != nil {
 		w.WriteHeader(503)
 		return
 	}
-	state := h.state
-	h.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(state)
+}
+
+func (h *Host) applyUsageLocked(ev *Event, live *model.Usage, hasLive bool) {
+	if ev.TotalUsage != nil {
+		h.state.TotalUsage = nonZeroUsagePtr(*ev.TotalUsage)
+		ev.TotalUsage = cloneUsagePtr(h.state.TotalUsage)
+		h.usageGen++
+		return
+	}
+	if hasLive {
+		h.state.TotalUsage = live
+		ev.TotalUsage = cloneUsagePtr(live)
+		h.usageGen++
+		return
+	}
+	if h.cfg.CurrentUsage == nil && ev.Type == EventUsage && ev.Usage != nil {
+		var cur model.Usage
+		if h.state.TotalUsage != nil {
+			cur = *h.state.TotalUsage
+		}
+		cur.PromptTokens += ev.Usage.PromptTokens
+		cur.CompletionTokens += ev.Usage.CompletionTokens
+		cur.TotalTokens += ev.Usage.TotalTokens
+		h.state.TotalUsage = nonZeroUsagePtr(cur)
+		h.usageGen++
+		return
+	}
+	if ev.Type == EventTurnDone || ev.Type == EventCancel || ev.Type == EventHostClosing {
+		ev.TotalUsage = cloneUsagePtr(h.state.TotalUsage)
+	}
 }
 
 // Broadcast sends ev to every subscriber. A turn end or cancel first fails any
 // approval or question still waiting, since no answer can arrive in time.
 func (h *Host) Broadcast(ev Event) {
+	var live *model.Usage
+	hasLive := false
+	if ev.TotalUsage == nil && h.cfg.CurrentUsage != nil &&
+		(ev.Type == EventTurnDone || ev.Type == EventCancel || ev.Type == EventHostClosing) {
+		live = nonZeroUsagePtr(h.cfg.CurrentUsage())
+		hasLive = true
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.ctx.Err() != nil {
@@ -214,6 +318,7 @@ func (h *Host) Broadcast(ev Event) {
 	if ev.Type == EventTurnDone || ev.Type == EventCancel {
 		h.cancelPendingLocked(ev.Actor, context.Canceled)
 	}
+	h.applyUsageLocked(&ev, live, hasLive)
 	h.broadcastLocked(ev)
 }
 
@@ -248,21 +353,25 @@ func (h *Host) broadcastLocked(ev Event) {
 }
 
 func (h *Host) events(w http.ResponseWriter, r *http.Request) {
-	ch := make(chan []byte, 256)
-	h.mu.Lock()
-	if h.ctx.Err() != nil {
-		h.mu.Unlock()
+	s, ch, err := h.snapshotStateAndSubscribe(true)
+	if err != nil {
 		w.WriteHeader(503)
 		return
 	}
-	s := h.state
-	h.subs[ch] = struct{}{}
-	h.mu.Unlock()
 	defer func() { h.mu.Lock(); delete(h.subs, ch); h.mu.Unlock() }()
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	flush := http.NewResponseController(w)
-	data, _ := json.Marshal(Event{Type: EventSnapshot, Seq: s.LastSeq, SessionID: s.SessionID, Busy: s.Busy, Approval: s.PendingApproval, Question: s.PendingQuestion, Timestamp: time.Now().UTC()})
+	data, _ := json.Marshal(Event{
+		Type:       EventSnapshot,
+		Seq:        s.LastSeq,
+		SessionID:  s.SessionID,
+		Busy:       s.Busy,
+		Approval:   s.PendingApproval,
+		Question:   s.PendingQuestion,
+		TotalUsage: s.TotalUsage,
+		Timestamp:  time.Now().UTC(),
+	})
 	for {
 		if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil || flush.Flush() != nil {
 			return
@@ -546,10 +655,18 @@ func (h *Host) RequestQuestion(ctx context.Context, req tools.QuestionRequest, l
 
 func (h *Host) Close() error {
 	h.closeOnce.Do(func() {
+		var live *model.Usage
+		hasLive := false
+		if h.cfg.CurrentUsage != nil {
+			live = nonZeroUsagePtr(h.cfg.CurrentUsage())
+			hasLive = true
+		}
 		h.mu.Lock()
 		h.cancel()
 		h.cancelPendingLocked("", ErrHostClosed)
-		h.broadcastLocked(Event{Type: EventHostClosing})
+		ev := Event{Type: EventHostClosing}
+		h.applyUsageLocked(&ev, live, hasLive)
+		h.broadcastLocked(ev)
 		for ch := range h.subs {
 			close(ch)
 			delete(h.subs, ch)

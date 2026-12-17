@@ -445,3 +445,177 @@ func TestGitignoreIgnoresModelCache(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyModelCacheCompatibility(t *testing.T) {
+	cfgHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgHome)
+
+	cfgDir, err := ConfigDir()
+	if err != nil {
+		t.Fatalf("ConfigDir: %v", err)
+	}
+	cachePath := filepath.Join(cfgDir, "model-cache.json")
+
+	t.Run("string_array_and_mixed_models_inside_endpoint_object", func(t *testing.T) {
+		raw := `{
+  "endpoints": {
+    "https://api.example.invalid/v1/": {
+      "endpoint": "https://api.example.invalid/v1",
+      "provider": "custom",
+      "models": ["gpt-4o", {"id": "deepseek-chat", "owned_by": "deepseek"}, "   "],
+      "updated_at": 1700000000
+    }
+  }
+}`
+		if err := WriteFileSecure(cachePath, []byte(raw)); err != nil {
+			t.Fatalf("WriteFileSecure: %v", err)
+		}
+		cache, err := LoadModelCache()
+		if err != nil {
+			t.Fatalf("LoadModelCache: %v", err)
+		}
+		want := []CachedModelInfo{
+			{ID: "gpt-4o"},
+			{ID: "deepseek-chat", OwnedBy: "deepseek"},
+		}
+		got := cache.ModelsForEndpoint("https://api.example.invalid/v1")
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("ModelsForEndpoint = %+v, want %+v", got, want)
+		}
+		entry := cache.Endpoints["https://api.example.invalid/v1"]
+		if entry.UpdatedAt.Unix() != 1700000000 {
+			t.Fatalf("UpdatedAt = %v, want unix 1700000000", entry.UpdatedAt)
+		}
+	})
+
+	t.Run("endpoints_map_values_as_string_arrays_and_rust_systemtime", func(t *testing.T) {
+		raw := `{
+  "endpoints": {
+    "https://api.example.invalid/v1/models": ["m1", "m2"],
+    "https://other.example.invalid/v1": {
+      "models": ["m3"],
+      "updated_at": {"secs_since_epoch": 1710000000, "nanos_since_epoch": 500}
+    }
+  }
+}`
+		if err := WriteFileSecure(cachePath, []byte(raw)); err != nil {
+			t.Fatalf("WriteFileSecure: %v", err)
+		}
+		cache, err := LoadModelCache()
+		if err != nil {
+			t.Fatalf("LoadModelCache: %v", err)
+		}
+		if got := cache.ModelsForEndpoint("https://api.example.invalid/v1"); !reflect.DeepEqual(got, []CachedModelInfo{{ID: "m1"}, {ID: "m2"}}) {
+			t.Fatalf("api.example models = %+v", got)
+		}
+		if got := cache.ModelsForEndpoint("https://other.example.invalid/v1"); !reflect.DeepEqual(got, []CachedModelInfo{{ID: "m3"}}) {
+			t.Fatalf("other.example models = %+v", got)
+		}
+		if got := cache.Endpoints["https://other.example.invalid/v1"].UpdatedAt; got.Unix() != 1710000000 || got.Nanosecond() != 500 {
+			t.Fatalf("Rust SystemTime UpdatedAt = %v", got)
+		}
+	})
+
+	t.Run("bare_endpoint_map_without_endpoints_wrapper_ignores_non_url_keys", func(t *testing.T) {
+		raw := `{
+  "version": 1,
+  "note": "lyon-rust legacy cache",
+  "meta": {"schema": "v1"},
+  "https://api.example.invalid/v1": ["alpha", "beta"],
+  "https://second.example.invalid/v1/chat/completions": {
+    "models": ["gamma", {"id": "delta", "owned_by": "org"}],
+    "updated_at": ""
+  }
+}`
+		if err := WriteFileSecure(cachePath, []byte(raw)); err != nil {
+			t.Fatalf("WriteFileSecure: %v", err)
+		}
+		cache, err := LoadModelCache()
+		if err != nil {
+			t.Fatalf("LoadModelCache: %v", err)
+		}
+		if len(cache.Endpoints) != 2 {
+			t.Fatalf("len(Endpoints) = %d, want 2: %+v", len(cache.Endpoints), cache.Endpoints)
+		}
+		if got := cache.ModelsForEndpoint("https://api.example.invalid/v1"); !reflect.DeepEqual(got, []CachedModelInfo{{ID: "alpha"}, {ID: "beta"}}) {
+			t.Fatalf("api.example models = %+v", got)
+		}
+		if got := cache.ModelsForEndpoint("https://second.example.invalid/v1"); !reflect.DeepEqual(got, []CachedModelInfo{{ID: "gamma"}, {ID: "delta", OwnedBy: "org"}}) {
+			t.Fatalf("second.example models = %+v", got)
+		}
+
+		// Merging after loading legacy cache retains legacy models and upgrades format.
+		merged, err := MergeEndpointModels("https://api.example.invalid/v1", "openai", "main", []CachedModelInfo{{ID: "omega"}})
+		if err != nil {
+			t.Fatalf("MergeEndpointModels after legacy load: %v", err)
+		}
+		wantMerged := []CachedModelInfo{{ID: "alpha"}, {ID: "beta"}, {ID: "omega"}}
+		if !reflect.DeepEqual(merged.Models, wantMerged) {
+			t.Fatalf("merged.Models = %+v, want %+v", merged.Models, wantMerged)
+		}
+	})
+
+	t.Run("top_level_legacy_arrays_and_flat_objects_load_without_error", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			raw      string
+			endpoint string
+			want     []CachedModelInfo
+		}{
+			{
+				name: "bare_string_array",
+				raw:  `["model-1", "model-2"]`,
+			},
+			{
+				name: "bare_object_array",
+				raw:  `[{"id": "model-1"}, {"id": "model-2", "owned_by": "org"}]`,
+			},
+			{
+				name:     "endpoint_object_array",
+				raw:      `[{"endpoint": "https://arr.example.invalid/v1", "models": ["m1", "m2"]}]`,
+				endpoint: "https://arr.example.invalid/v1",
+				want:     []CachedModelInfo{{ID: "m1"}, {ID: "m2"}},
+			},
+			{
+				name: "flat_models_object_without_endpoint",
+				raw:  `{"models": ["m1", "m2"]}`,
+			},
+			{
+				name:     "flat_models_object_with_endpoint",
+				raw:      `{"endpoint": "https://flat.example.invalid/v1", "models": ["m1", "m2"]}`,
+				endpoint: "https://flat.example.invalid/v1",
+				want:     []CachedModelInfo{{ID: "m1"}, {ID: "m2"}},
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := WriteFileSecure(cachePath, []byte(tc.raw)); err != nil {
+					t.Fatalf("WriteFileSecure: %v", err)
+				}
+				cache, err := LoadModelCache()
+				if err != nil {
+					t.Fatalf("LoadModelCache(%s): %v", tc.name, err)
+				}
+				if cache == nil || cache.Endpoints == nil {
+					t.Fatalf("expected non-nil initialized cache")
+				}
+				if tc.endpoint != "" {
+					if got := cache.ModelsForEndpoint(tc.endpoint); !reflect.DeepEqual(got, tc.want) {
+						t.Fatalf("ModelsForEndpoint(%s) = %+v, want %+v", tc.endpoint, got, tc.want)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("truly_malformed_json_still_errors", func(t *testing.T) {
+		for _, bad := range []string{`{broken json`, `[broken`, `123`, `{"endpoints": {bad}}`} {
+			if err := WriteFileSecure(cachePath, []byte(bad)); err != nil {
+				t.Fatalf("WriteFileSecure: %v", err)
+			}
+			if _, err := LoadModelCache(); err == nil {
+				t.Errorf("LoadModelCache(%q) succeeded, want error", bad)
+			}
+		}
+	})
+}

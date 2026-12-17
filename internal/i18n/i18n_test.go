@@ -271,3 +271,86 @@ func TestEffortThinkingAndDefaultModelStrings(t *testing.T) {
 		t.Errorf("en models_saved_default = %q", got)
 	}
 }
+
+func TestModeDescriptionsNoDuplicatePrefixAndNewCommandKeys(t *testing.T) {
+	locales := []string{"zh-CN", "zh-TW", "en"}
+	for _, lang := range locales {
+		direct := catalog[lang]
+		autoDesc := direct["mode_auto_desc"]
+		planDesc := direct["mode_plan_desc"]
+		if strings.TrimSpace(autoDesc) == "" || strings.HasPrefix(strings.ToLower(autoDesc), "auto") {
+			t.Errorf("%s: mode_auto_desc must be non-empty without repeating 'auto' prefix: %q", lang, autoDesc)
+		}
+		if strings.TrimSpace(planDesc) == "" || strings.HasPrefix(strings.ToLower(planDesc), "plan") {
+			t.Errorf("%s: mode_plan_desc must be non-empty without repeating 'plan' prefix: %q", lang, planDesc)
+		}
+	}
+
+	plainKeys := []string{
+		"cmd_btw",
+		"cmd_rename",
+		"cmd_handoff",
+		"cmd_timeline",
+		"cmd_context",
+		"cmd_usage",
+		"cmd_add_dir",
+		"cmd_boost",
+		"cmd_review",
+		"usage_title",
+		"context_title",
+		"timeline_title",
+		"handoff_title",
+		"agent_reset",
+		"boost_enabled",
+		"boost_disabled",
+	}
+	fmtKeys := []string{
+		"rename_saved",
+		"agent_switched",
+		"add_dir_added",
+	}
+
+	for _, lang := range locales {
+		direct := catalog[lang]
+		for _, key := range plainKeys {
+			tmpl, ok := direct[key]
+			if !ok || strings.TrimSpace(tmpl) == "" {
+				t.Errorf("%s: %s missing from direct catalog", lang, key)
+				continue
+			}
+			if strings.Contains(tmpl, "%") {
+				t.Errorf("%s: %s must not contain format verbs: %q", lang, key, tmpl)
+			}
+			if lang != "en" && tmpl == catalog["en"][key] {
+				t.Errorf("%s: %s is identical to English: %q", lang, key, tmpl)
+			}
+			if got := T(lang, key); got != tmpl {
+				t.Errorf("%s: T(%s) = %q, want %q", lang, key, got, tmpl)
+			}
+		}
+		for _, key := range fmtKeys {
+			tmpl, ok := direct[key]
+			if !ok || strings.TrimSpace(tmpl) == "" {
+				t.Errorf("%s: %s missing from direct catalog", lang, key)
+				continue
+			}
+			if strings.Count(tmpl, "%") != 1 || !strings.Contains(tmpl, "%s") {
+				t.Errorf("%s: %s must contain exactly one %%s verb: %q", lang, key, tmpl)
+				continue
+			}
+			if lang != "en" && tmpl == catalog["en"][key] {
+				t.Errorf("%s: %s is identical to English: %q", lang, key, tmpl)
+			}
+			got := T(lang, key, "sample-arg")
+			if !strings.Contains(got, "sample-arg") || strings.Contains(got, "%") {
+				t.Errorf("%s: %s did not format cleanly: %q", lang, key, got)
+			}
+		}
+		if direct["boost_enabled"] == direct["boost_disabled"] {
+			t.Errorf("%s: boost_enabled and boost_disabled are identical", lang)
+		}
+		if direct["agent_switched"] == direct["agent_reset"] {
+			t.Errorf("%s: agent_switched and agent_reset are identical", lang)
+		}
+	}
+}

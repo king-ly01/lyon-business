@@ -221,12 +221,15 @@ func TestSessionRevisionJSONShape(t *testing.T) {
 	if strings.Contains(string(data), "revision") {
 		t.Fatalf("zero revision serialized: %s", data)
 	}
-	data, err = json.Marshal(SessionMeta{ID: "s", Revision: 3})
+	if strings.Contains(string(data), "total_usage") {
+		t.Fatalf("nil total_usage serialized: %s", data)
+	}
+	data, err = json.Marshal(SessionMeta{ID: "s", Revision: 3, TotalUsage: &model.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"revision":3`) {
-		t.Fatalf("revision missing from %s", data)
+	if !strings.Contains(string(data), `"revision":3`) || !strings.Contains(string(data), `"total_usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`) {
+		t.Fatalf("revision or total_usage missing from %s", data)
 	}
 	var legacy SessionMeta
 	if err := json.Unmarshal([]byte(`{"id":"s","message_count":4}`), &legacy); err != nil || legacy.Revision != 0 {
@@ -1724,5 +1727,127 @@ func TestRecoverWALUnlimitedLines(t *testing.T) {
 		t.Fatalf("oversized repair not persisted: %d messages, %v", len(persisted), err)
 	}
 	assertRevision(t, st, id, 4)
+	assertNoTempFiles(t, st)
+}
+
+func TestUpdateTitle(t *testing.T) {
+	st := newTestStore(t)
+	first, err := st.Create("/tmp/ws", "test-model", "initial title")
+	if err != nil {
+		t.Fatalf("Create first: %v", err)
+	}
+	mustAppend(t, st, first.ID, model.Message{Role: "user", Content: "keep me"})
+	second, err := st.Create("/tmp/ws", "other-model", "newer session")
+	if err != nil {
+		t.Fatalf("Create second: %v", err)
+	}
+	if list, _ := st.List(); len(list) != 2 || list[0].ID != second.ID {
+		t.Fatalf("setup order: %+v", list)
+	}
+	transcript, beforeIndex := readSnapshot(t, st, first.ID)
+	revBefore := first.Revision + 1
+
+	before := time.Now().UTC()
+	if err := st.UpdateTitle(first.ID, "  Renamed Session  "); err != nil {
+		t.Fatalf("UpdateTitle: %v", err)
+	}
+	after := time.Now().UTC()
+
+	got, err := st.Get(first.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.Title != "Renamed Session" || got.Model != "test-model" || got.MessageCount != 1 || got.Revision != revBefore || got.WorkDir != "/tmp/ws" {
+		t.Fatalf("meta after UpdateTitle = %+v", got)
+	}
+	if got.UpdatedAt.Before(before) || got.UpdatedAt.After(after) {
+		t.Errorf("UpdatedAt %v not refreshed between %v and %v", got.UpdatedAt, before, after)
+	}
+	if list, _ := st.List(); len(list) != 2 || list[0].ID != first.ID || list[0].Title != "Renamed Session" || list[1].ID != second.ID || list[1].Title != "newer session" {
+		t.Errorf("List after UpdateTitle = %+v", list)
+	}
+	if again, err := os.ReadFile(transcriptFile(st, first.ID)); err != nil || !bytes.Equal(again, transcript) {
+		t.Errorf("transcript changed by UpdateTitle: %q (err=%v)", again, err)
+	}
+	assertRevision(t, st, first.ID, revBefore)
+
+	// Reject invalid IDs, empty/whitespace titles, and missing or prefix IDs without modifying files.
+	snapT, snapI := readSnapshot(t, st, first.ID)
+	if bytes.Equal(snapI, beforeIndex) {
+		t.Fatal("expected index to change on valid UpdateTitle")
+	}
+	for _, badID := range []string{"", "a/b", `a\b`, "..", "a..b"} {
+		if err := st.UpdateTitle(badID, "valid"); err == nil {
+			t.Errorf("UpdateTitle accepted invalid id %q", badID)
+		}
+	}
+	for _, empty := range []string{"", "   ", "\t\n "} {
+		if err := st.UpdateTitle(first.ID, empty); err == nil {
+			t.Errorf("UpdateTitle accepted empty title %q", empty)
+		}
+	}
+	for _, missing := range []string{"no-such-session", first.ID[:len(first.ID)-1]} {
+		if err := st.UpdateTitle(missing, "valid"); err == nil || !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("UpdateTitle(%q) = %v, want os.ErrNotExist", missing, err)
+		}
+	}
+	assertUnchanged(t, st, first.ID, snapT, snapI)
+
+	// A broken index surfaces the read error and writes nothing.
+	if err := os.WriteFile(st.indexPath(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateTitle(second.ID, "broken"); err == nil {
+		t.Fatal("UpdateTitle with a broken index succeeded")
+	}
+	if broken, _ := os.ReadFile(st.indexPath()); string(broken) != "{" {
+		t.Errorf("broken index was overwritten: %q", broken)
+	}
+	if err := os.WriteFile(st.indexPath(), snapI, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertNoTempFiles(t, st)
+}
+
+func TestUpdateUsage(t *testing.T) {
+	st := newTestStore(t)
+	meta, err := st.Create("/tmp/ws", "test-model", "usage")
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	mustAppend(t, st, meta.ID, model.Message{Role: "user", Content: "hi"})
+	transcript, _ := readSnapshot(t, st, meta.ID)
+
+	want := model.Usage{PromptTokens: 120, CompletionTokens: 45, TotalTokens: 165}
+	if err := st.UpdateUsage(meta.ID, want); err != nil {
+		t.Fatalf("UpdateUsage: %v", err)
+	}
+	got, err := st.Get(meta.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.TotalUsage == nil || *got.TotalUsage != want || got.Revision != 2 {
+		t.Fatalf("meta after UpdateUsage = %+v, want usage %+v and rev 2", got, want)
+	}
+	if again, err := os.ReadFile(transcriptFile(st, meta.ID)); err != nil || !bytes.Equal(again, transcript) {
+		t.Errorf("transcript changed by UpdateUsage: %v", err)
+	}
+
+	// Clearing usage to zero omits total_usage from index.json cleanly.
+	if err := st.UpdateUsage(meta.ID, model.Usage{}); err != nil {
+		t.Fatalf("UpdateUsage zero: %v", err)
+	}
+	got, err = st.Get(meta.ID)
+	if err != nil || got.TotalUsage != nil {
+		t.Fatalf("expected nil TotalUsage after zero update: %+v, %v", got, err)
+	}
+	if data, err := os.ReadFile(st.indexPath()); err != nil || strings.Contains(string(data), "total_usage") {
+		t.Fatalf("zero usage should be omitted from index.json: %s, %v", data, err)
+	}
+	for _, missing := range []string{"missing", meta.ID[:len(meta.ID)-1]} {
+		if err := st.UpdateUsage(missing, want); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("UpdateUsage(%q) = %v, want os.ErrNotExist", missing, err)
+		}
+	}
 	assertNoTempFiles(t, st)
 }

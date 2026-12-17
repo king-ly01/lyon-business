@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -182,13 +183,77 @@ func (a *app) flushNotices() {
 	}
 }
 
+func maxUsage(a, b model.Usage) model.Usage {
+	return model.Usage{
+		PromptTokens:     max(a.PromptTokens, b.PromptTokens),
+		CompletionTokens: max(a.CompletionTokens, b.CompletionTokens),
+		TotalTokens:      max(a.TotalTokens, b.TotalTokens),
+	}
+}
+
+func (a *app) effectiveUsage() model.Usage {
+	var u model.Usage
+	if a == nil {
+		return u
+	}
+	if a.engine != nil {
+		u = a.engine.SnapshotUsage()
+	}
+	if a.shareClient != nil {
+		u = maxUsage(u, a.shareClient.TotalUsage())
+	}
+	return u
+}
+
+func (a *app) syncEngineUsage(target model.Usage) {
+	if a == nil || a.engine == nil {
+		return
+	}
+	cur := a.engine.SnapshotUsage()
+	var delta model.Usage
+	if target.PromptTokens > cur.PromptTokens {
+		delta.PromptTokens = target.PromptTokens - cur.PromptTokens
+	}
+	if target.CompletionTokens > cur.CompletionTokens {
+		delta.CompletionTokens = target.CompletionTokens - cur.CompletionTokens
+	}
+	if target.TotalTokens > cur.TotalTokens {
+		delta.TotalTokens = target.TotalTokens - cur.TotalTokens
+	}
+	if delta.PromptTokens > 0 || delta.CompletionTokens > 0 || delta.TotalTokens > 0 {
+		a.engine.AddUsage(delta)
+	}
+}
+
+func (a *app) persistSessionUsage() {
+	if a == nil || a.store == nil || a.engine == nil || a.isAttachedClient() || a.engine.ReadOnlyHistory {
+		return
+	}
+	sessionID := strings.TrimSpace(a.engine.SessionID)
+	if sessionID == "" {
+		return
+	}
+	u := a.engine.SnapshotUsage()
+	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 {
+		return
+	}
+	if err := a.store.UpdateUsage(sessionID, u); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(a.stderr, "warning: update session usage: %v\n", err)
+	}
+}
+
 func (a *app) hostConfig(sessionID string) sharing.HostConfig {
+	var currentUsage func() model.Usage
+	if a != nil && a.engine != nil {
+		currentUsage = a.engine.SnapshotUsage
+	}
 	return sharing.HostConfig{
-		SessionID: sessionID,
-		OnTurn:    a.runSharedHostTurn,
-		OnCancel:  a.signals.cancelActive,
-		OnCompact: a.runSharedHostCompact,
-		OnEffort:  a.runSharedHostEffort,
+		SessionID:    sessionID,
+		OnTurn:       a.runSharedHostTurn,
+		OnCancel:     a.signals.cancelActive,
+		OnCompact:    a.runSharedHostCompact,
+		OnEffort:     a.runSharedHostEffort,
+		CurrentUsage: currentUsage,
 	}
 }
 
@@ -267,6 +332,9 @@ func (a *app) applyShareLink(link *sharing.Link, isTakeover bool) {
 		a.engine.ReadOnlyHistory = false
 		a.engine.Approve = a.sharedApproveTool
 		a.engine.AskQuestion = a.sharedAskQuestion
+		if link.Host != nil && a.engine != nil {
+			link.Host.SetTotalUsage(a.engine.SnapshotUsage())
+		}
 		if isTakeover {
 			fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_sharing_takeover", link.Descriptor.Addr))
 		}
@@ -275,6 +343,9 @@ func (a *app) applyShareLink(link *sharing.Link, isTakeover bool) {
 	a.shareHost = nil
 	a.shareClient = link.Client
 	a.engine.ReadOnlyHistory = true
+	if link.Client != nil {
+		a.syncEngineUsage(link.Client.TotalUsage())
+	}
 	a.startShareSubscription()
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_sharing_attached", a.engine.SessionID, link.Descriptor.PID, link.Descriptor.Addr))
 }
@@ -478,6 +549,9 @@ func (a *app) executeCompact(ctx context.Context, actor string) (int, int, error
 	a.engineOpMu.Lock()
 	before, after, err := a.engine.Compact(ctx)
 	a.engineOpMu.Unlock()
+	if err == nil {
+		a.persistSessionUsage()
+	}
 	if err == nil && strings.TrimSpace(actor) != "" && actor != "host" {
 		fmt.Fprintf(a.stdout, "[%s] %s\n", actor, i18n.T(a.lang, "compact_done", before, after))
 	}
@@ -708,6 +782,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	a.engineOpMu.Lock()
 	res, turnErr := a.engine.RunTurn(turnCtx, req.Prompt, hooks)
 	a.engineOpMu.Unlock()
+	a.persistSessionUsage()
 	turnCancelled := turnCtx.Err() == context.Canceled
 	signals.clearCancel()
 	cancel()
@@ -883,6 +958,9 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 	switch ev.Type {
 	case sharing.EventSnapshot:
 		a.shareRender.turnActive = ev.Busy
+		if ev.TotalUsage != nil {
+			a.syncEngineUsage(*ev.TotalUsage)
+		}
 		if ev.Approval != nil {
 			a.handleClientApprovalRequest(ev.Approval)
 		}
@@ -953,6 +1031,9 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 			a.handleClientQuestionRequest(ev.Question)
 		}
 	case sharing.EventCancel:
+		if ev.TotalUsage != nil {
+			a.syncEngineUsage(*ev.TotalUsage)
+		}
 		if a.shareRender.needsNewline && a.shareRender.sp != nil {
 			a.shareRender.sp.OnTextDelta("\n")
 		}
@@ -964,6 +1045,11 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 		a.shareRender.needsNewline = false
 		a.shareRender.sp = nil
 	case sharing.EventTurnDone:
+		if ev.TotalUsage != nil {
+			a.syncEngineUsage(*ev.TotalUsage)
+		} else if a.shareClient != nil {
+			a.syncEngineUsage(a.shareClient.TotalUsage())
+		}
 		if a.shareRender.needsNewline && a.shareRender.sp != nil {
 			a.shareRender.sp.OnTextDelta("\n")
 		}
@@ -975,6 +1061,9 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 		a.shareRender.cancelPrinted = false
 		a.shareRender.sp = nil
 	case sharing.EventHostClosing:
+		if ev.TotalUsage != nil {
+			a.syncEngineUsage(*ev.TotalUsage)
+		}
 		return true
 	}
 	return false
@@ -1018,6 +1107,14 @@ func (a *app) handleClientHostLost() {
 	if a.shareClient == nil {
 		return
 	}
+	inherited := a.effectiveUsage()
+	sessionID := strings.TrimSpace(a.engine.SessionID)
+	if a.store != nil && sessionID != "" {
+		if meta, err := a.store.Get(sessionID); err == nil && meta != nil && meta.TotalUsage != nil {
+			inherited = maxUsage(inherited, *meta.TotalUsage)
+		}
+	}
+	a.syncEngineUsage(inherited)
 	a.leaveSessionSharing()
 	if a.signals != nil && a.signals.isTerminated() {
 		return
@@ -1025,7 +1122,6 @@ func (a *app) handleClientHostLost() {
 	if a.bgCtx == nil || a.bgCtx.Err() != nil {
 		return
 	}
-	sessionID := strings.TrimSpace(a.engine.SessionID)
 	if sessionID == "" {
 		return
 	}

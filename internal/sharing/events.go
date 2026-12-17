@@ -52,6 +52,7 @@ type StateSnapshot struct {
 	Busy            bool             `json:"busy"`
 	PendingApproval *PendingApproval `json:"pending_approval,omitempty"`
 	PendingQuestion *PendingQuestion `json:"pending_question,omitempty"`
+	TotalUsage      *model.Usage     `json:"total_usage,omitempty"`
 	LastSeq         uint64           `json:"last_seq"`
 }
 
@@ -67,6 +68,7 @@ type Event struct {
 	ToolOutput    string                  `json:"tool_output,omitempty"`
 	ToolErr       bool                    `json:"tool_err,omitempty"`
 	Usage         *model.Usage            `json:"usage,omitempty"`
+	TotalUsage    *model.Usage            `json:"total_usage,omitempty"`
 	Approval      *PendingApproval        `json:"approval,omitempty"`
 	Question      *PendingQuestion        `json:"question,omitempty"`
 	Decision      int                     `json:"decision,omitempty"`

@@ -89,6 +89,7 @@ func TestEngineHooksPreBlockAndPostNote(t *testing.T) {
 
 func TestEngineDelegateNamedCustomAgentAndSandbox(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
 	ws := t.TempDir()
 
 	// Initialize git repo for worktree custom agent test.
@@ -127,6 +128,7 @@ func TestEngineDelegateNamedCustomAgentAndSandbox(t *testing.T) {
 			Description:  "Isolated coder",
 			Model:        "custom-child-model",
 			Mode:         "worktree",
+			Effort:       "high",
 			Tools:        []string{"write_file", "read_file"},
 			MaxSteps:     6,
 			SystemPrompt: "CUSTOM_SYSTEM_PROMPT_MARKER",
@@ -174,9 +176,13 @@ func TestEngineDelegateNamedCustomAgentAndSandbox(t *testing.T) {
 	if fs.callCount() != 5 {
 		t.Fatalf("expected 5 requests, got %d", fs.callCount())
 	}
+	if !strings.Contains(string(fs.requestBody(0)), "effort=high") {
+		t.Errorf("parent system prompt missing custom agent effort=high:\n%s", string(fs.requestBody(0)))
+	}
 	var childReq struct {
-		Model    string `json:"model"`
-		Messages []struct {
+		Model           string `json:"model"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		Messages        []struct {
 			Role    string `json:"role"`
 			Content string `json:"content"`
 		} `json:"messages"`
@@ -191,6 +197,9 @@ func TestEngineDelegateNamedCustomAgentAndSandbox(t *testing.T) {
 	}
 	if childReq.Model != "custom-child-model" {
 		t.Errorf("child model = %q, want custom-child-model", childReq.Model)
+	}
+	if childReq.ReasoningEffort != "high" {
+		t.Errorf("child reasoning_effort = %q, want high", childReq.ReasoningEffort)
 	}
 	if len(childReq.Messages) == 0 || !strings.Contains(childReq.Messages[0].Content, "CUSTOM_SYSTEM_PROMPT_MARKER") {
 		t.Errorf("child missing custom agent prompt: %+v", childReq.Messages)

@@ -26,6 +26,7 @@ type AgentDef struct {
 	Description  string
 	Model        string
 	Mode         string // "readonly" (default), "worktree", or "auto"
+	Effort       string // "", "none", "low", "medium", or "high"
 	Tools        []string
 	MaxSteps     int
 	SystemPrompt string
@@ -37,10 +38,17 @@ type AgentDef struct {
 func Discover(workspace string) ([]AgentDef, error) {
 	var dirs []DirSpec
 	if workspace = strings.TrimSpace(workspace); workspace != "" {
-		dirs = append(dirs, DirSpec{Dir: filepath.Join(workspace, ".lyonex", "agents"), Scope: ScopeProject})
+		dirs = append(dirs,
+			DirSpec{Dir: filepath.Join(workspace, ".lyonex", "agents"), Scope: ScopeProject},
+			DirSpec{Dir: filepath.Join(workspace, ".lyon", "agents"), Scope: ScopeProject},
+		)
 	}
 	if dir, err := config.ConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
-		dirs = append(dirs, DirSpec{Dir: filepath.Join(dir, "agents"), Scope: ScopeGlobal})
+		cleanDir := filepath.Clean(strings.TrimSpace(dir))
+		dirs = append(dirs, DirSpec{Dir: filepath.Join(cleanDir, "agents"), Scope: ScopeGlobal})
+		if parent := filepath.Dir(cleanDir); parent != "" && parent != cleanDir {
+			dirs = append(dirs, DirSpec{Dir: filepath.Join(parent, "lyon", "agents"), Scope: ScopeGlobal})
+		}
 	}
 	return LoadFromDirs(dirs)
 }
@@ -157,6 +165,10 @@ func parseFrontmatter(agent *AgentDef, lines []string) {
 			agent.Model = value
 		case "mode":
 			agent.Mode = normalizeMode(value)
+		case "effort":
+			if eff := normalizeEffort(value); eff != "" {
+				agent.Effort = eff
+			}
 		case "max_steps":
 			if steps, err := strconv.Atoi(value); err == nil && steps > 0 {
 				agent.MaxSteps = steps
@@ -181,6 +193,21 @@ func normalizeMode(value string) string {
 		return "auto"
 	default:
 		return "readonly"
+	}
+}
+
+func normalizeEffort(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "none", "off", "default":
+		return "none"
+	case "low":
+		return "low"
+	case "medium", "med":
+		return "medium"
+	case "high":
+		return "high"
+	default:
+		return ""
 	}
 }
 

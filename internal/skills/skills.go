@@ -34,11 +34,9 @@ const (
 	ScopeProject = "project"
 	ScopeGlobal  = "global"
 
-	maxPromptBodyBytes = 2000
-	maxSkillFileBytes  = 1 << 20
-	// maxGlobalIndexDescBytes bounds a global skill description in the compact
-	// prompt index while preserving the skill name and path.
-	maxGlobalIndexDescBytes = 160
+	maxPromptBodyBytes  = 2000
+	maxSkillFileBytes   = 1 << 20
+	maxGlobalIndexBytes = 2048
 
 	// defaultGlobalDir is reported when neither the config directory nor a home
 	// directory can be resolved. It is informational and not expected to exist.
@@ -398,9 +396,9 @@ func (s Skill) Format() (string, error) {
 
 // FormatPromptCatalog renders skills for inclusion in a ReAct system prompt.
 // Non-global skills are rendered in full, with large bodies truncated to a
-// bounded preview that points back to Path. Global skills are only indexed,
-// one compact line each in input order and never with their bodies, because
-// load_skill and /skills return the full skill on demand.
+// bounded preview that points back to Path. Global skills are compressed into
+// a compact name-only index bounded to maxGlobalIndexBytes, because load_skill
+// and /skills return full details on demand.
 func FormatPromptCatalog(skills []Skill) string {
 	if len(skills) == 0 {
 		return ""
@@ -456,31 +454,69 @@ func FormatPromptCatalog(skills []Skill) string {
 	if wroteHeader {
 		b.WriteString("\n")
 	}
-	b.WriteString("## Global Skills Index (use `load_skill` or `/skills` to view details)\n\n")
-	for _, skill := range globals {
-		b.WriteString(globalIndexLine(skill))
-		b.WriteString("\n")
-	}
+	b.WriteString(formatGlobalSkillsIndex(globals))
 	return b.String()
 }
 
-// globalIndexLine renders one global skill as a single compact index line,
-// "- **name** (global): description — path". Whitespace is collapsed so the
-// entry never spans lines, an empty description drops its colon, and an overly
-// long description is cut to a UTF-8 safe byte bound marked with an ellipsis
-// while preserving the skill name and path.
-func globalIndexLine(skill Skill) string {
-	line := "- **" + collapseWhitespace(skill.Name) + "** (" + ScopeGlobal + ")"
-	if description := collapseWhitespace(skill.Description); description != "" {
-		if len(description) > maxGlobalIndexDescBytes {
-			description = truncateUTF8(description, maxGlobalIndexDescBytes-3) + "..."
+// formatGlobalSkillsIndex renders global skills as a compact name-only index
+// bounded to maxGlobalIndexBytes total.
+func formatGlobalSkillsIndex(globals []Skill) string {
+	if len(globals) == 0 {
+		return ""
+	}
+	header := fmt.Sprintf("## Global Skills Index (%d available; use `load_skill` or `/skills` to view details)\n\n", len(globals))
+	names := make([]string, len(globals))
+	for i, skill := range globals {
+		name := collapseWhitespace(skill.Name)
+		if name == "" {
+			name = "unnamed"
 		}
-		line += ": " + description
+		names[i] = name
 	}
-	if path := collapseWhitespace(skill.Path); path != "" {
-		line += " — " + path
+
+	truncSuffix := func(included int) string {
+		rem := len(names) - included
+		if included == 0 {
+			return fmt.Sprintf("(%d skills available; use `/skills` or `load_skill`)\n", rem)
+		}
+		return fmt.Sprintf(" ... (+%d more; use `/skills` or `load_skill`)\n", rem)
 	}
-	return line
+
+	var b strings.Builder
+	b.Grow(min(maxGlobalIndexBytes, len(header)+len(names)*24))
+	b.WriteString(header)
+
+	included := 0
+	for i, name := range names {
+		token := "`" + name + "`"
+		if i > 0 {
+			token = ", " + token
+		}
+		neededAfter := 1 // trailing "\n"
+		if i < len(names)-1 {
+			neededAfter = len(truncSuffix(i + 1))
+		}
+		if b.Len()+len(token)+neededAfter > maxGlobalIndexBytes {
+			break
+		}
+		b.WriteString(token)
+		included = i + 1
+	}
+
+	if included < len(names) {
+		suffix := truncSuffix(included)
+		if b.Len()+len(suffix) <= maxGlobalIndexBytes {
+			b.WriteString(suffix)
+		}
+	} else {
+		b.WriteString("\n")
+	}
+
+	out := b.String()
+	if len(out) > maxGlobalIndexBytes {
+		out = truncateUTF8(out, maxGlobalIndexBytes)
+	}
+	return out
 }
 
 func collapseWhitespace(s string) string {

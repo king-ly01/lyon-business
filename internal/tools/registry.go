@@ -25,12 +25,22 @@ type QuestionResponse struct {
 
 type QuestionHandler func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
 
-type DelegateRequest struct {
+type DelegateTask struct {
+	Title    string `json:"title,omitempty"`
 	Prompt   string `json:"prompt"`
 	Agent    string `json:"agent,omitempty"`
 	Mode     string `json:"mode,omitempty"`
 	Worktree bool   `json:"worktree,omitempty"`
 	MaxSteps int    `json:"max_steps,omitempty"`
+}
+
+type DelegateRequest struct {
+	Prompt   string         `json:"prompt,omitempty"`
+	Tasks    []DelegateTask `json:"tasks,omitempty"`
+	Agent    string         `json:"agent,omitempty"`
+	Mode     string         `json:"mode,omitempty"`
+	Worktree bool           `json:"worktree,omitempty"`
+	MaxSteps int            `json:"max_steps,omitempty"`
 }
 
 type DelegateHandler func(ctx context.Context, req DelegateRequest) (string, error)

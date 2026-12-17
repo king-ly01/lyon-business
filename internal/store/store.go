@@ -33,7 +33,8 @@ type SessionMeta struct {
 	// append or ReplaceMessages adds one, and a session the index does not
 	// list (or one saved before the field existed) reads as 0. It is the
 	// token ReplaceMessages compares against.
-	Revision int64 `json:"revision,omitempty"`
+	Revision   int64        `json:"revision,omitempty"`
+	TotalUsage *model.Usage `json:"total_usage,omitempty"`
 }
 
 // ErrRevisionConflict is returned by ReplaceMessages when the session's
@@ -362,10 +363,10 @@ func (s *Store) revisionLocked(id string) (int64, error) {
 	return 0, nil
 }
 
-// UpdateModel records the model a session now runs on and refreshes UpdatedAt
-// so a live switch shows in /sessions and survives a later resume. The
-// transcript is untouched. A missing session returns os.ErrNotExist.
-func (s *Store) UpdateModel(id, modelName string) error {
+// updateSessionMeta validates id, locks the store, finds the exact session in
+// index.json, applies mutate, and saves the index. A missing session (including
+// prefix matches) returns os.ErrNotExist.
+func (s *Store) updateSessionMeta(id string, mutate func(*SessionMeta)) error {
 	if err := validateID(id); err != nil {
 		return err
 	}
@@ -374,14 +375,54 @@ func (s *Store) UpdateModel(id, modelName string) error {
 		if err != nil {
 			return err
 		}
-		for i := range list {
-			if list[i].ID == id {
-				list[i].Model = modelName
-				list[i].UpdatedAt = time.Now().UTC()
-				return s.saveIndexLocked(list)
-			}
+		i := indexOfSession(list, id)
+		if i < 0 {
+			return os.ErrNotExist
 		}
-		return os.ErrNotExist
+		mutate(&list[i])
+		return s.saveIndexLocked(list)
+	})
+}
+
+// UpdateModel records the model a session now runs on and refreshes UpdatedAt
+// so a live switch shows in /sessions and survives a later resume. The
+// transcript is untouched. A missing session returns os.ErrNotExist.
+func (s *Store) UpdateModel(id, modelName string) error {
+	return s.updateSessionMeta(id, func(m *SessionMeta) {
+		m.Model = modelName
+		m.UpdatedAt = time.Now().UTC()
+	})
+}
+
+// UpdateTitle records a trimmed non-empty title for the session identified by
+// exact ID and refreshes UpdatedAt without altering the transcript or revision.
+// Empty/whitespace titles return an error; missing or prefix IDs return os.ErrNotExist.
+func (s *Store) UpdateTitle(id, title string) error {
+	if err := validateID(id); err != nil {
+		return err
+	}
+	clean := strings.TrimSpace(title)
+	if clean == "" {
+		return errors.New("session title cannot be empty")
+	}
+	return s.updateSessionMeta(id, func(m *SessionMeta) {
+		m.Title = clean
+		m.UpdatedAt = time.Now().UTC()
+	})
+}
+
+// UpdateUsage records cumulative session token usage in index metadata and
+// refreshes UpdatedAt without modifying the transcript or revision. Zero usage
+// clears the stored field so it remains omitted from JSON.
+func (s *Store) UpdateUsage(id string, usage model.Usage) error {
+	return s.updateSessionMeta(id, func(m *SessionMeta) {
+		if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 {
+			m.TotalUsage = nil
+		} else {
+			u := usage
+			m.TotalUsage = &u
+		}
+		m.UpdatedAt = time.Now().UTC()
 	})
 }
 

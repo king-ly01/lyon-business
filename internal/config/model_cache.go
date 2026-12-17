@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -20,6 +22,36 @@ type CachedModelInfo struct {
 	OwnedBy string `json:"owned_by,omitempty"`
 }
 
+// UnmarshalJSON accepts either an object {"id": "...", "owned_by": "..."} or
+// a plain model ID string from legacy caches.
+func (m *CachedModelInfo) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return errors.New("empty cached model JSON")
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		*m = CachedModelInfo{}
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var id string
+		if err := json.Unmarshal(trimmed, &id); err != nil {
+			return err
+		}
+		*m = CachedModelInfo{ID: strings.TrimSpace(id)}
+		return nil
+	}
+	type rawCachedModelInfo CachedModelInfo
+	var raw rawCachedModelInfo
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	raw.ID = strings.TrimSpace(raw.ID)
+	raw.OwnedBy = strings.TrimSpace(raw.OwnedBy)
+	*m = CachedModelInfo(raw)
+	return nil
+}
+
 // EndpointModelCache stores cached models and metadata for a canonical endpoint.
 type EndpointModelCache struct {
 	Endpoint  string            `json:"endpoint"`
@@ -29,9 +61,270 @@ type EndpointModelCache struct {
 	UpdatedAt time.Time         `json:"updated_at"`
 }
 
+// UnmarshalJSON accepts either an EndpointModelCache object (with object,
+// string, or mixed model entries) or a legacy model array.
+func (e *EndpointModelCache) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return errors.New("empty endpoint model cache JSON")
+	}
+	if bytes.Equal(trimmed, []byte("null")) {
+		*e = EndpointModelCache{}
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var models []CachedModelInfo
+		if err := json.Unmarshal(trimmed, &models); err != nil {
+			return err
+		}
+		*e = EndpointModelCache{Models: filterCachedModels(models)}
+		return nil
+	}
+	var raw struct {
+		Endpoint  string            `json:"endpoint"`
+		Provider  string            `json:"provider,omitempty"`
+		Profile   string            `json:"profile,omitempty"`
+		Models    []CachedModelInfo `json:"models"`
+		UpdatedAt json.RawMessage   `json:"updated_at"`
+	}
+	if err := json.Unmarshal(trimmed, &raw); err != nil {
+		return err
+	}
+	updatedAt, err := parseFlexibleTime(raw.UpdatedAt)
+	if err != nil {
+		return err
+	}
+	*e = EndpointModelCache{
+		Endpoint:  strings.TrimSpace(raw.Endpoint),
+		Provider:  strings.TrimSpace(raw.Provider),
+		Profile:   strings.TrimSpace(raw.Profile),
+		Models:    filterCachedModels(raw.Models),
+		UpdatedAt: updatedAt,
+	}
+	return nil
+}
+
 // ModelCache stores cached supplier models keyed by canonical endpoint URL.
 type ModelCache struct {
 	Endpoints map[string]EndpointModelCache `json:"endpoints"`
+}
+
+// UnmarshalJSON accepts modern {"endpoints": ...} caches as well as legacy
+// bare endpoint maps, single-endpoint flat objects, and top-level arrays.
+func (c *ModelCache) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return errors.New("empty model cache JSON")
+	}
+	endpoints := make(map[string]EndpointModelCache)
+	if bytes.Equal(trimmed, []byte("null")) {
+		c.Endpoints = endpoints
+		return nil
+	}
+	if trimmed[0] == '[' {
+		if err := unmarshalModelCacheArray(trimmed, endpoints); err != nil {
+			return err
+		}
+		c.Endpoints = endpoints
+		return nil
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil {
+		return err
+	}
+	if rawEndpoints, hasEndpoints := top["endpoints"]; hasEndpoints {
+		epTrimmed := bytes.TrimSpace(rawEndpoints)
+		if len(epTrimmed) > 0 && !bytes.Equal(epTrimmed, []byte("null")) {
+			var parsed map[string]EndpointModelCache
+			if err := json.Unmarshal(epTrimmed, &parsed); err != nil {
+				return err
+			}
+			for key, entry := range parsed {
+				storeEndpointEntry(endpoints, key, entry, true)
+			}
+		}
+		c.Endpoints = endpoints
+		return nil
+	}
+
+	if _, hasModels := top["models"]; hasModels {
+		var entry EndpointModelCache
+		if err := json.Unmarshal(trimmed, &entry); err != nil {
+			return err
+		}
+		storeEndpointEntry(endpoints, entry.Endpoint, entry, false)
+		c.Endpoints = endpoints
+		return nil
+	}
+
+	for key, rawVal := range top {
+		if !isLegacyEndpointKey(key) {
+			continue
+		}
+		var entry EndpointModelCache
+		if err := json.Unmarshal(rawVal, &entry); err != nil {
+			return err
+		}
+		storeEndpointEntry(endpoints, key, entry, false)
+	}
+	c.Endpoints = endpoints
+	return nil
+}
+
+func unmarshalModelCacheArray(trimmed []byte, endpoints map[string]EndpointModelCache) error {
+	var items []json.RawMessage
+	if err := json.Unmarshal(trimmed, &items); err != nil {
+		return err
+	}
+	for _, item := range items {
+		itemTrimmed := bytes.TrimSpace(item)
+		if len(itemTrimmed) > 0 && itemTrimmed[0] == '{' {
+			var entry EndpointModelCache
+			if err := json.Unmarshal(itemTrimmed, &entry); err == nil {
+				if canon := CanonicalModelEndpoint(entry.Endpoint); canon != "" {
+					storeEndpointEntry(endpoints, canon, entry, false)
+					continue
+				}
+			}
+		}
+		var info CachedModelInfo
+		if err := json.Unmarshal(itemTrimmed, &info); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func storeEndpointEntry(endpoints map[string]EndpointModelCache, key string, entry EndpointModelCache, allowRawKey bool) {
+	canon := CanonicalModelEndpoint(key)
+	if canon == "" {
+		canon = CanonicalModelEndpoint(entry.Endpoint)
+	}
+	if canon == "" && allowRawKey {
+		canon = strings.TrimSpace(key)
+	}
+	if canon == "" {
+		return
+	}
+	if entry.Endpoint == "" {
+		entry.Endpoint = canon
+	}
+	if prev, exists := endpoints[canon]; exists {
+		endpoints[canon] = mergeEndpointEntries(prev, entry)
+		return
+	}
+	endpoints[canon] = entry
+}
+
+func isLegacyEndpointKey(key string) bool {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" || (!strings.Contains(trimmed, "://") && !strings.ContainsAny(trimmed, "/:")) {
+		return false
+	}
+	return CanonicalModelEndpoint(trimmed) != ""
+}
+
+func filterCachedModels(models []CachedModelInfo) []CachedModelInfo {
+	if len(models) == 0 {
+		return nil
+	}
+	out := make([]CachedModelInfo, 0, len(models))
+	for _, m := range models {
+		id := strings.TrimSpace(m.ID)
+		if id == "" {
+			continue
+		}
+		out = append(out, CachedModelInfo{ID: id, OwnedBy: strings.TrimSpace(m.OwnedBy)})
+	}
+	return out
+}
+
+func mergeEndpointEntries(dst, src EndpointModelCache) EndpointModelCache {
+	if dst.Endpoint == "" {
+		dst.Endpoint = src.Endpoint
+	}
+	if dst.Provider == "" {
+		dst.Provider = src.Provider
+	}
+	if dst.Profile == "" {
+		dst.Profile = src.Profile
+	}
+	if src.UpdatedAt.After(dst.UpdatedAt) {
+		dst.UpdatedAt = src.UpdatedAt
+	}
+	owners := make(map[string]string, len(dst.Models)+len(src.Models))
+	for _, list := range [][]CachedModelInfo{dst.Models, src.Models} {
+		for _, m := range list {
+			id := strings.TrimSpace(m.ID)
+			if id == "" {
+				continue
+			}
+			owner := strings.TrimSpace(m.OwnedBy)
+			if _, ok := owners[id]; !ok || owner != "" {
+				owners[id] = owner
+			}
+		}
+	}
+	dst.Models = make([]CachedModelInfo, 0, len(owners))
+	for _, id := range slices.Sorted(maps.Keys(owners)) {
+		dst.Models = append(dst.Models, CachedModelInfo{ID: id, OwnedBy: owners[id]})
+	}
+	return dst
+}
+
+func parseFlexibleTime(raw json.RawMessage) (time.Time, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte(`""`)) {
+		return time.Time{}, nil
+	}
+	if trimmed[0] == '"' {
+		var t time.Time
+		if err := json.Unmarshal(trimmed, &t); err == nil {
+			return t, nil
+		}
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return time.Time{}, err
+		}
+		s = strings.TrimSpace(s)
+		if sec, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return unixTimestampToTime(sec), nil
+		}
+		return time.Time{}, nil
+	}
+	if trimmed[0] == '{' {
+		var st struct {
+			Secs  *int64 `json:"secs_since_epoch"`
+			Nanos *int64 `json:"nanos_since_epoch"`
+		}
+		if err := json.Unmarshal(trimmed, &st); err != nil {
+			return time.Time{}, err
+		}
+		if st.Secs != nil {
+			var nanos int64
+			if st.Nanos != nil {
+				nanos = *st.Nanos
+			}
+			return time.Unix(*st.Secs, nanos).UTC(), nil
+		}
+		return time.Time{}, nil
+	}
+	var sec float64
+	if err := json.Unmarshal(trimmed, &sec); err != nil {
+		return time.Time{}, err
+	}
+	return unixTimestampToTime(int64(sec)), nil
+}
+
+func unixTimestampToTime(v int64) time.Time {
+	if v <= 0 {
+		return time.Time{}
+	}
+	if v >= 1_000_000_000_000 {
+		return time.UnixMilli(v).UTC()
+	}
+	return time.Unix(v, 0).UTC()
 }
 
 // CanonicalModelEndpoint normalizes a provider base URL for model cache indexing.

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +11,18 @@ import (
 	"github.com/king-ly01/lyonex/internal/i18n"
 	"github.com/king-ly01/lyonex/internal/model"
 )
+
+// marshalCompactJSON encodes v as compact single-line JSON without escaping
+// HTML characters (<, >, &), so shell operators like && stay readable.
+func marshalCompactJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
+}
 
 func renderSessionReplay(out io.Writer, lang string, msgs []model.Message, color bool) {
 	if out == nil || len(msgs) == 0 {
@@ -118,7 +131,7 @@ func formatReplayArgs(raw string) string {
 	}
 	var parsed any
 	if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
-		if compact, err := json.Marshal(parsed); err == nil {
+		if compact, err := marshalCompactJSON(parsed); err == nil {
 			trimmed = string(compact)
 		}
 	} else {

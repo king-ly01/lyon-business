@@ -1467,6 +1467,9 @@ func TestBuildSystemPrompt(t *testing.T) {
 	if strings.Contains(prompt, "does not read") {
 		t.Errorf("prompt still claims Lyonex ignores other tools' skills:\n%s", prompt)
 	}
+	if strings.Contains(strings.ToLower(prompt), "verifier") {
+		t.Errorf("default system prompt must not reference non-existent verifier agent:\n%s", prompt)
+	}
 
 	t.Run("skill installation guidance", func(t *testing.T) {
 		t.Run("without skills", func(t *testing.T) {
@@ -1851,4 +1854,86 @@ func TestCircuitBreakerConsecutiveFailureStepsAndReset(t *testing.T) {
 	if steeringCount != 4 {
 		t.Fatalf("steering notices = %d, want 4 (at consecutive fail steps 4, 5, 6, 7)", steeringCount)
 	}
+}
+
+func TestEngineExtraDirsAndUsageHooks(t *testing.T) {
+	isolateAgentTest(t)
+
+	t.Run("SetExtraDirs and ExtraDirsSnapshot are thread-safe and injected into system prompt", func(t *testing.T) {
+		ws := t.TempDir()
+		e := &Engine{Workspace: ws, Lang: "en"}
+
+		input := []ExtraDir{{Alias: "shared", Path: "/opt/shared-lib"}}
+		e.SetExtraDirs(input)
+		input[0].Alias = "mutated-caller"
+
+		snap := e.ExtraDirsSnapshot()
+		if len(snap) != 1 || snap[0].Alias != "shared" || snap[0].Path != "/opt/shared-lib" {
+			t.Fatalf("ExtraDirsSnapshot = %+v, want [{Alias:shared Path:/opt/shared-lib}]", snap)
+		}
+		snap[0].Path = "/mutated-snapshot"
+		if again := e.ExtraDirsSnapshot(); again[0].Path != "/opt/shared-lib" {
+			t.Fatalf("snapshot mutation leaked into Engine: %+v", again)
+		}
+
+		var wg sync.WaitGroup
+		for i := 0; i < 8; i++ {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				e.SetExtraDirs([]ExtraDir{
+					{Alias: fmt.Sprintf("dir-%d", idx), Path: fmt.Sprintf("/path/%d", idx)},
+				})
+				_ = e.ExtraDirsSnapshot()
+				_ = e.buildRequestMessages()
+			}(i)
+		}
+		wg.Wait()
+
+		e.SetExtraDirs([]ExtraDir{
+			{Alias: "docs", Path: "/srv/docs"},
+			{Alias: "@libs", Path: "/srv/libs"},
+		})
+		msgs := e.buildRequestMessages()
+		if len(msgs) == 0 || msgs[0].Role != "system" {
+			t.Fatalf("expected system message first, got %+v", msgs)
+		}
+		sys := msgs[0].Content
+		for _, want := range []string{"## Extra Directories", "- @docs: /srv/docs", "- @libs: /srv/libs"} {
+			if !strings.Contains(sys, want) {
+				t.Errorf("system prompt missing %q:\n%s", want, sys)
+			}
+		}
+		if strings.Contains(sys, "@@libs") {
+			t.Errorf("double-@ in extra dirs prompt:\n%s", sys)
+		}
+		if strings.Contains(strings.ToLower(sys), "verifier") {
+			t.Errorf("system prompt must not mention verifier:\n%s", sys)
+		}
+
+		e.SetExtraDirs(nil)
+		msgsNoExtra := e.buildRequestMessages()
+		if strings.Contains(msgsNoExtra[0].Content, "## Extra Directories") {
+			t.Errorf("empty ExtraDirs should omit Extra Directories section:\n%s", msgsNoExtra[0].Content)
+		}
+	})
+
+	t.Run("AddUsage and SnapshotUsage are concurrency-safe", func(t *testing.T) {
+		e := &Engine{}
+		var wg sync.WaitGroup
+		for i := 0; i < 20; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				e.AddUsage(model.Usage{PromptTokens: 2, CompletionTokens: 3, TotalTokens: 5})
+				_ = e.SnapshotUsage()
+			}()
+		}
+		wg.Wait()
+		got := e.SnapshotUsage()
+		want := model.Usage{PromptTokens: 40, CompletionTokens: 60, TotalTokens: 100}
+		if got != want {
+			t.Fatalf("SnapshotUsage = %+v, want %+v", got, want)
+		}
+	})
 }

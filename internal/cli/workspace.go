@@ -81,7 +81,7 @@ func (a *app) cmdMemory(cmd, arg string) error {
 		}
 		args["key"], args["delete"] = arg, true
 	}
-	raw, err := json.Marshal(args)
+	raw, err := marshalCompactJSON(args)
 	if err != nil {
 		return err
 	}

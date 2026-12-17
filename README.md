@@ -1,6 +1,6 @@
 # Lyonex
 
-Pure Linux Go CLI AI coding agent (`Lyonex 0.4.2 · Go`), built with the Go standard library only (`CGO_ENABLED=0`, zero external dependencies).
+Pure Linux Go CLI AI coding agent (`Lyonex 0.4.3 · Go`), built with the Go standard library only (`CGO_ENABLED=0`, zero external dependencies).
 
 Lyonex is an independent tool with its own identity, configuration and session store: configuration lives under `~/.config/lyonex/`, sessions under `~/.local/share/lyonex/`, and skills in `<workspace>/.lyonex/skills`, `<workspace>/.agents/skills`, `~/.config/lyonex/skills`, `~/.agents/skills`, `~/.codex/skills`, and `~/.claude/skills` (earliest priority wins on duplicate names; `read_file` permits read-only access to global skill directories while Lyonex never writes to other tools' directories).
 

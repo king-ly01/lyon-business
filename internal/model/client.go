@@ -48,6 +48,10 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
 }
 
+// ErrTruncatedStream indicates an upstream SSE stream ended prematurely without
+// a terminal completion marker or usable assistant output.
+var ErrTruncatedStream = errors.New("upstream SSE stream truncated before completion")
+
 const DefaultMaxRetries = 6
 
 const (
@@ -177,64 +181,190 @@ func isBareHostPath(base string) bool {
 	return p == ""
 }
 
-func (c *Client) doWithRetry(ctx context.Context, buildReq func() (*http.Request, error)) (*http.Response, error) {
-	retries := c.MaxRetries
-	if retries < 0 {
-		retries = 0
+func (c *Client) retryLimit() int {
+	if c == nil || c.MaxRetries < 0 {
+		return 0
 	}
+	return c.MaxRetries
+}
+
+func (c *Client) retryDelay(attempt int, retryAfterHeader string) time.Duration {
 	baseDelay := c.RetryBaseDelay
 	if baseDelay <= 0 {
 		baseDelay = 500 * time.Millisecond
 	}
+	return retryBackoff(baseDelay, attempt, retryAfterHeader)
+}
 
+func (c *Client) doAttemptWithRetry(
+	ctx context.Context,
+	buildReq func() (*http.Request, error),
+	consume func(resp *http.Response) (retry bool, err error),
+) error {
+	retries := c.retryLimit()
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {
 		req, err := buildReq()
 		if err != nil {
-			return nil, err
+			return err
 		}
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
 			if ctx.Err() != nil {
-				return nil, ctx.Err()
+				return ctx.Err()
 			}
 			var quota *QuotaError
 			if errors.As(err, &quota) {
-				return nil, err
+				return err
 			}
 			lastErr = err
 			if attempt < retries {
-				if err := sleepCtx(ctx, retryBackoff(baseDelay, attempt, "")); err != nil {
-					return nil, err
+				if err := sleepCtx(ctx, c.retryDelay(attempt, "")); err != nil {
+					return err
 				}
 				continue
 			}
-			return nil, lastErr
+			return lastErr
 		}
 
-		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-			return resp, nil
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+			_ = resp.Body.Close()
+
+			parsedErr := c.parseHTTPError(resp.StatusCode, bodyBytes)
+			var qErr *QuotaError
+			if errors.As(parsedErr, &qErr) {
+				return parsedErr
+			}
+
+			if isTransientStatus(resp.StatusCode) && attempt < retries {
+				lastErr = parsedErr
+				if err := sleepCtx(ctx, c.retryDelay(attempt, resp.Header.Get("Retry-After"))); err != nil {
+					return err
+				}
+				continue
+			}
+			return parsedErr
 		}
 
-		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+		retry, err := consume(resp)
 		_ = resp.Body.Close()
-
-		parsedErr := c.parseHTTPError(resp.StatusCode, bodyBytes)
-		var qErr *QuotaError
-		if errors.As(parsedErr, &qErr) {
-			return nil, parsedErr
+		if err == nil {
+			return nil
 		}
-
-		if isTransientStatus(resp.StatusCode) && attempt < retries {
-			lastErr = parsedErr
-			if err := sleepCtx(ctx, retryBackoff(baseDelay, attempt, resp.Header.Get("Retry-After"))); err != nil {
-				return nil, err
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if retry && attempt < retries {
+			lastErr = err
+			if err := sleepCtx(ctx, c.retryDelay(attempt, "")); err != nil {
+				return err
 			}
 			continue
 		}
-		return nil, parsedErr
+		return err
 	}
-	return nil, lastErr
+	return lastErr
+}
+
+// streamEventGate buffers pre-text thinking/usage events during an attempt so
+// retrying a truncated stream never leaks partial thinking into onEvent. Once
+// text arrives (or the stream finishes cleanly), buffered events flush in order.
+type streamEventGate struct {
+	emitFn  func(StreamEvent)
+	pending []StreamEvent
+	flushed bool
+}
+
+func newStreamEventGate(onEvent func(StreamEvent)) *streamEventGate {
+	return &streamEventGate{emitFn: onEvent}
+}
+
+func (g *streamEventGate) emit(ev StreamEvent) {
+	if g.flushed || ev.Type == StreamText {
+		g.flush()
+		g.emitFn(ev)
+		return
+	}
+	g.pending = append(g.pending, ev)
+}
+
+func (g *streamEventGate) flush() {
+	if g.flushed {
+		return
+	}
+	g.flushed = true
+	for _, ev := range g.pending {
+		g.emitFn(ev)
+	}
+	g.pending = nil
+}
+
+func isRetryableStreamErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	var quota *QuotaError
+	if errors.As(err, &quota) {
+		return false
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, ErrTruncatedStream) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
+func checkTruncatedStream(sawTerminal bool, content, reasoning string, toolCalls []ToolCall, markerDesc string) error {
+	if sawTerminal || content != "" || len(toolCalls) > 0 {
+		return nil
+	}
+	if reasoning != "" {
+		return fmt.Errorf("%w: received %d bytes of reasoning without content, tool calls, or %s", ErrTruncatedStream, len(reasoning), markerDesc)
+	}
+	return fmt.Errorf("%w: stream ended without content, tool calls, or %s", ErrTruncatedStream, markerDesc)
+}
+
+func (c *Client) doStreamWithRetry(
+	ctx context.Context,
+	buildReq func() (*http.Request, error),
+	parseResp func(resp *http.Response, onEvent func(StreamEvent)) (*ChatResponse, error),
+	onEvent func(StreamEvent),
+	source string,
+) (*ChatResponse, error) {
+	var result *ChatResponse
+	err := c.doAttemptWithRetry(ctx, buildReq, func(resp *http.Response) (bool, error) {
+		var gate *streamEventGate
+		var emit func(StreamEvent)
+		if onEvent != nil {
+			gate = newStreamEventGate(onEvent)
+			emit = gate.emit
+		}
+		res, err := parseResp(resp, emit)
+		if err != nil {
+			retry := isRetryableStreamErr(err) && (gate == nil || !gate.flushed)
+			return retry, err
+		}
+		if gate != nil {
+			gate.flush()
+		}
+		if res != nil {
+			res.ReasoningSource = source
+		}
+		result = res
+		return false, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func retryBackoff(base time.Duration, attempt int, retryAfterHeader string) time.Duration {
@@ -379,29 +509,31 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 }
 
 func (c *Client) fetchModelsURL(ctx context.Context, endpoint string) ([]ModelInfo, error) {
-	resp, err := c.doWithRetry(ctx, func() (*http.Request, error) {
+	var models []ModelInfo
+	err := c.doAttemptWithRetry(ctx, func() (*http.Request, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, err
 		}
 		c.setHeaders(req)
 		return req, nil
+	}, func(resp *http.Response) (bool, error) {
+		var out struct {
+			Data []ModelInfo `json:"data"`
+		}
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&out); err != nil {
+			return false, fmt.Errorf("decode models response: %w", err)
+		}
+		sort.Slice(out.Data, func(i, j int) bool {
+			return out.Data[i].ID < out.Data[j].ID
+		})
+		models = out.Data
+		return false, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
-
-	var out struct {
-		Data []ModelInfo `json:"data"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&out); err != nil {
-		return nil, fmt.Errorf("decode models response: %w", err)
-	}
-	sort.Slice(out.Data, func(i, j int) bool {
-		return out.Data[i].ID < out.Data[j].ID
-	})
-	return out.Data, nil
+	return models, nil
 }
 
 // StreamChat streams a chat completion using either Chat Completions API or Responses API.
@@ -495,30 +627,22 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 		return nil, err
 	}
 
-	resp, err := c.doWithRetry(ctx, func() (*http.Request, error) {
+	return c.doStreamWithRetry(ctx, func() (*http.Request, error) {
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
 			return nil, err
 		}
 		c.setHeaders(httpReq)
 		return httpReq, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	// Handle non-streaming JSON fallback if server returned application/json
-	ct := strings.ToLower(resp.Header.Get("Content-Type"))
-	parse := parseChatSSEWithLang
-	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
-		parse = parseNonStreamingChatWithLang
-	}
-	result, err := parse(resp.Body, onEvent, c.Lang)
-	if result != nil {
-		result.ReasoningSource = curSource
-	}
-	return result, err
+	}, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
+		// Handle non-streaming JSON fallback if server returned application/json
+		ct := strings.ToLower(resp.Header.Get("Content-Type"))
+		parse := parseChatSSEWithLang
+		if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
+			parse = parseNonStreamingChatWithLang
+		}
+		return parse(resp.Body, emit, c.Lang)
+	}, onEvent, curSource)
 }
 
 func parseNonStreamingChat(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error) {
@@ -607,6 +731,8 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 	var reasonBuf strings.Builder
 	toolMap := make(map[int]*ToolCall)
 	var usage Usage
+	sawDone := false
+	sawFinishReason := false
 
 	for scanner.Scan() {
 		data := sseData(scanner.Text())
@@ -614,13 +740,16 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 			continue
 		}
 		if data == "[DONE]" {
+			sawDone = true
 			break
 		}
 
 		var chunk struct {
 			Error   json.RawMessage `json:"error"`
 			Choices []struct {
-				Delta struct {
+				FinishReason string `json:"finish_reason"`
+				Delta        struct {
+					FinishReason     string `json:"finish_reason"`
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
@@ -651,6 +780,9 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 			}
 		}
 		for _, ch := range chunk.Choices {
+			if strings.TrimSpace(ch.FinishReason) != "" || strings.TrimSpace(ch.Delta.FinishReason) != "" {
+				sawFinishReason = true
+			}
 			reason := ch.Delta.ReasoningContent
 			if reason == "" {
 				reason = ch.Delta.Reasoning
@@ -706,9 +838,15 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 		toolCalls = append(toolCalls, tc)
 	}
 
+	content := contentBuf.String()
+	reasoning := reasonBuf.String()
+	if err := checkTruncatedStream(sawDone || sawFinishReason, content, reasoning, toolCalls, "finish_reason or [DONE]"); err != nil {
+		return nil, err
+	}
+
 	return &ChatResponse{
-		Content:          contentBuf.String(),
-		ReasoningContent: reasonBuf.String(),
+		Content:          content,
+		ReasoningContent: reasoning,
 		ToolCalls:        toolCalls,
 		Usage:            usage,
 	}, nil
@@ -818,24 +956,16 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 		return nil, err
 	}
 
-	resp, err := c.doWithRetry(ctx, func() (*http.Request, error) {
+	return c.doStreamWithRetry(ctx, func() (*http.Request, error) {
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 		if err != nil {
 			return nil, err
 		}
 		c.setHeaders(httpReq)
 		return httpReq, nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	result, err := parseResponsesSSEWithLang(resp.Body, onEvent, c.Lang)
-	if result != nil {
-		result.ReasoningSource = c.ReasoningSource(req.Model)
-	}
-	return result, err
+	}, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
+		return parseResponsesSSEWithLang(resp.Body, emit, c.Lang)
+	}, onEvent, c.ReasoningSource(req.Model))
 }
 
 func parseResponsesSSE(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error) {
@@ -852,11 +982,17 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 	toolByItemID := make(map[string]*ToolCall)
 	var toolOrder []string
 	var usage Usage
+	sawDone := false
+	sawCompleted := false
 
 	for scanner.Scan() {
 		data := sseData(scanner.Text())
-		if data == "" || data == "[DONE]" {
+		if data == "" {
 			continue
+		}
+		if data == "[DONE]" {
+			sawDone = true
+			break
 		}
 
 		var ev struct {
@@ -928,7 +1064,8 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 			if tc, ok := toolByItemID[ev.ItemID]; ok {
 				tc.Function.Arguments += ev.Delta
 			}
-		case "response.completed":
+		case "response.completed", "response.done":
+			sawCompleted = true
 			if ev.Response != nil && ev.Response.Usage != nil {
 				u := ev.Response.Usage
 				usage = Usage{
@@ -952,9 +1089,15 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 		toolCalls = append(toolCalls, *toolByItemID[k])
 	}
 
+	content := contentBuf.String()
+	reasoning := reasonBuf.String()
+	if err := checkTruncatedStream(sawDone || sawCompleted, content, reasoning, toolCalls, "completion event"); err != nil {
+		return nil, err
+	}
+
 	return &ChatResponse{
-		Content:          contentBuf.String(),
-		ReasoningContent: reasonBuf.String(),
+		Content:          content,
+		ReasoningContent: reasoning,
 		ToolCalls:        toolCalls,
 		Usage:            usage,
 	}, nil

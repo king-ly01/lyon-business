@@ -4,20 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/king-ly01/lyonex/internal/agents"
 	"github.com/king-ly01/lyonex/internal/i18n"
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyonex/internal/sandbox"
 	"github.com/king-ly01/lyonex/internal/skills"
 	"github.com/king-ly01/lyonex/internal/tools"
 )
@@ -492,8 +498,8 @@ func TestEngineDelegateReadonlyModes(t *testing.T) {
 		if res.Usage != wantUsage {
 			t.Errorf("result usage = %+v, want %+v", res.Usage, wantUsage)
 		}
-		if got := e.snapshotUsage(); got != wantUsage {
-			t.Errorf("snapshotUsage = %+v, want %+v", got, wantUsage)
+		if got := e.SnapshotUsage(); got != wantUsage {
+			t.Errorf("SnapshotUsage = %+v, want %+v", got, wantUsage)
 		}
 		if fs.callCount() != 4 {
 			t.Errorf("model calls = %d, want 4", fs.callCount())
@@ -580,13 +586,22 @@ func TestEngineDelegateReadonlyModes(t *testing.T) {
 	})
 }
 
+func worktreeFieldValue(content, prefix string) string {
+	for _, line := range strings.Split(content, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return strings.TrimSpace(strings.TrimPrefix(line, prefix))
+		}
+	}
+	return ""
+}
+
 func TestEngineDelegateWorktreeMode(t *testing.T) {
 	isolateAgentTest(t)
 
 	t.Run("writes in isolated worktree and returns diff", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
 		ws := t.TempDir()
 		initGitTestRepo(t, ws)
-		beforeTemp := worktreeTempEntries(t)
 
 		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{})
 		if err != nil {
@@ -652,12 +667,81 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 		}
 
 		toolMsg := findToolMessage(t, e, "d1")
-		for _, want := range []string{"child created feature", "feature.txt", "+feature-body-marker", "Worktree changes"} {
+		for _, want := range []string{"child created feature", "Worktree preserved:", "Worktree:", "Branch:", "Worktree changes:", "Diffstat:", "feature.txt", "+feature-body-marker"} {
 			if !strings.Contains(toolMsg.Content, want) {
 				t.Errorf("worktree tool result missing %q:\n%s", want, toolMsg.Content)
 			}
 		}
 
+		wtDir := worktreeFieldValue(toolMsg.Content, "Worktree:")
+		branch := worktreeFieldValue(toolMsg.Content, "Branch:")
+		if wtDir == "" || !strings.HasPrefix(branch, "lyonex-wt-") {
+			t.Fatalf("invalid preserved metadata: wtDir=%q branch=%q", wtDir, branch)
+		}
+
+		data, err := os.ReadFile(filepath.Join(wtDir, "feature.txt"))
+		if err != nil || string(data) != "feature-body-marker" {
+			t.Errorf("preserved worktree feature.txt = %q, err=%v; want feature-body-marker", string(data), err)
+		}
+		commitMsg := runGitTest(t, "-C", ws, "log", "-1", "--pretty=%s", branch)
+		if commitMsg != "lyonex worktree changes" {
+			t.Errorf("branch %s top commit = %q, want %q", branch, commitMsg, "lyonex worktree changes")
+		}
+		if committed, err := exec.Command("git", "-C", ws, "show", branch+":feature.txt").Output(); err != nil || string(committed) != "feature-body-marker" {
+			t.Errorf("branch %s feature.txt = %q, err=%v", branch, string(committed), err)
+		}
+
+		worktreeList := runGitTest(t, "-C", ws, "worktree", "list", "--porcelain")
+		count := 0
+		for _, line := range strings.Split(worktreeList, "\n") {
+			if strings.HasPrefix(line, "worktree ") {
+				count++
+			}
+		}
+		if count != 2 {
+			t.Errorf("git worktree list has %d worktrees, want 2 (main + preserved):\n%s", count, worktreeList)
+		}
+	})
+
+	t.Run("clean worktree is auto-cleaned", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+		beforeTemp := worktreeTempEntries(t)
+
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{AllowWrite: true})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+		fs := newFakeServer(t,
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("d1", "delegate", `{"prompt":"inspect repo only","mode":"worktree"}`),
+			}, model.Usage{}),
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("r1", "read_file", `{"path":"README.md"}`),
+			}, model.Usage{}),
+			respondChat("read only finished", "", nil, model.Usage{}),
+			respondChat("parent clean done", "", nil, model.Usage{}),
+		)
+		e := &Engine{
+			Client:    fs.client(),
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+		res, err := e.RunTurn(context.Background(), "clean worktree", Hooks{})
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Response != "parent clean done" {
+			t.Fatalf("Response = %q, want parent clean done", res.Response)
+		}
+		toolMsg := findToolMessage(t, e, "d1")
+		if strings.Contains(toolMsg.Content, "Worktree preserved:") {
+			t.Errorf("clean worktree should not claim Worktree preserved:\n%s", toolMsg.Content)
+		}
 		worktreeList := runGitTest(t, "-C", ws, "worktree", "list", "--porcelain")
 		count := 0
 		for _, line := range strings.Split(worktreeList, "\n") {
@@ -668,9 +752,70 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 		if count != 1 {
 			t.Errorf("git worktree list has %d worktrees, want 1:\n%s", count, worktreeList)
 		}
+		if branches := runGitTest(t, "-C", ws, "branch", "--list", "lyonex-wt-*"); branches != "" {
+			t.Errorf("temporary worktree branches not deleted: %q", branches)
+		}
 		for entry := range worktreeTempEntries(t) {
 			if !beforeTemp[entry] {
-				t.Errorf("worktree temp dir %q was not cleaned up", entry)
+				t.Errorf("clean worktree temp dir %q was not cleaned up", entry)
+			}
+		}
+	})
+
+	t.Run("canceled worktree is auto-cleaned even after writes", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+		beforeTemp := worktreeTempEntries(t)
+
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{AllowWrite: true})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		fs := newFakeServer(t,
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("d1", "delegate", `{"prompt":"write then cancel","mode":"worktree"}`),
+			}, model.Usage{}),
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("w1", "write_file", `{"path":"partial.txt","content":"wip"}`),
+			}, model.Usage{}),
+			func(w http.ResponseWriter, r *http.Request, _ []byte) {
+				cancel()
+				<-r.Context().Done()
+			},
+		)
+		e := &Engine{
+			Client:    fs.client(),
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+		_, err = e.RunTurn(ctx, "cancel worktree", Hooks{})
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("RunTurn err = %v, want context.Canceled", err)
+		}
+
+		worktreeList := runGitTest(t, "-C", ws, "worktree", "list", "--porcelain")
+		count := 0
+		for _, line := range strings.Split(worktreeList, "\n") {
+			if strings.HasPrefix(line, "worktree ") {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("git worktree list has %d worktrees after cancel, want 1:\n%s", count, worktreeList)
+		}
+		if branches := runGitTest(t, "-C", ws, "branch", "--list", "lyonex-wt-*"); branches != "" {
+			t.Errorf("canceled worktree branches not deleted: %q", branches)
+		}
+		for entry := range worktreeTempEntries(t) {
+			if !beforeTemp[entry] {
+				t.Errorf("canceled worktree temp dir %q was not cleaned up", entry)
 			}
 		}
 	})
@@ -967,6 +1112,7 @@ func TestEngineEdgeCases(t *testing.T) {
 	})
 
 	t.Run("worktree diff bounds output at 8KB UTF-8 safely", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
 		ws := t.TempDir()
 		initGitTestRepo(t, ws)
 		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{AllowWrite: true})
@@ -1062,6 +1208,7 @@ type delegateApproval struct {
 func TestEngineDelegatePermissionCeiling(t *testing.T) {
 	t.Run("plan mode still applies after worktree approval", func(t *testing.T) {
 		isolateAgentTest(t)
+		t.Setenv("TMPDIR", t.TempDir())
 		ws := t.TempDir()
 		initGitTestRepo(t, ws)
 		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{Plan: true, AllowWrite: true, AllowShell: true})
@@ -1090,6 +1237,7 @@ func TestEngineDelegatePermissionCeiling(t *testing.T) {
 
 	t.Run("worktree child keeps a global shell deny despite write allow", func(t *testing.T) {
 		isolateAgentTest(t)
+		t.Setenv("TMPDIR", t.TempDir())
 		ws := t.TempDir()
 		initGitTestRepo(t, ws)
 		writeGlobalPolicy(t, `{"rules":{"shell":"deny"}}`)
@@ -1150,6 +1298,7 @@ func TestEngineDelegatePermissionCeiling(t *testing.T) {
 
 	t.Run("worktree child asks for shell and inherits web, read and session mcp denies", func(t *testing.T) {
 		isolateAgentTest(t)
+		t.Setenv("TMPDIR", t.TempDir())
 		ws := t.TempDir()
 		initGitTestRepo(t, ws)
 		writeGlobalPolicy(t, `{"rules":{"web":"deny","read":"deny"}}`)
@@ -1307,6 +1456,7 @@ func TestEngineDelegatePermissionCeiling(t *testing.T) {
 
 	t.Run("nil parent permissions fall back to a fresh manager", func(t *testing.T) {
 		isolateAgentTest(t)
+		t.Setenv("TMPDIR", t.TempDir())
 		ws := t.TempDir()
 		initGitTestRepo(t, ws)
 		var approvals []delegateApproval
@@ -1388,6 +1538,591 @@ func TestEngineDelegatePermissionCeiling(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(ws, "child.txt")); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("plan child created child.txt (stat err = %v)", err)
+		}
+	})
+}
+
+func newRoutingFakeClient(t *testing.T, handler func(w http.ResponseWriter, r *http.Request, body string)) *model.Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		handler(w, r, string(raw))
+	}))
+	t.Cleanup(srv.Close)
+	c := model.NewClient(srv.URL, "", "chat", "en")
+	c.MaxRetries = 0
+	c.RetryBaseDelay = time.Millisecond
+	return c
+}
+
+func TestConcurrentDelegateWaves(t *testing.T) {
+	isolateAgentTest(t)
+
+	t.Run("three concurrent delegate calls complete in one parallel wave", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+
+		var inFlight, maxInFlight atomic.Int32
+		client := newRoutingFakeClient(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+			if strings.Contains(body, `"role":"tool"`) {
+				writeChat(w, "all three done", "", nil, model.Usage{PromptTokens: 4, CompletionTokens: 2, TotalTokens: 6})
+				return
+			}
+			for _, id := range []string{"worker-1", "worker-2", "worker-3"} {
+				if strings.Contains(body, `"`+id+`"`) {
+					cur := inFlight.Add(1)
+					for {
+						prev := maxInFlight.Load()
+						if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					time.Sleep(400 * time.Millisecond)
+					inFlight.Add(-1)
+					writeChat(w, "output:"+id, "", nil, model.Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2})
+					return
+				}
+			}
+			writeChat(w, "", "", []model.ToolCall{
+				makeToolCall("d1", "delegate", `{"prompt":"worker-1"}`),
+				makeToolCall("d2", "delegate", `{"prompt":"worker-2"}`),
+				makeToolCall("d3", "delegate", `{"prompt":"worker-3"}`),
+			}, model.Usage{PromptTokens: 2, CompletionTokens: 2, TotalTokens: 4})
+		})
+
+		e := &Engine{
+			Client:    client,
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+
+		started := time.Now()
+		res, err := e.RunTurn(context.Background(), "run three delegates", Hooks{})
+		elapsed := time.Since(started)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Response != "all three done" {
+			t.Fatalf("Response = %q, want all three done", res.Response)
+		}
+		if elapsed >= 800*time.Millisecond {
+			t.Fatalf("3 delayed delegates took %v, expected < 800ms concurrent execution", elapsed)
+		}
+		if maxInFlight.Load() < 3 {
+			t.Errorf("maxInFlight = %d, want 3 concurrent delegate calls", maxInFlight.Load())
+		}
+		for i, id := range []string{"d1", "d2", "d3"} {
+			want := fmt.Sprintf("output:worker-%d", i+1)
+			if got := findToolMessage(t, e, id).Content; got != want {
+				t.Errorf("%s content = %q, want %q", id, got, want)
+			}
+		}
+		wantUsage := model.Usage{PromptTokens: 9, CompletionTokens: 7, TotalTokens: 16}
+		if res.Usage != wantUsage {
+			t.Errorf("usage = %+v, want %+v", res.Usage, wantUsage)
+		}
+	})
+
+	t.Run("concurrent worktree delegate wave preserves all dirty worktrees", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{AllowWrite: true})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+
+		var inFlight, maxInFlight atomic.Int32
+		client := newRoutingFakeClient(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+			if strings.Contains(body, `"tool_call_id":"d1"`) {
+				writeChat(w, "worktree wave complete", "", nil, model.Usage{})
+				return
+			}
+			for _, child := range []struct {
+				id   string
+				file string
+			}{
+				{"cw1", "one.txt"},
+				{"cw2", "two.txt"},
+				{"cw3", "three.txt"},
+			} {
+				if strings.Contains(body, `"tool_call_id":"`+child.id+`"`) {
+					writeChat(w, "wrote "+child.file, "", nil, model.Usage{})
+					return
+				}
+			}
+			for _, child := range []struct {
+				marker string
+				id     string
+				file   string
+			}{
+				{"wt-task-1", "cw1", "one.txt"},
+				{"wt-task-2", "cw2", "two.txt"},
+				{"wt-task-3", "cw3", "three.txt"},
+			} {
+				if strings.Contains(body, `"`+child.marker+`"`) {
+					cur := inFlight.Add(1)
+					for {
+						prev := maxInFlight.Load()
+						if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					time.Sleep(300 * time.Millisecond)
+					inFlight.Add(-1)
+					args, _ := json.Marshal(map[string]any{"path": child.file, "content": "content-" + child.marker})
+					writeChat(w, "", "", []model.ToolCall{
+						makeToolCall(child.id, "write_file", string(args)),
+					}, model.Usage{})
+					return
+				}
+			}
+			writeChat(w, "", "", []model.ToolCall{
+				makeToolCall("d1", "delegate", `{"prompt":"wt-task-1","worktree":true}`),
+				makeToolCall("d2", "delegate", `{"prompt":"wt-task-2","worktree":true}`),
+				makeToolCall("d3", "delegate", `{"prompt":"wt-task-3","worktree":true}`),
+			}, model.Usage{})
+		})
+
+		e := &Engine{
+			Client:    client,
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+		started := time.Now()
+		res, err := e.RunTurn(context.Background(), "parallel worktrees", Hooks{})
+		elapsed := time.Since(started)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Response != "worktree wave complete" {
+			t.Fatalf("Response = %q", res.Response)
+		}
+		if elapsed >= 800*time.Millisecond {
+			t.Fatalf("3 parallel worktree delegates took %v, expected < 800ms", elapsed)
+		}
+		if maxInFlight.Load() < 3 {
+			t.Errorf("maxInFlight = %d, want 3", maxInFlight.Load())
+		}
+
+		branches := make(map[string]bool)
+		for i, id := range []string{"d1", "d2", "d3"} {
+			msg := findToolMessage(t, e, id)
+			wtDir := worktreeFieldValue(msg.Content, "Worktree:")
+			branch := worktreeFieldValue(msg.Content, "Branch:")
+			if wtDir == "" || !strings.HasPrefix(branch, "lyonex-wt-") {
+				t.Fatalf("%s missing preserved metadata:\n%s", id, msg.Content)
+			}
+			branches[branch] = true
+			fileName := []string{"one.txt", "two.txt", "three.txt"}[i]
+			data, err := os.ReadFile(filepath.Join(wtDir, fileName))
+			if err != nil || string(data) != fmt.Sprintf("content-wt-task-%d", i+1) {
+				t.Errorf("%s preserved file %s = %q, err=%v", id, fileName, string(data), err)
+			}
+			if _, err := os.Stat(filepath.Join(ws, fileName)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("main workspace should not contain %s", fileName)
+			}
+		}
+		if len(branches) != 3 {
+			t.Errorf("unique preserved branches = %d, want 3", len(branches))
+		}
+	})
+
+	t.Run("delegate wave enforces semaphore bound and CapWrite ask policy", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+		var inFlight, maxInFlight atomic.Int32
+		client := newRoutingFakeClient(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+			if strings.Contains(body, `"role":"tool"`) {
+				writeChat(w, "bounded done", "", nil, model.Usage{})
+				return
+			}
+			for i := 1; i <= 6; i++ {
+				marker := fmt.Sprintf("slot-%d", i)
+				if strings.Contains(body, `"`+marker+`"`) {
+					cur := inFlight.Add(1)
+					for {
+						prev := maxInFlight.Load()
+						if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					time.Sleep(80 * time.Millisecond)
+					inFlight.Add(-1)
+					writeChat(w, "ok:"+marker, "", nil, model.Usage{})
+					return
+				}
+			}
+			var calls []model.ToolCall
+			for i := 1; i <= 6; i++ {
+				calls = append(calls, makeToolCall(fmt.Sprintf("d%d", i), "delegate", fmt.Sprintf(`{"prompt":"slot-%d"}`, i)))
+			}
+			writeChat(w, "", "", calls, model.Usage{})
+		})
+		e := &Engine{
+			Client:    client,
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+		res, err := e.RunTurn(context.Background(), "six delegates", Hooks{})
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Response != "bounded done" {
+			t.Fatalf("Response = %q", res.Response)
+		}
+		if got := maxInFlight.Load(); got > maxConcurrentDelegates || got < 2 {
+			t.Errorf("maxInFlight = %d, want between 2 and %d", got, maxConcurrentDelegates)
+		}
+
+		// Worktree delegates under CapWrite=Ask must not bypass approval in toolWave.
+		var wtApproveCalls atomic.Int32
+		wtPerms, err := permissions.NewManager(ws, permissions.CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		wtClient := newRoutingFakeClient(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+			if strings.Contains(body, `"role":"tool"`) {
+				writeChat(w, "wt ask done", "", nil, model.Usage{})
+				return
+			}
+			if strings.Contains(body, `"wt-ask-1"`) || strings.Contains(body, `"wt-ask-2"`) {
+				writeChat(w, "clean child", "", nil, model.Usage{})
+				return
+			}
+			writeChat(w, "", "", []model.ToolCall{
+				makeToolCall("wa1", "delegate", `{"prompt":"wt-ask-1","worktree":true}`),
+				makeToolCall("wa2", "delegate", `{"prompt":"wt-ask-2","worktree":true}`),
+			}, model.Usage{})
+		})
+		eWT := &Engine{
+			Client:    wtClient,
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     wtPerms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+			Approve: func(_ context.Context, tool string, cap permissions.Capability, _ json.RawMessage) (ApprovalChoice, error) {
+				wtApproveCalls.Add(1)
+				if tool != "delegate" || cap != permissions.CapWrite {
+					t.Errorf("unexpected approval (%q, %v)", tool, cap)
+				}
+				return ApproveDeny, nil
+			},
+		}
+		if _, err := eWT.RunTurn(context.Background(), "ask wave", Hooks{}); err != nil {
+			t.Fatalf("RunTurn wt ask: %v", err)
+		}
+		if wtApproveCalls.Load() != 2 {
+			t.Errorf("wtApproveCalls = %d, want 2 (no bypass in toolWave)", wtApproveCalls.Load())
+		}
+	})
+}
+
+func TestDelegateBatchTasks(t *testing.T) {
+	isolateAgentTest(t)
+
+	t.Run("batch tasks execute concurrently and preserve worktree outputs", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+
+		var inFlight, maxInFlight atomic.Int32
+		var mu sync.Mutex
+		var approvals []delegateApproval
+		client := newRoutingFakeClient(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+			if strings.Contains(body, `"tool_call_id":"d_batch"`) {
+				writeChat(w, "batch parent complete", "", nil, model.Usage{})
+				return
+			}
+			for _, tc := range []struct {
+				id    string
+				reply string
+			}{
+				{"wa", "done A"},
+				{"wb", "done B"},
+			} {
+				if strings.Contains(body, `"tool_call_id":"`+tc.id+`"`) {
+					writeChat(w, tc.reply, "", nil, model.Usage{})
+					return
+				}
+			}
+			for _, tc := range []struct {
+				marker string
+				id     string
+				file   string
+				delay  time.Duration
+			}{
+				{"batch-a", "wa", "a.txt", 400 * time.Millisecond},
+				{"batch-b", "wb", "b.txt", 400 * time.Millisecond},
+			} {
+				if strings.Contains(body, `"`+tc.marker+`"`) {
+					cur := inFlight.Add(1)
+					for {
+						prev := maxInFlight.Load()
+						if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+							break
+						}
+					}
+					time.Sleep(tc.delay)
+					inFlight.Add(-1)
+					args, _ := json.Marshal(map[string]any{"path": tc.file, "content": "body-" + tc.marker})
+					writeChat(w, "", "", []model.ToolCall{
+						makeToolCall(tc.id, "write_file", string(args)),
+					}, model.Usage{})
+					return
+				}
+			}
+			if strings.Contains(body, `"batch-c"`) {
+				cur := inFlight.Add(1)
+				for {
+					prev := maxInFlight.Load()
+					if cur <= prev || maxInFlight.CompareAndSwap(prev, cur) {
+						break
+					}
+				}
+				time.Sleep(400 * time.Millisecond)
+				inFlight.Add(-1)
+				writeChat(w, "readonly C output", "", nil, model.Usage{})
+				return
+			}
+			writeChat(w, "", "", []model.ToolCall{
+				makeToolCall("d_batch", "delegate", `{
+					"tasks": [
+						{"title": "Feature A", "prompt": "batch-a", "worktree": true},
+						{"title": "Feature B", "prompt": "batch-b", "worktree": true},
+						{"title": "Inspect C", "prompt": "batch-c", "mode": "readonly"}
+					]
+				}`),
+			}, model.Usage{})
+		})
+
+		e := &Engine{
+			Client:    client,
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+			Approve: func(_ context.Context, tool string, cap permissions.Capability, _ json.RawMessage) (ApprovalChoice, error) {
+				mu.Lock()
+				approvals = append(approvals, delegateApproval{tool, cap})
+				mu.Unlock()
+				return ApproveOnce, nil
+			},
+		}
+
+		started := time.Now()
+		res, err := e.RunTurn(context.Background(), "run batch tasks", Hooks{})
+		elapsed := time.Since(started)
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Response != "batch parent complete" {
+			t.Fatalf("Response = %q", res.Response)
+		}
+		if elapsed >= 800*time.Millisecond {
+			t.Fatalf("batch tasks took %v, expected < 800ms concurrent execution", elapsed)
+		}
+		if maxInFlight.Load() < 3 {
+			t.Errorf("maxInFlight = %d, want 3 concurrent subtasks", maxInFlight.Load())
+		}
+		if len(approvals) != 1 || approvals[0] != (delegateApproval{"delegate", permissions.CapWrite}) {
+			t.Errorf("approvals = %+v, want single delegate CapWrite approval", approvals)
+		}
+
+		msg := findToolMessage(t, e, "d_batch")
+		idx1 := strings.Index(msg.Content, "### Task 1: Feature A")
+		idx2 := strings.Index(msg.Content, "### Task 2: Feature B")
+		idx3 := strings.Index(msg.Content, "### Task 3: Inspect C")
+		if idx1 < 0 || idx2 <= idx1 || idx3 <= idx2 {
+			t.Fatalf("missing or misordered task sections:\n%s", msg.Content)
+		}
+		for _, want := range []string{"done A", "done B", "readonly C output", "a.txt", "b.txt", "Worktree preserved:", "Branch:", "Diffstat:"} {
+			if !strings.Contains(msg.Content, want) {
+				t.Errorf("batch result missing %q:\n%s", want, msg.Content)
+			}
+		}
+		for _, name := range []string{"a.txt", "b.txt"} {
+			if _, err := os.Stat(filepath.Join(ws, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("main workspace contains %s", name)
+			}
+		}
+	})
+
+	t.Run("batch error resilience reports failed subtask alongside success", func(t *testing.T) {
+		ws := t.TempDir()
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+		client := newRoutingFakeClient(t, func(w http.ResponseWriter, _ *http.Request, body string) {
+			if strings.Contains(body, `"role":"tool"`) {
+				writeChat(w, "handled partial batch", "", nil, model.Usage{})
+				return
+			}
+			if strings.Contains(body, `"good-subtask"`) {
+				writeChat(w, "subtask two ok", "", nil, model.Usage{})
+				return
+			}
+			writeChat(w, "", "", []model.ToolCall{
+				makeToolCall("d_err", "delegate", `{
+					"tasks": [
+						{"title": "Missing Agent", "prompt": "fail-subtask", "agent": "does-not-exist"},
+						{"title": "Healthy Task", "prompt": "good-subtask"}
+					]
+				}`),
+			}, model.Usage{})
+		})
+
+		e := &Engine{
+			Client:    client,
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+		res, err := e.RunTurn(context.Background(), "partial failure batch", Hooks{})
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Response != "handled partial batch" {
+			t.Fatalf("Response = %q", res.Response)
+		}
+		msg := findToolMessage(t, e, "d_err")
+		for _, want := range []string{
+			"### Task 1: Missing Agent",
+			"Error: custom agent \"does-not-exist\" not found",
+			"### Task 2: Healthy Task",
+			"subtask two ok",
+		} {
+			if !strings.Contains(msg.Content, want) {
+				t.Errorf("batch error output missing %q:\n%s", want, msg.Content)
+			}
+		}
+	})
+
+	t.Run("batch custom agent worktree mode triggers CapWrite", func(t *testing.T) {
+		e := &Engine{
+			Agents: []agents.AgentDef{
+				{Name: "wt-coder", Mode: "worktree"},
+			},
+		}
+		tool := &tools.DelegateTool{}
+		raw := json.RawMessage(`{"tasks":[{"prompt":"do readonly"},{"prompt":"do code","agent":"wt-coder"}]}`)
+		if got := e.effectiveCapability(tool, raw); got != permissions.CapWrite {
+			t.Errorf("effectiveCapability = %v, want CapWrite", got)
+		}
+		rawRead := json.RawMessage(`{"tasks":[{"prompt":"do readonly"}]}`)
+		if got := e.effectiveCapability(tool, rawRead); got != permissions.CapRead {
+			t.Errorf("effectiveCapability(readonly batch) = %v, want CapRead", got)
+		}
+	})
+
+	t.Run("worktree child commits itself and preserves worktree", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{AllowWrite: true, AllowShell: true, Sandbox: sandbox.ModeOff})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+		fs := newFakeServer(t,
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("d1", "delegate", `{"prompt":"commit in worktree","worktree":true}`),
+			}, model.Usage{}),
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("w1", "write_file", `{"path":"committed.txt","content":"already-committed\n"}`),
+			}, model.Usage{}),
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("s1", "shell", `{"command":"git add committed.txt && git commit -m 'child commit'"}`),
+			}, model.Usage{}),
+			respondChat("child committed cleanly", "", nil, model.Usage{}),
+			respondChat("parent done", "", nil, model.Usage{}),
+		)
+		e := &Engine{
+			Client:    fs.client(),
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+		res, err := e.RunTurn(context.Background(), "child commits", Hooks{})
+		if err != nil {
+			t.Fatalf("RunTurn: %v", err)
+		}
+		if res.Response != "parent done" {
+			t.Fatalf("Response = %q", res.Response)
+		}
+		msg := findToolMessage(t, e, "d1")
+		for _, want := range []string{"Worktree preserved:", "Worktree:", "Branch:", "Diffstat:", "committed.txt", "+already-committed"} {
+			if !strings.Contains(msg.Content, want) {
+				t.Errorf("committed worktree output missing %q:\n%s", want, msg.Content)
+			}
+		}
+		branch := worktreeFieldValue(msg.Content, "Branch:")
+		if logMsg := runGitTest(t, "-C", ws, "log", "-1", "--pretty=%s", branch); logMsg != "child commit" {
+			t.Errorf("branch %s top commit = %q, want child commit", branch, logMsg)
+		}
+	})
+
+	t.Run("non-cancel child error preserves dirty worktree", func(t *testing.T) {
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+		perms, err := permissions.NewManager(ws, permissions.CLIOverrides{AllowWrite: true})
+		if err != nil {
+			t.Fatalf("permissions.NewManager: %v", err)
+		}
+		fs := newFakeServer(t,
+			respondChat("", "", []model.ToolCall{
+				makeToolCall("w1", "write_file", `{"path":"salvaged.txt","content":"keep-me"}`),
+			}, model.Usage{}),
+			func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				http.Error(w, "upstream 500", http.StatusInternalServerError)
+			},
+		)
+		e := &Engine{
+			Client:    fs.client(),
+			Registry:  tools.NewDefaultRegistry(),
+			Perms:     perms,
+			Model:     "mock-model",
+			Workspace: ws,
+			Lang:      "en",
+		}
+		_, err = e.delegate(context.Background(), tools.DelegateRequest{Prompt: "fail after write", Worktree: true})
+		if err == nil || !strings.Contains(err.Error(), "worktree preserved at") {
+			t.Fatalf("delegate err = %v, want preserved worktree error", err)
+		}
+		branches := runGitTest(t, "-C", ws, "branch", "--list", "lyonex-wt-*")
+		if strings.TrimSpace(branches) == "" {
+			t.Errorf("expected preserved lyonex-wt-* branch after non-cancel error")
 		}
 	})
 }

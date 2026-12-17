@@ -60,6 +60,15 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/export", Description: i18n.T(a.lang, "cmd_export"), TakesArg: true},
 		{Name: "/worktrees", Description: i18n.T(a.lang, "cmd_worktrees"), TakesArg: true},
 		{Name: "/update", Description: i18n.T(a.lang, "cmd_update"), TakesArg: true},
+		{Name: "/btw", Description: i18n.T(a.lang, "cmd_btw"), TakesArg: true},
+		{Name: "/rename", Description: i18n.T(a.lang, "cmd_rename"), TakesArg: true},
+		{Name: "/handoff", Description: i18n.T(a.lang, "cmd_handoff"), TakesArg: true},
+		{Name: "/timeline", Description: i18n.T(a.lang, "cmd_timeline")},
+		{Name: "/context", Description: i18n.T(a.lang, "cmd_context")},
+		{Name: "/usage", Description: i18n.T(a.lang, "cmd_usage")},
+		{Name: "/add-dir", Description: i18n.T(a.lang, "cmd_add_dir"), TakesArg: true},
+		{Name: "/boost", Description: i18n.T(a.lang, "cmd_boost"), TakesArg: true},
+		{Name: "/review", Description: i18n.T(a.lang, "cmd_review"), TakesArg: true},
 		{Name: "/clear", Description: i18n.T(a.lang, "cmd_clear")},
 		{Name: "/status", Description: i18n.T(a.lang, "cmd_status")},
 		{Name: "/exit", Aliases: []string{"/quit", "/q"}, Description: i18n.T(a.lang, "cmd_exit")},
@@ -85,6 +94,10 @@ func normalizeCommandName(token string) string {
 		return "/language"
 	case "/quit", "/q":
 		return "/exit"
+	case "/add_dir":
+		return "/add-dir"
+	case "/btw", "/rename", "/handoff", "/timeline", "/context", "/usage", "/add-dir", "/boost", "/review":
+		return cmd
 	default:
 		return cmd
 	}
@@ -137,7 +150,7 @@ func (a *app) handleSlashCommand(line string) bool {
 	case "/hooks":
 		err = a.cmdHooks(arg)
 	case "/agents":
-		err = a.cmdAgents()
+		err = a.cmdAgents(arg)
 	case "/mcps":
 		err = a.cmdMCPs(arg)
 	case "/swarm":
@@ -162,6 +175,24 @@ func (a *app) handleSlashCommand(line string) bool {
 		err = a.cmdWorktrees(arg)
 	case "/update":
 		err = a.cmdUpdate(arg)
+	case "/btw":
+		err = a.cmdBTW(arg)
+	case "/rename":
+		err = a.cmdRename(arg)
+	case "/handoff":
+		err = a.cmdHandoff(arg)
+	case "/timeline":
+		err = a.cmdTimeline()
+	case "/context":
+		err = a.cmdContext()
+	case "/usage":
+		err = a.cmdUsage()
+	case "/add-dir":
+		err = a.cmdAddDir(arg)
+	case "/boost":
+		err = a.cmdBoost(arg)
+	case "/review":
+		err = a.cmdReview(arg)
 	case "/clear":
 		a.cmdClear()
 	case "/status":
@@ -673,7 +704,7 @@ func (a *app) cmdConnect() {
 		resolvedKey = strings.TrimSpace(os.Getenv("LYONEX_API_KEY"))
 	}
 	a.profile = p
-	a.client = model.NewClient(p.BaseURL, resolvedKey, p.API, a.lang)
+	a.client = newModelClient(p.BaseURL, resolvedKey, p.API, a.lang)
 	a.engine.SetClient(a.client)
 	a.engine.SetModel(p.Model)
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "connect_saved", p.Name, p.BaseURL, p.Model))
@@ -758,7 +789,7 @@ func (a *app) clientFor(p config.Profile) *model.Client {
 	if key == "" {
 		key = strings.TrimSpace(os.Getenv("LYONEX_API_KEY"))
 	}
-	return model.NewClient(p.BaseURL, key, p.API, a.lang)
+	return newModelClient(p.BaseURL, key, p.API, a.lang)
 }
 
 // loadModelCache reads model-cache.json. An unreadable cache counts as empty
@@ -942,7 +973,9 @@ func (a *app) cmdModelsRefresh() bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), modelsFetchTimeout)
 	a.signals.setCancel(cancel)
+	stopWatch := a.term.WatchCancelKey(ctx, cancel)
 	refreshed := a.refreshEndpoints(ctx, pending)
+	stopWatch()
 	cancelled := ctx.Err() == context.Canceled
 	a.signals.clearCancel()
 	cancel()
@@ -1124,7 +1157,9 @@ func (a *app) discoverModels(client *model.Client) (models []config.CachedModelI
 		return nil, nil, true
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "models_fetching"))
+	stopWatch := a.term.WatchCancelKey(ctx, cancel)
 	models, err = a.refreshEndpointModels(ctx, a.profile, client)
+	stopWatch()
 	cancelled := ctx.Err() == context.Canceled || errors.Is(err, context.Canceled)
 	a.signals.clearCancel()
 	cancel()
@@ -1513,6 +1548,20 @@ func (a *app) cmdResume(arg string) {
 	}
 
 	a.leaveSessionSharing()
+	a.activeAgent = ""
+	a.preAgentEffort = ""
+	a.hasPreAgentEffort = false
+	a.boostActive = false
+	a.preBoostEffort = ""
+	a.preBoostMaxSteps = 0
+	if a.engine != nil {
+		a.engine.SystemOverride = ""
+		if meta.TotalUsage != nil {
+			a.engine.TotalUsage = *meta.TotalUsage
+		} else {
+			a.engine.TotalUsage = model.Usage{}
+		}
+	}
 	var (
 		link      *sharing.Link
 		msgs      []model.Message
@@ -1536,7 +1585,6 @@ func (a *app) cmdResume(arg string) {
 	a.engine.Messages = msgs
 	a.engine.StoreRevision = rev
 	a.engine.ReadOnlyHistory = link != nil && link.Mode == sharing.ModeClient
-	a.engine.TotalUsage = model.Usage{}
 	a.undoStack, a.redoStack = nil, nil
 	if a.perms != nil {
 		a.perms.SetSessionID(meta.ID)
@@ -1582,6 +1630,9 @@ func (a *app) cmdCompact() bool {
 		a.engineOpMu.Lock()
 		before, after, err = a.engine.Compact(turnCtx)
 		a.engineOpMu.Unlock()
+		if err == nil {
+			a.persistSessionUsage()
+		}
 	}
 	cancelled := turnCtx.Err() != nil || errors.Is(err, context.Canceled)
 	a.signals.clearCancel()
@@ -1847,7 +1898,14 @@ func (a *app) cmdStatus() {
 	}
 	fmt.Fprintf(a.stdout, "  Effort: %s\n  Thinking: %s\n", effortDisplay(a.engine.CurrentReasoningEffort()), thinking)
 	pre, post := a.hooks.Rules()
-	fmt.Fprintf(a.stdout, "  Sandbox: %s\n  Hooks: %d pre_tool, %d post_tool\n  Agents: %d\n", a.perms.EffectiveSandbox(), len(pre), len(post), len(a.agents))
+	agentLine := fmt.Sprintf("  Agents: %d", len(a.agents))
+	if a.activeAgent != "" {
+		agentLine += fmt.Sprintf(" (active: %s)", a.activeAgent)
+	}
+	fmt.Fprintf(a.stdout, "  Sandbox: %s\n  Hooks: %d pre_tool, %d post_tool\n%s\n", a.perms.EffectiveSandbox(), len(pre), len(post), agentLine)
+	if extraDirs := a.engine.ExtraDirsSnapshot(); len(extraDirs) > 0 {
+		fmt.Fprintf(a.stdout, "  Extra Dirs: %d\n", len(extraDirs))
+	}
 	summary := a.perms.EffectiveSummary()
 	permParts := make([]string, 0, len(permissions.AllCapabilities))
 	for _, cap := range permissions.AllCapabilities {
@@ -1857,8 +1915,13 @@ func (a *app) cmdStatus() {
 	fmt.Fprintf(a.stdout, "  Language: %s\n", a.lang)
 	fmt.Fprintf(a.stdout, "  Session: %s (%d messages)\n", a.engine.SessionID, len(a.engine.Messages))
 	fmt.Fprintf(a.stdout, "  Sharing: %s\n", a.sharingStatusLine())
+	usage := a.effectiveUsage()
+	totalTokens := usage.TotalTokens
+	if totalTokens == 0 && (usage.PromptTokens > 0 || usage.CompletionTokens > 0) {
+		totalTokens = usage.PromptTokens + usage.CompletionTokens
+	}
 	fmt.Fprintf(a.stdout, "  Tokens: %d prompt, %d completion, %d total\n",
-		a.engine.TotalUsage.PromptTokens, a.engine.TotalUsage.CompletionTokens, a.engine.TotalUsage.TotalTokens)
+		usage.PromptTokens, usage.CompletionTokens, totalTokens)
 	fmt.Fprintf(a.stdout, "  Skills: %d\n", len(a.skills))
 	if a.mcp == nil || len(a.mcp.ServerStatuses()) == 0 {
 		fmt.Fprintf(a.stdout, "  MCP: %s\n", i18n.T(a.lang, "no_mcp"))

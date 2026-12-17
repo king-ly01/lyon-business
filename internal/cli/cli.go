@@ -34,7 +34,9 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.4.2"
+const Version = "0.4.3"
+
+var newModelClient = model.NewClient
 
 type cliOptions struct {
 	Sandbox      string
@@ -51,6 +53,7 @@ type cliOptions struct {
 	Model        string
 	BaseURL      string
 	API          string
+	Effort       string
 	Resume       string
 	Continue     bool
 	ShowThinking bool
@@ -75,6 +78,12 @@ type app struct {
 	skills             []skills.Skill
 	hooks              *hooks.Manager
 	agents             []agents.AgentDef
+	activeAgent        string
+	preAgentEffort     string
+	hasPreAgentEffort  bool
+	boostActive        bool
+	preBoostEffort     string
+	preBoostMaxSteps   int
 	undoStack          []undoRecord
 	redoStack          []undoRecord
 	history            []string
@@ -201,7 +210,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 
 	var client *model.Client
 	if configured {
-		client = model.NewClient(profile.BaseURL, apiKey, profile.API, lang)
+		client = newModelClient(profile.BaseURL, apiKey, profile.API, lang)
 	}
 
 	perms, err := permissions.NewManager(workspace, permissions.CLIOverrides{
@@ -262,18 +271,22 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 	}
 
 	engine := &agent.Engine{
-		Client:        client,
-		HooksManager:  hooksMgr,
-		Agents:        loadedAgents,
-		Perms:         perms,
-		Store:         st,
-		SessionID:     meta.ID,
-		StoreRevision: meta.Revision,
-		Model:         modelName,
-		Workspace:     workspace,
-		Lang:          lang,
-		Skills:        loadedSkills,
-		Tasks:         tasks,
+		Client:          client,
+		HooksManager:    hooksMgr,
+		Agents:          loadedAgents,
+		Perms:           perms,
+		Store:           st,
+		SessionID:       meta.ID,
+		StoreRevision:   meta.Revision,
+		Model:           modelName,
+		ReasoningEffort: opts.Effort,
+		Workspace:       workspace,
+		Lang:            lang,
+		Skills:          loadedSkills,
+		Tasks:           tasks,
+	}
+	if meta != nil && meta.TotalUsage != nil {
+		engine.TotalUsage = *meta.TotalUsage
 	}
 
 	a := &app{
@@ -330,6 +343,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.StringVar(&opts.Model, "model", "", "model override")
 	fs.StringVar(&opts.BaseURL, "base-url", "", "base URL override")
 	fs.StringVar(&opts.API, "api", "", "API mode override (chat or responses)")
+	fs.StringVar(&opts.Effort, "effort", "", "reasoning effort (none, low, medium, high)")
 	fs.StringVar(&opts.Resume, "r", "", "resume session by ID or prefix")
 	fs.StringVar(&opts.Resume, "resume", "", "resume session by ID or prefix")
 	fs.BoolVar(&opts.Continue, "c", false, "continue the most recent session")
@@ -367,6 +381,14 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		}
 		opts.Sandbox = string(mode)
 	}
+	if strings.TrimSpace(opts.Effort) != "" {
+		norm, ok := normalizeEffort(opts.Effort)
+		if !ok {
+			fmt.Fprintf(stderr, "invalid reasoning effort %q (want none, low, medium, or high)\n", opts.Effort)
+			return opts, 2, true
+		}
+		opts.Effort = norm
+	}
 	if opts.Version {
 		fmt.Fprintf(stdout, "Lyonex %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		return opts, 0, true
@@ -397,6 +419,7 @@ Options:
   -m, --model <id>      Override model ID
       --base-url <url>  Override provider base URL
       --api <mode>      Override API mode (chat or responses)
+      --effort <none|low|medium|high>  Set reasoning effort
   -r, --resume <id>     Resume a session by ID or prefix
   -c, --continue        Continue the most recent session
       --show-thinking   Show full model thinking output
@@ -407,6 +430,7 @@ Interactive commands:
   /new /sessions /resume /compact /diff /cd /tasks /skills /clear /status /exit
   /hooks /agents /mcps (/mcp) /swarm /plugins /memory /remember /forget
   /undo /redo /fork /pin /unpin /export /worktrees /update
+  /btw /rename /handoff /timeline /context /usage /add-dir /boost /review
   /models [refresh | default [<profile>/<model> | <model>] | <profile>/<model> | <model>]
       Pick cached models across profiles, refresh the model cache
       (model-cache.json), save global defaults, or switch profile and model for this window
@@ -522,14 +546,21 @@ func (a *app) runHeadless(prompt string) int {
 			sp.OnToolStart(name, string(args))
 		},
 		OnToolEnd: sp.OnToolEnd,
-		OnUsage:   sp.OnUsage,
+		OnUsage: func(u model.Usage) {
+			if u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0 {
+				_, _ = io.WriteString(a.stderr, "\n")
+			}
+			sp.OnUsage(u)
+		},
 	}
 
 	runCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	res, err := a.engine.RunTurn(runCtx, prompt, hooks)
+	a.persistSessionUsage()
 	if err != nil {
+		sp.Clear()
 		var quotaErr *model.QuotaError
 		if errors.As(err, &quotaErr) {
 			fmt.Fprintln(a.stderr, quotaErr.Error())

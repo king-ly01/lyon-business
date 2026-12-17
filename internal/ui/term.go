@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -913,6 +914,72 @@ func (t *Terminal) writeString(s string) error {
 
 func (t *Terminal) ReadKey() (KeyEvent, error) {
 	return t.ReadKeyContext(context.Background())
+}
+
+func isBufferedInput(r io.Reader) bool {
+	switch r.(type) {
+	case nil, *strings.Reader, *bytes.Reader, *bytes.Buffer:
+		return true
+	default:
+		return false
+	}
+}
+
+// WatchCancelKey monitors interactive terminal input for Esc or Ctrl+C while
+// asynchronous work runs under ctx, invoking onCancel once if pressed and
+// consuming the escape bytes cleanly without leaking them to subsequent prompts.
+// Non-TTY or buffered non-interactive inputs return an immediate no-op wait.
+// Calling wait stops the watcher, waits for its goroutine to exit, and
+// restores terminal settings before returning.
+func (t *Terminal) WatchCancelKey(ctx context.Context, onCancel func()) (wait func()) {
+	if t == nil || !t.isInteractive() || isBufferedInput(t.in) {
+		return func() {}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return func() {}
+	}
+	if t.dec == nil {
+		t.dec = newKeyDecoder(t.in)
+	}
+
+	restore := t.beginInteractive()
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	done := make(chan struct{})
+	var cancelOnce sync.Once
+	triggerCancel := func() {
+		if onCancel != nil {
+			cancelOnce.Do(onCancel)
+		}
+	}
+
+	go func() {
+		defer close(done)
+		defer restore()
+		for {
+			ke, err := t.ReadKeyContext(watchCtx)
+			if err != nil {
+				return
+			}
+			if ke.Kind == KeyEsc || ke.Kind == KeyCtrlC {
+				if watchCtx.Err() == nil {
+					triggerCancel()
+				}
+				return
+			}
+		}
+	}()
+
+	var waitOnce sync.Once
+	return func() {
+		waitOnce.Do(func() {
+			stopWatch()
+			<-done
+			restore()
+		})
+	}
 }
 
 // ReadKeyContext waits for the next key event or returns ctx.Err() if canceled.

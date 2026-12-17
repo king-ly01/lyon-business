@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
@@ -39,7 +44,7 @@ func assertNoForbiddenSeqs(t *testing.T, out string) {
 
 func TestRenderBanner(t *testing.T) {
 	info := BannerInfo{
-		Version:    "0.4.2",
+		Version:    "0.4.3",
 		Provider:   "demo-provider",
 		Model:      "demo-model",
 		API:        "chat",
@@ -56,7 +61,7 @@ func TestRenderBanner(t *testing.T) {
 		t.Fatalf("plain banner must not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Lyonex 0.4.2 · Go",
+		"Lyonex 0.4.3 · Go",
 		"██",
 		"demo-provider",
 		"demo-model",
@@ -78,7 +83,7 @@ func TestRenderBanner(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("colored banner should contain ANSI color codes")
 	}
-	for _, want := range []string{"Lyonex 0.4.2 · Go", "██", "▀", "/workspace/sample"} {
+	for _, want := range []string{"Lyonex 0.4.3 · Go", "██", "▀", "/workspace/sample"} {
 		if !strings.Contains(colored, want) {
 			t.Errorf("colored banner missing %q:\n%s", want, colored)
 		}
@@ -87,7 +92,7 @@ func TestRenderBanner(t *testing.T) {
 
 	configured := BannerInfo{Lang: "en", Configured: true}
 	out := RenderBanner(configured, false)
-	if !strings.Contains(out, "Lyonex 0.4.2 · Go") {
+	if !strings.Contains(out, "Lyonex 0.4.3 · Go") {
 		t.Errorf("default version missing: %s", out)
 	}
 	if strings.Contains(out, "No model configured yet") {
@@ -1409,6 +1414,247 @@ func TestContextCancelWidgets(t *testing.T) {
 		finalLine, c2, e2, rerr2 := term.ReadPromptDraft(context.Background(), "lyonex> ", draft, nil, nil, "en")
 		if rerr2 != nil || c2 || e2 || finalLine != "hello" {
 			t.Fatalf("resumed prompt = (%q, %v, %v, %v), want %q", finalLine, c2, e2, rerr2, "hello")
+		}
+	})
+}
+
+func openTestPTY(t *testing.T) (master, slave *os.File) {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("PTY test requires Linux")
+	}
+	m, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("open /dev/ptmx: %v", err)
+	}
+	var ptn uint32
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, m.Fd(), 0x80045430, uintptr(unsafe.Pointer(&ptn))); errno != 0 {
+		_ = m.Close()
+		t.Skipf("TIOCGPTN: %v", errno)
+	}
+	var unlock int32
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, m.Fd(), 0x40045431, uintptr(unsafe.Pointer(&unlock))); errno != 0 {
+		_ = m.Close()
+		t.Skipf("TIOCSPTLCK: %v", errno)
+	}
+	s, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", ptn), os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		_ = m.Close()
+		t.Skipf("open slave pty: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = s.Close()
+		_ = m.Close()
+	})
+	return m, s
+}
+
+func getTermios(t *testing.T, fd uintptr) syscall.Termios {
+	t.Helper()
+	var ts syscall.Termios
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uintptr(syscall.TCGETS), uintptr(unsafe.Pointer(&ts))); errno != 0 {
+		t.Fatalf("TCGETS: %v", errno)
+	}
+	return ts
+}
+
+func TestWatchCancelKey(t *testing.T) {
+	t.Run("non-tty and buffered inputs return no-op without consuming bytes", func(t *testing.T) {
+		nonTTY := NewTerminal(strings.NewReader("\x1bnext\n"), io.Discard, badFD, badFD)
+		var called atomic.Bool
+		wait := nonTTY.WatchCancelKey(context.Background(), func() { called.Store(true) })
+		wait()
+		if called.Load() {
+			t.Fatal("non-TTY WatchCancelKey invoked onCancel")
+		}
+		line, _, err := nonTTY.ReadLine("Prompt: ", "", false)
+		if err != nil || line != "\x1bnext" {
+			t.Fatalf("non-TTY input was consumed: line=%q err=%v", line, err)
+		}
+
+		scripted := NewTestTerminal(strings.NewReader("\x1b[B\r"), io.Discard, 80, 24, false)
+		wait2 := scripted.WatchCancelKey(context.Background(), func() { called.Store(true) })
+		wait2()
+		if called.Load() {
+			t.Fatal("buffered WatchCancelKey invoked onCancel")
+		}
+		idx, _, canceled, err := scripted.SelectOne("Pick", []SelectItem{{Label: "a"}, {Label: "b"}}, false)
+		if err != nil || canceled || idx != 1 {
+			t.Fatalf("buffered input consumed: idx=%d canceled=%v err=%v", idx, canceled, err)
+		}
+	})
+
+	t.Run("pipe Esc cancels and leaves zero leaked bytes for ReadPrompt and ReadLine", func(t *testing.T) {
+		pr, pw := io.Pipe()
+		defer pr.Close()
+		defer pw.Close()
+
+		var out bytes.Buffer
+		term := NewTestTerminal(pr, &out, 80, 24, false)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var cancelCount atomic.Int32
+		wait := term.WatchCancelKey(ctx, func() {
+			cancelCount.Add(1)
+			cancel()
+		})
+
+		// Send an arrow sequence (consumed cleanly) then Esc followed immediately by prompt text.
+		go func() {
+			_, _ = pw.Write([]byte("\x1b[A\x1bhello\r"))
+		}()
+
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("Esc did not trigger onCancel")
+		}
+		wait()
+		wait() // idempotent
+		if cancelCount.Load() != 1 {
+			t.Fatalf("cancelCount = %d, want 1", cancelCount.Load())
+		}
+
+		line, canceled, eof, err := term.ReadPrompt("> ", nil, nil, "en")
+		if err != nil || canceled || eof || line != "hello" {
+			t.Fatalf("ReadPrompt after Esc = (%q, canceled=%v, eof=%v, err=%v), want %q", line, canceled, eof, err, "hello")
+		}
+
+		// Standalone Esc followed later by ReadLine input.
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		wait2 := term.WatchCancelKey(ctx2, cancel2)
+		go func() {
+			_, _ = pw.Write([]byte{0x1b})
+		}()
+		select {
+		case <-ctx2.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("standalone Esc did not trigger onCancel")
+		}
+		wait2()
+
+		go func() {
+			_, _ = pw.Write([]byte("clean\r"))
+		}()
+		gotLine, c2, err := term.ReadLine("Value: ", "", false)
+		if err != nil || c2 || gotLine != "clean" {
+			t.Fatalf("ReadLine after standalone Esc = (%q, canceled=%v, err=%v), want %q", gotLine, c2, err, "clean")
+		}
+	})
+
+	t.Run("os pipe poll decoder exits promptly on wait without key press", func(t *testing.T) {
+		pr, pw, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pr.Close()
+		defer pw.Close()
+
+		var out bytes.Buffer
+		term := NewTestTerminal(pr, &out, 80, 24, false)
+		term.inFD = pr.Fd()
+		term.dec = newFDKeyDecoder(pr, pr.Fd())
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var invoked atomic.Bool
+		wait := term.WatchCancelKey(ctx, func() {
+			invoked.Store(true)
+			cancel()
+		})
+
+		// Call wait BEFORE cancel (like defer wait() before defer cancel()) with no input written.
+		start := time.Now()
+		wait()
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("wait() stalled without input: %v", elapsed)
+		}
+		if invoked.Load() {
+			t.Fatal("onCancel invoked when no key was pressed")
+		}
+
+		// Ctrl+C also invokes onCancel cleanly.
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		wait2 := term.WatchCancelKey(ctx2, cancel2)
+		if _, err := pw.Write([]byte{0x03}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx2.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("Ctrl+C did not trigger onCancel")
+		}
+		wait2()
+
+		if _, err := pw.Write([]byte("after\r")); err != nil {
+			t.Fatal(err)
+		}
+		line, canceled, eof, err := term.ReadPrompt("> ", nil, nil, "en")
+		if err != nil || canceled || eof || line != "after" {
+			t.Fatalf("ReadPrompt after Ctrl+C = (%q, %v, %v, %v)", line, canceled, eof, err)
+		}
+	})
+
+	t.Run("real PTY toggles raw mode, consumes Esc, restores termios, and keeps prompt clean", func(t *testing.T) {
+		master, slave := openTestPTY(t)
+		origTerm := getTermios(t, slave.Fd())
+
+		var out bytes.Buffer
+		term := NewTerminal(slave, &out, slave.Fd(), slave.Fd())
+		if !term.TTY() {
+			t.Fatal("expected PTY slave to report TTY")
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		wait := term.WatchCancelKey(ctx, cancel)
+
+		// Raw mode should have cleared ICANON & ECHO while watching.
+		activeTerm := getTermios(t, slave.Fd())
+		if activeTerm.Lflag&(syscall.ICANON|syscall.ECHO|syscall.ISIG) != 0 {
+			t.Fatalf("expected raw mode active while watching, lflag=%#x", activeTerm.Lflag)
+		}
+
+		if _, err := master.Write([]byte{0x1b}); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(2 * time.Second):
+			t.Fatal("PTY Esc did not cancel")
+		}
+		wait()
+
+		restoredTerm := getTermios(t, slave.Fd())
+		if restoredTerm.Lflag != origTerm.Lflag || restoredTerm.Iflag != origTerm.Iflag {
+			t.Fatalf("termios not restored: got lflag=%#x iflag=%#x, want lflag=%#x iflag=%#x",
+				restoredTerm.Lflag, restoredTerm.Iflag, origTerm.Lflag, origTerm.Iflag)
+		}
+
+		// Subsequent ReadPrompt sees zero leaked \x1b bytes.
+		go func() {
+			_, _ = master.Write([]byte("next\r"))
+		}()
+		line, canceled, eof, err := term.ReadPrompt("> ", nil, nil, "en")
+		if err != nil || canceled || eof || line != "next" {
+			t.Fatalf("PTY ReadPrompt after Esc = (%q, canceled=%v, eof=%v, err=%v), want %q", line, canceled, eof, err, "next")
+		}
+
+		// Also verify wait() without Esc restores termios promptly (no stall).
+		ctx2, cancel2 := context.WithCancel(context.Background())
+		defer cancel2()
+		wait2 := term.WatchCancelKey(ctx2, cancel2)
+		start := time.Now()
+		wait2()
+		if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+			t.Fatalf("PTY wait() stalled without input: %v", elapsed)
+		}
+		afterNoop := getTermios(t, slave.Fd())
+		if afterNoop.Lflag != origTerm.Lflag {
+			t.Fatalf("termios not restored after noop wait: lflag=%#x, want %#x", afterNoop.Lflag, origTerm.Lflag)
 		}
 	})
 }

@@ -94,6 +94,11 @@ func (a *app) reloadLocal() error {
 	a.skills, a.engine.Skills = loaded, loaded
 	defs, aerr := agents.Discover(a.workspace)
 	a.agents, a.engine.Agents = defs, defs
+	if a.activeAgent != "" {
+		if def, ok := agents.Find(defs, a.activeAgent); ok {
+			a.engine.SystemOverride = def.SystemPrompt
+		}
+	}
 	trusted := a.perms != nil && a.perms.IsTrusted()
 	herr := a.hooks.ReloadWithTrust(a.workspace, trusted)
 	if herr != nil && a.hooks.Workspace() != a.workspace {
@@ -264,18 +269,116 @@ func (a *app) cmdHooks(arg string) error {
 	return nil
 }
 
-func (a *app) cmdAgents() error {
+func (a *app) activateAgent(def agents.AgentDef) {
+	a.activeAgent = def.Name
+	if a.engine != nil {
+		a.engine.SystemOverride = def.SystemPrompt
+		if effort := strings.TrimSpace(def.Effort); effort != "" {
+			if !a.hasPreAgentEffort {
+				a.preAgentEffort = a.engine.CurrentReasoningEffort()
+				a.hasPreAgentEffort = true
+			}
+			a.engine.SetReasoningEffort(effort)
+		} else if a.hasPreAgentEffort {
+			a.engine.SetReasoningEffort(a.preAgentEffort)
+			a.preAgentEffort = ""
+			a.hasPreAgentEffort = false
+		}
+	}
+	fmt.Fprintln(a.stdout, i18n.T(a.lang, "agent_switched", def.Name))
+}
+
+func (a *app) resetActiveAgent() {
+	a.activeAgent = ""
+	if a.engine != nil {
+		a.engine.SystemOverride = ""
+		if a.hasPreAgentEffort {
+			a.engine.SetReasoningEffort(a.preAgentEffort)
+			a.preAgentEffort = ""
+			a.hasPreAgentEffort = false
+		}
+	}
+	fmt.Fprintln(a.stdout, i18n.T(a.lang, "agent_reset"))
+}
+
+func (a *app) cmdAgents(arg string) error {
+	trimmed := strings.TrimSpace(arg)
+	if trimmed != "" {
+		switch strings.ToLower(trimmed) {
+		case "off", "reset", "none":
+			a.resetActiveAgent()
+			return nil
+		}
+		def, ok := agents.Find(a.agents, trimmed)
+		if !ok {
+			names := make([]string, 0, len(a.agents))
+			for _, ag := range a.agents {
+				names = append(names, ag.Name)
+			}
+			slices.Sort(names)
+			if len(names) == 0 {
+				return fmt.Errorf("agent %q not found (no custom agents loaded)", trimmed)
+			}
+			return fmt.Errorf("agent %q not found (available: %s)", trimmed, strings.Join(names, ", "))
+		}
+		a.activateAgent(def)
+		return nil
+	}
+
 	fmt.Fprintf(a.stdout, "Custom Agents (%d)\n", len(a.agents))
+	if a.activeAgent != "" {
+		fmt.Fprintf(a.stdout, "  Active: %s (use /agents off to reset)\n", a.activeAgent)
+	}
+	if len(a.agents) == 0 {
+		fmt.Fprintln(a.stdout, "  No custom agents loaded (checked .lyonex/agents, .lyon/agents, and global agents).")
+		return nil
+	}
 	var items []ui.SelectItem
 	for _, def := range a.agents {
-		fmt.Fprintf(a.stdout, "  %s [%s] mode=%s model=%s tools=%s\n    %s (%s)\n", def.Name, def.Scope, def.Mode, def.Model, strings.Join(def.Tools, ", "), def.Description, def.Path)
-		items = append(items, ui.SelectItem{Label: def.Name, Description: def.Description})
+		isActive := strings.EqualFold(def.Name, a.activeAgent)
+		prefix := "  "
+		desc := def.Description
+		if isActive {
+			prefix = "* "
+			if desc != "" {
+				desc = "[active] " + desc
+			} else {
+				desc = "[active]"
+			}
+		}
+		line := fmt.Sprintf("%s%s [%s] mode=%s model=%s tools=%s", prefix, def.Name, def.Scope, def.Mode, def.Model, strings.Join(def.Tools, ", "))
+		if strings.TrimSpace(def.Effort) != "" {
+			line += " effort=" + def.Effort
+		}
+		fmt.Fprintf(a.stdout, "%s\n    %s (%s)\n", line, desc, def.Path)
+		items = append(items, ui.SelectItem{Label: def.Name, Description: desc, Value: def.Name, Selected: isActive})
 	}
-	i, err := a.selectAction("View agent system prompt", items)
-	if i >= 0 {
-		fmt.Fprintln(a.stdout, a.agents[i].SystemPrompt)
+	fmt.Fprintln(a.stdout, "  Sources: .lyonex/agents, .lyon/agents, global agents")
+	if a.term == nil || !a.term.TTY() {
+		return nil
 	}
-	return err
+	if a.activeAgent != "" {
+		items = append(items, ui.SelectItem{Label: "Reset to default main agent (/agents off)", Value: "__reset__"})
+	}
+	items = append(items, ui.SelectItem{Label: "Done", Value: "__done__"})
+	idx, item, action, canceled, err := a.term.SelectOneWithAction("Custom Agents (Enter: activate & view, v: view prompt only)", items, false, 'v')
+	if err != nil || canceled || item.Value == "__done__" {
+		return err
+	}
+	if item.Value == "__reset__" {
+		a.resetActiveAgent()
+		return nil
+	}
+	if idx >= 0 && idx < len(a.agents) {
+		def := a.agents[idx]
+		if action != 'v' {
+			a.activateAgent(def)
+		}
+		if strings.TrimSpace(def.SystemPrompt) != "" {
+			fmt.Fprintln(a.stdout, def.SystemPrompt)
+		}
+	}
+	return nil
 }
 
 func (a *app) cmdMCPs(arg string) error {
@@ -415,11 +518,20 @@ func (a *app) cmdSwarm(goal string) error {
 			goal = strings.TrimSpace(value)
 		}
 	}
+	var agentHint string
+	if len(a.agents) > 0 {
+		names := make([]string, 0, len(a.agents))
+		for _, ag := range a.agents {
+			names = append(names, ag.Name)
+		}
+		slices.Sort(names)
+		agentHint = "\nAvailable custom agents for delegate: " + strings.Join(names, ", ") + "."
+	}
 	a.runAgentTurn(`Act as the swarm coordinator.
 1. Break the goal into sub-tasks and track them with update_tasks.
 2. Use delegate for independent workers in parallel, using worktree isolation for edits as needed.
 3. Review and integrate worker findings, verify the result, and update task status.
-4. Report consolidated results and any unresolved issues.
+4. Report consolidated results and any unresolved issues.` + agentHint + `
 
 Goal: ` + goal)
 	return nil

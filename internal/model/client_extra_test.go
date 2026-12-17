@@ -1533,3 +1533,231 @@ func TestCloneWithMaxRetries(t *testing.T) {
 		t.Fatalf("hit %v, want %v (each client probes once)", got, want)
 	}
 }
+
+func TestTruncatedAndEmptySSERetriesAndErrors(t *testing.T) {
+	t.Run("chat reasoning-only truncated SSE retries and recovers without corrupting onEvent", func(t *testing.T) {
+		isolateXDGDirs(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if hits.Add(1) <= 2 {
+				_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"stale thought\"}}]}\n\n")
+				return
+			}
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"clean thought\"}}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"final answer\"},\"finish_reason\":\"stop\"}]}\n\n")
+			_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL+"/v1", "", "chat", "en")
+		c.MaxRetries = 3
+		c.RetryBaseDelay = time.Millisecond
+
+		var events []StreamEvent
+		resp, err := c.StreamChat(context.Background(), ChatRequest{
+			Model:    "m",
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		}, func(ev StreamEvent) {
+			events = append(events, ev)
+		})
+		if err != nil {
+			t.Fatalf("expected recovery after truncated SSE, got: %v", err)
+		}
+		if resp.Content != "final answer" || resp.ReasoningContent != "clean thought" {
+			t.Fatalf("unexpected response: %+v", resp)
+		}
+		if hits.Load() != 3 {
+			t.Fatalf("hits = %d, want 3", hits.Load())
+		}
+		wantEvents := []StreamEvent{
+			{Type: StreamThinking, Delta: "clean thought"},
+			{Type: StreamText, Delta: "final answer"},
+		}
+		if !reflect.DeepEqual(events, wantEvents) {
+			t.Fatalf("events = %+v, want %+v (aborted attempt leaked into onEvent)", events, wantEvents)
+		}
+	})
+
+	t.Run("chat reasoning-only truncated SSE exhausts retries and returns ErrTruncatedStream", func(t *testing.T) {
+		isolateXDGDirs(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"partial thinking\"}}]}\n\n")
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL+"/v1", "", "chat", "en")
+		c.MaxRetries = 2
+		c.RetryBaseDelay = time.Millisecond
+
+		var events []StreamEvent
+		_, err := c.StreamChat(context.Background(), ChatRequest{
+			Model:    "m",
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		}, func(ev StreamEvent) {
+			events = append(events, ev)
+		})
+		if !errors.Is(err, ErrTruncatedStream) {
+			t.Fatalf("expected ErrTruncatedStream, got %T: %v", err, err)
+		}
+		if hits.Load() != 3 {
+			t.Fatalf("hits = %d, want 3 (1 initial + 2 retries)", hits.Load())
+		}
+		if len(events) != 0 {
+			t.Fatalf("expected zero events on exhausted truncated retries, got %+v", events)
+		}
+	})
+
+	t.Run("empty 200 SSE stream retries and fails with ErrTruncatedStream when exhausted", func(t *testing.T) {
+		isolateXDGDirs(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL+"/v1", "", "chat", "en")
+		c.MaxRetries = 2
+		c.RetryBaseDelay = time.Millisecond
+
+		_, err := c.StreamChat(context.Background(), ChatRequest{
+			Model:    "m",
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		}, nil)
+		if !errors.Is(err, ErrTruncatedStream) {
+			t.Fatalf("expected ErrTruncatedStream for empty 200 SSE body, got %T: %v", err, err)
+		}
+		if hits.Load() != 3 {
+			t.Fatalf("hits = %d, want 3", hits.Load())
+		}
+	})
+
+	t.Run("responses reasoning-only truncated SSE retries and recovers", func(t *testing.T) {
+		isolateXDGDirs(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if hits.Add(1) == 1 {
+				_, _ = fmt.Fprint(w, "data: {\"type\":\"response.reasoning.delta\",\"delta\":\"aborted reasoning\"}\n\n")
+				return
+			}
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"response.reasoning.delta\",\"delta\":\"good reasoning\"}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"done\"}\n\n")
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":3,\"output_tokens\":2,\"total_tokens\":5}}}\n\n")
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL+"/v1", "", "responses", "en")
+		c.MaxRetries = 2
+		c.RetryBaseDelay = time.Millisecond
+
+		var events []StreamEvent
+		resp, err := c.StreamChat(context.Background(), ChatRequest{
+			Model:    "m",
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		}, func(ev StreamEvent) {
+			events = append(events, ev)
+		})
+		if err != nil {
+			t.Fatalf("expected responses recovery, got: %v", err)
+		}
+		if resp.Content != "done" || resp.ReasoningContent != "good reasoning" || resp.Usage.TotalTokens != 5 {
+			t.Fatalf("unexpected responses result: %+v", resp)
+		}
+		if hits.Load() != 2 {
+			t.Fatalf("hits = %d, want 2", hits.Load())
+		}
+		wantEvents := []StreamEvent{
+			{Type: StreamThinking, Delta: "good reasoning"},
+			{Type: StreamText, Delta: "done"},
+			{Type: StreamUsage, Usage: &Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}},
+		}
+		if !reflect.DeepEqual(events, wantEvents) {
+			t.Fatalf("events = %+v, want %+v", events, wantEvents)
+		}
+	})
+
+	t.Run("responses truncated SSE exhausts retries and returns ErrTruncatedStream", func(t *testing.T) {
+		isolateXDGDirs(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"type\":\"response.reasoning.delta\",\"delta\":\"only thinking\"}\n\n")
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL+"/v1", "", "responses", "en")
+		c.MaxRetries = 2
+		c.RetryBaseDelay = time.Millisecond
+
+		_, err := c.StreamChat(context.Background(), ChatRequest{
+			Model:    "m",
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		}, nil)
+		if !errors.Is(err, ErrTruncatedStream) {
+			t.Fatalf("expected ErrTruncatedStream on responses exhaustion, got %T: %v", err, err)
+		}
+		if hits.Load() != 3 {
+			t.Fatalf("hits = %d, want 3", hits.Load())
+		}
+	})
+
+	t.Run("abrupt TCP drop mid-SSE body retries io.ErrUnexpectedEOF and recovers", func(t *testing.T) {
+		isolateXDGDirs(t)
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if hits.Add(1) == 1 {
+				hj, ok := w.(http.Hijacker)
+				if !ok {
+					t.Error("ResponseWriter does not implement http.Hijacker")
+					return
+				}
+				conn, buf, err := hj.Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				chunk := "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"cut off\"}}]}\n\n"
+				_, _ = fmt.Fprintf(buf, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n", len(chunk), chunk)
+				_ = buf.Flush()
+				_ = conn.Close()
+				return
+			}
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"survived\"}}]}\n\ndata: [DONE]\n\n")
+		}))
+		defer srv.Close()
+
+		c := NewClient(srv.URL+"/v1", "", "chat", "en")
+		c.MaxRetries = 2
+		c.RetryBaseDelay = time.Millisecond
+
+		resp, err := c.StreamChat(context.Background(), ChatRequest{
+			Model:    "m",
+			Messages: []Message{{Role: "user", Content: "ping"}},
+		}, nil)
+		if err != nil {
+			t.Fatalf("expected recovery after abrupt TCP drop, got: %v", err)
+		}
+		if resp.Content != "survived" || hits.Load() != 2 {
+			t.Fatalf("unexpected result: resp=%+v hits=%d", resp, hits.Load())
+		}
+	})
+
+	t.Run("finish_reason without DONE and response.done are accepted as terminal", func(t *testing.T) {
+		chatResp, err := parseChatSSE(strings.NewReader("data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thought\"},\"finish_reason\":\"length\"}]}\n\n"), nil)
+		if err != nil || chatResp.ReasoningContent != "thought" {
+			t.Fatalf("parseChatSSE with finish_reason failed: %+v, %v", chatResp, err)
+		}
+		respResp, err := parseResponsesSSE(strings.NewReader("data: {\"type\":\"response.reasoning.delta\",\"delta\":\"thought\"}\n\ndata: {\"type\":\"response.done\"}\n\n"), nil)
+		if err != nil || respResp.ReasoningContent != "thought" {
+			t.Fatalf("parseResponsesSSE with response.done failed: %+v, %v", respResp, err)
+		}
+	})
+}

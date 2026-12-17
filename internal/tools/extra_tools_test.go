@@ -809,4 +809,67 @@ func TestDelegateTool(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("ParametersSchemaSupportsPromptOrTasks", func(t *testing.T) {
+		var schema struct {
+			Properties map[string]any `json:"properties"`
+			Required   []string       `json:"required"`
+		}
+		if err := json.Unmarshal(tool.Parameters(), &schema); err != nil {
+			t.Fatalf("unmarshal Parameters: %v", err)
+		}
+		if _, ok := schema.Properties["tasks"]; !ok {
+			t.Errorf("Parameters schema missing tasks property")
+		}
+		if len(schema.Required) != 0 {
+			t.Errorf("Parameters top-level required = %v, want empty so either prompt or tasks is accepted", schema.Required)
+		}
+	})
+
+	t.Run("BatchTasksValidationAndInheritance", func(t *testing.T) {
+		if _, err := tool.Execute(ctx, mustJSON(t, map[string]any{
+			"tasks": []map[string]any{{"prompt": "ok"}, {"prompt": "   "}},
+		}), &Env{
+			Delegate: func(context.Context, DelegateRequest) (string, error) {
+				t.Fatal("Delegate should not be called with empty task prompt")
+				return "", nil
+			},
+		}); err == nil || !strings.Contains(err.Error(), "tasks[1]: prompt cannot be empty") {
+			t.Errorf("expected tasks[1] empty prompt error, got %v", err)
+		}
+
+		var captured DelegateRequest
+		env := &Env{
+			Delegate: func(_ context.Context, req DelegateRequest) (string, error) {
+				captured = req
+				return "batch done", nil
+			},
+		}
+		out, err := tool.Execute(ctx, mustJSON(t, map[string]any{
+			"agent":     "base-agent",
+			"worktree":  true,
+			"max_steps": 12,
+			"tasks": []map[string]any{
+				{"title": " Inherited ", "prompt": "do inherited"},
+				{"title": "Override", "prompt": "do readonly", "mode": " READONLY ", "agent": "reader", "max_steps": 5},
+			},
+		}), env)
+		if err != nil {
+			t.Fatalf("Execute batch: %v", err)
+		}
+		if out != "batch done" {
+			t.Fatalf("out = %q, want batch done", out)
+		}
+		if len(captured.Tasks) != 2 {
+			t.Fatalf("captured.Tasks len = %d, want 2", len(captured.Tasks))
+		}
+		t0 := captured.Tasks[0]
+		if t0.Title != "Inherited" || t0.Agent != "base-agent" || t0.Mode != "worktree" || !t0.Worktree || t0.MaxSteps != 12 {
+			t.Errorf("task[0] = %+v, want inherited defaults", t0)
+		}
+		t1 := captured.Tasks[1]
+		if t1.Title != "Override" || t1.Agent != "reader" || t1.Mode != "readonly" || t1.Worktree || t1.MaxSteps != 5 {
+			t.Errorf("task[1] = %+v, want overridden fields", t1)
+		}
+	})
 }

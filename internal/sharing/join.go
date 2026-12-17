@@ -41,7 +41,7 @@ func AcquireOrAttach(ctx context.Context, sessionID string, probeTimeout time.Du
 				return ErrHostLockHeld
 			}
 			probe, cancel := context.WithTimeout(ctx, probeTimeout)
-			_, alive := ProbeDescriptor(probe, d)
+			snap, alive := ProbeDescriptor(probe, d)
 			cancel()
 			if err := ctx.Err(); err != nil {
 				return err
@@ -49,7 +49,11 @@ func AcquireOrAttach(ctx context.Context, sessionID string, probeTimeout time.Du
 			if !alive || d.SessionID != sessionID {
 				return ErrHostLockHeld
 			}
-			link = Link{Mode: ModeClient, Client: NewAttachClient(d), Descriptor: d}
+			client := NewAttachClient(d)
+			if snap != nil && snap.TotalUsage != nil {
+				client.setTotalUsage(*snap.TotalUsage)
+			}
+			link = Link{Mode: ModeClient, Client: client, Descriptor: d}
 			return nil
 		}
 		if err != nil {

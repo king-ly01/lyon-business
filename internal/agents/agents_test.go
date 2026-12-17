@@ -164,3 +164,121 @@ func TestFind(t *testing.T) {
 		t.Error("Find matched a missing agent")
 	}
 }
+
+func TestAgentFrontmatterEffort(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{name: "omitted", content: "---\nname: a\n---\nbody", want: ""},
+		{name: "none", content: "---\neffort: none\n---\nbody", want: "none"},
+		{name: "off_to_none", content: "---\neffort: off\n---\nbody", want: "none"},
+		{name: "default_to_none", content: "---\neffort: DEFAULT\n---\nbody", want: "none"},
+		{name: "low", content: "---\neffort:  Low \n---\nbody", want: "low"},
+		{name: "medium", content: "---\neffort: medium\n---\nbody", want: "medium"},
+		{name: "med_to_medium", content: "---\neffort: \"Med\"\n---\nbody", want: "medium"},
+		{name: "high", content: "---\neffort: HIGH\n---\nbody", want: "high"},
+		{name: "unknown_ignored", content: "---\neffort: extreme\n---\nbody", want: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "worker.md"), tc.content)
+			got, err := LoadFromDirs([]DirSpec{{Dir: dir, Scope: ScopeProject}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 1 || got[0].Effort != tc.want {
+				t.Fatalf("Effort = %q (agents=%+v), want %q", got[0].Effort, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDiscoverLyonAndLyonexPriority(t *testing.T) {
+	t.Run("xdg_config_home_priority_order", func(t *testing.T) {
+		root := t.TempDir()
+		workspace := filepath.Join(root, "ws")
+		xdg := filepath.Join(root, "xdg")
+		t.Setenv("XDG_CONFIG_HOME", xdg)
+		t.Setenv("HOME", filepath.Join(root, "home"))
+
+		// 1. <ws>/.lyonex/agents (highest priority)
+		writeFile(t, filepath.Join(workspace, ".lyonex", "agents", "shared.md"), "---\nname: Shared\neffort: high\n---\nfrom-project-lyonex")
+		writeFile(t, filepath.Join(workspace, ".lyonex", "agents", "p1.md"), "only-project-lyonex")
+
+		// 2. <ws>/.lyon/agents
+		writeFile(t, filepath.Join(workspace, ".lyon", "agents", "shared.md"), "---\nname: shared\n---\nfrom-project-lyon")
+		writeFile(t, filepath.Join(workspace, ".lyon", "agents", "lyon-override.md"), "---\nname: LyonOverride\neffort: med\n---\nfrom-project-lyon")
+		writeFile(t, filepath.Join(workspace, ".lyon", "agents", "p2.md"), "only-project-lyon")
+
+		// 3. <xdg>/lyonex/agents
+		writeFile(t, filepath.Join(xdg, "lyonex", "agents", "lyon-override.md"), "---\nname: lyonoverride\n---\nfrom-global-lyonex")
+		writeFile(t, filepath.Join(xdg, "lyonex", "agents", "g-shared.md"), "---\nname: GShared\n---\nfrom-global-lyonex")
+		writeFile(t, filepath.Join(xdg, "lyonex", "agents", "g1.md"), "only-global-lyonex")
+
+		// 4. <xdg>/lyon/agents (lowest priority)
+		writeFile(t, filepath.Join(xdg, "lyon", "agents", "g-shared.md"), "---\nname: gshared\n---\nfrom-global-lyon")
+		writeFile(t, filepath.Join(xdg, "lyon", "agents", "g2.md"), "---\neffort: low\n---\nonly-global-lyon")
+
+		got, err := Discover(workspace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 7 {
+			t.Fatalf("len(got) = %d, want 7: %+v", len(got), got)
+		}
+
+		check := func(name, wantPrompt, wantScope, wantEffort string) {
+			t.Helper()
+			a, ok := Find(got, name)
+			if !ok {
+				t.Fatalf("missing agent %q in %+v", name, got)
+			}
+			if a.SystemPrompt != wantPrompt || a.Scope != wantScope || a.Effort != wantEffort {
+				t.Errorf("agent %q = %+v, want prompt=%q scope=%q effort=%q", name, a, wantPrompt, wantScope, wantEffort)
+			}
+		}
+		check("shared", "from-project-lyonex", ScopeProject, "high")
+		check("p1", "only-project-lyonex", ScopeProject, "")
+		check("lyonoverride", "from-project-lyon", ScopeProject, "medium")
+		check("p2", "only-project-lyon", ScopeProject, "")
+		check("gshared", "from-global-lyonex", ScopeGlobal, "")
+		check("g1", "only-global-lyonex", ScopeGlobal, "")
+		check("g2", "only-global-lyon", ScopeGlobal, "low")
+
+		// Empty workspace discovers only global directories (lyonex/agents > lyon/agents).
+		globalOnly, err := Discover("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(globalOnly) != 4 {
+			t.Fatalf("len(globalOnly) = %d, want 4: %+v", len(globalOnly), globalOnly)
+		}
+		if a, ok := Find(globalOnly, "lyonoverride"); !ok || a.SystemPrompt != "from-global-lyonex" || a.Scope != ScopeGlobal {
+			t.Errorf("empty workspace lyonoverride = %+v, ok=%v", a, ok)
+		}
+		if a, ok := Find(globalOnly, "g2"); !ok || a.SystemPrompt != "only-global-lyon" || a.Scope != ScopeGlobal {
+			t.Errorf("empty workspace g2 = %+v, ok=%v", a, ok)
+		}
+	})
+
+	t.Run("default_home_dot_config_lyon_agents", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("HOME", home)
+
+		globalLyonFile := filepath.Join(home, ".config", "lyon", "agents", "legacy-helper.md")
+		writeFile(t, globalLyonFile, "---\neffort: off\n---\nlegacy global helper")
+
+		got, err := Discover("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != 1 || got[0].Name != "legacy-helper" || got[0].Scope != ScopeGlobal ||
+			got[0].Path != globalLyonFile || got[0].Effort != "none" || got[0].SystemPrompt != "legacy global helper" {
+			t.Fatalf("unexpected default home .config/lyon/agents result: %+v", got)
+		}
+	})
+}
