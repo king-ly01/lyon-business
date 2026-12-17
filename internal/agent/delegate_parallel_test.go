@@ -618,6 +618,7 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 			respondChat("parent done", "", nil, model.Usage{PromptTokens: 4, CompletionTokens: 4, TotalTokens: 8}),
 		)
 
+		const approveWait = 1500 * time.Millisecond
 		approveCalls := 0
 		var approvedAt, startedAt, endedAt time.Time
 		e := &Engine{
@@ -629,7 +630,7 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 			Lang:      "en",
 			Approve: func(context.Context, string, permissions.Capability, json.RawMessage) (ApprovalChoice, error) {
 				approveCalls++
-				time.Sleep(500 * time.Millisecond)
+				time.Sleep(approveWait)
 				approvedAt = time.Now()
 				return ApproveOnce, nil
 			},
@@ -662,8 +663,8 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 		if startedAt.Before(approvedAt) {
 			t.Errorf("OnToolStart (%v) fired before approval completed (%v)", startedAt, approvedAt)
 		}
-		if elapsed := endedAt.Sub(startedAt); elapsed >= 400*time.Millisecond {
-			t.Errorf("delegate elapsed = %v, approval wait should be excluded", elapsed)
+		if elapsed := endedAt.Sub(startedAt); elapsed >= approveWait {
+			t.Errorf("delegate elapsed = %v, approval wait (%v) should be excluded", elapsed, approveWait)
 		}
 
 		toolMsg := findToolMessage(t, e, "d1")
