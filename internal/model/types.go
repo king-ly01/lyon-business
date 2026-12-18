@@ -50,9 +50,9 @@ type FunctionDef struct {
 
 type Usage struct {
 	PromptTokens     int `json:"prompt_tokens"`
-	CachedTokens     int `json:"cached_tokens,omitempty"`
+	CachedTokens     int `json:"cached_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
-	ReasoningTokens  int `json:"reasoning_tokens,omitempty"`
+	ReasoningTokens  int `json:"reasoning_tokens"`
 	TotalTokens      int `json:"total_tokens"`
 }
 

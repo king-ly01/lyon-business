@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.4.7"
+const Version = "0.4.8"
 
 var newModelClient = model.NewClient
 
@@ -713,10 +713,17 @@ func (a *app) runHeadless(prompt string) int {
 				elapsedMS = time.Since(v.(time.Time)).Milliseconds()
 			}
 			if outFmt == "stream-json" {
+				okFlag := toolErr == nil
+				if okFlag && name == "shell" {
+					trimmedOut := strings.TrimSpace(output)
+					if strings.HasPrefix(trimmedOut, "exit code ") && !strings.HasPrefix(trimmedOut, "exit code 0") {
+						okFlag = false
+					}
+				}
 				ev := map[string]any{
 					"type":       "tool_result",
 					"name":       name,
-					"ok":         toolErr == nil,
+					"ok":         okFlag,
 					"elapsed_ms": elapsedMS,
 					"output":     agent.TrimHeadTail(output, 4096),
 				}
