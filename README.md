@@ -1,6 +1,6 @@
 # Lyonex
 
-Lyonex 0.6.0 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
+Lyonex 0.6.1 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
 
 Shell isolation: Linux uses Landlock, macOS uses sandbox-exec when available. On Windows, restricted shell commands are refused; native file operations remain available. Chromium requires its normal browser sandbox. New hook events: pre_approval (can veto, never grant), tool_error (metadata only). Use grep_search with symbol=true for declarations and references or web_search with site:domain keywords for scoped results.
 

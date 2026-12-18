@@ -1043,6 +1043,7 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 	var contentBuf strings.Builder
 	var reasonBuf strings.Builder
 	toolByItemID := make(map[string]*ToolCall)
+	toolByIndex := make(map[int]*ToolCall)
 	var toolOrder []string
 	var usage Usage
 	sawDone := false
@@ -1059,13 +1060,15 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 		}
 
 		var ev struct {
-			Error   json.RawMessage `json:"error"`
-			Type    string          `json:"type"`
-			Code    string          `json:"code"`
-			Message string          `json:"message"`
-			Delta   string          `json:"delta"`
-			ItemID  string          `json:"item_id"`
-			Item    *struct {
+			Error       json.RawMessage `json:"error"`
+			Type        string          `json:"type"`
+			Code        string          `json:"code"`
+			Message     string          `json:"message"`
+			Delta       string          `json:"delta"`
+			OutputIndex *int            `json:"output_index"`
+			Arguments   string          `json:"arguments"`
+			ItemID      string          `json:"item_id"`
+			Item        *struct {
 				ID        string `json:"id"`
 				Type      string `json:"type"`
 				CallID    string `json:"call_id"`
@@ -1097,7 +1100,7 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 			if onEvent != nil && ev.Delta != "" {
 				onEvent(StreamEvent{Type: StreamThinking, Delta: ev.Delta})
 			}
-		case "response.output_item.added":
+		case "response.output_item.added", "response.output_item.done":
 			if ev.Item != nil && ev.Item.Type == "function_call" {
 				id := ev.Item.CallID
 				if id == "" {
@@ -1115,12 +1118,43 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 				if key == "" {
 					key = id
 				}
+				existing := toolByItemID[key]
+				if existing == nil && ev.OutputIndex != nil && ev.Type == "response.output_item.done" {
+					existing = toolByIndex[*ev.OutputIndex]
+				}
+				if existing != nil {
+					if ev.Item.Arguments != "" {
+						existing.Function.Arguments = ev.Item.Arguments
+					}
+					if ev.Item.Name != "" {
+						existing.Function.Name = ev.Item.Name
+					}
+					if ev.Item.CallID != "" {
+						existing.ID = ev.Item.CallID
+					}
+					continue
+				}
+				if key == "" {
+					return nil, errors.New("missing response tool ID")
+				}
 				toolByItemID[key] = tc
+				if ev.OutputIndex != nil {
+					toolByIndex[*ev.OutputIndex] = tc
+				}
 				toolOrder = append(toolOrder, key)
 			}
-		case "response.function_call_arguments.delta":
-			if tc, ok := toolByItemID[ev.ItemID]; ok {
+		case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+			tc := toolByItemID[ev.ItemID]
+			if tc == nil && ev.OutputIndex != nil {
+				tc = toolByIndex[*ev.OutputIndex]
+			}
+			if tc == nil {
+				return nil, errors.New("missing response tool for arguments")
+			}
+			if ev.Type == "response.function_call_arguments.delta" {
 				tc.Function.Arguments += ev.Delta
+			} else if ev.Arguments != "" {
+				tc.Function.Arguments = ev.Arguments
 			}
 		case "response.incomplete", "response.failed", "response.canceled", "response.cancelled", "error":
 			status, reason, _ := ev.Response.nonTerminalDetails()
