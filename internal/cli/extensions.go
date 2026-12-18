@@ -1,12 +1,13 @@
 package cli
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"net/url"
 	"regexp"
 	"slices"
@@ -204,9 +205,15 @@ func (a *app) syncMCP(force bool) error {
 	if closeErr := a.mcp.Close(); closeErr != nil {
 		fmt.Fprintf(a.stderr, "warning: close MCP: %v\n", closeErr)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	mgr, errs := mcp.StartAllWithTrust(ctx, globalCfg, projectCfg, trusted)
+	var mgr *mcp.Manager
+	var errs []error
+	if os.Getenv("LYONEX_LAZY_MCP") == "1" {
+		mgr, errs = mcp.NewLazyManager(globalCfg, projectCfg, trusted)
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		mgr, errs = mcp.StartAllWithTrust(ctx, globalCfg, projectCfg, trusted)
+	}
 	for _, startErr := range errs {
 		if !trusted && errors.Is(startErr, mcp.ErrUntrustedProjectMCP) {
 			continue
@@ -225,8 +232,11 @@ func (a *app) syncMCP(force bool) error {
 		_ = a.registry.Close()
 	}
 	a.registry = tools.NewDefaultRegistry()
-	mgr.RegisterTools(a.registry)
+	mgr.RegisterLazyLoader(a.registry)
 	a.engine.Registry = a.registry
+	a.engine.LazyToolResolver = func(ctx context.Context, name string) (tools.Tool, bool) {
+		return a.mcp.EnsureServerForTool(ctx, name, a.registry)
+	}
 	return err
 }
 
@@ -414,11 +424,18 @@ func (a *app) cmdMCPs(arg string) error {
 			return err
 		}
 		if i < len(statuses) {
-			server := regexp.MustCompile(`[^a-zA-Z0-9_-]`).ReplaceAllString(statuses[i].Name, "_")
-			for _, name := range a.registry.Names() {
-				if strings.HasPrefix(name, "mcp__"+server+"__") {
-					if tool, ok := a.registry.Get(name); ok && tool != nil {
-						fmt.Fprintf(a.stdout, "  %s: %s\n", name, tool.Description())
+			shown := false
+			for _, info := range a.mcp.ServerTools(statuses[i].Name) {
+				fmt.Fprintf(a.stdout, "  %s: %s\n", mcp.SanitizedToolName(statuses[i].Name, info.Name), info.Description)
+				shown = true
+			}
+			if !shown {
+				server := regexp.MustCompile(`[^a-zA-Z0-9_-]`).ReplaceAllString(statuses[i].Name, "_")
+				for _, name := range a.registry.Names() {
+					if strings.HasPrefix(name, "mcp__"+server+"__") {
+						if tool, ok := a.registry.Get(name); ok && tool != nil {
+							fmt.Fprintf(a.stdout, "  %s: %s\n", name, tool.Description())
+						}
 					}
 				}
 			}

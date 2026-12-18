@@ -737,12 +737,12 @@ func TestE2EMCPReload(t *testing.T) {
 	srv := newCLIChatServer(t, sseHandler("ready", "", nil))
 	configureProfile(t, srv.URL(), "mock-model")
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/cd next\r/mcps reload\r/mcp\r\rcheck tools\r/exit\r")
-	if code != 0 || !strings.Contains(out, "mcp__vision__snapshot") || len(srv.bodies) != 1 {
+	if code != 0 || !strings.Contains(out, "vision: connected=true") || len(srv.bodies) != 1 {
 		t.Fatalf("MCP inspection failed: code=%d %s %s", code, out, stderr)
 	}
 	defs, err := json.Marshal(srv.bodies[0]["tools"])
-	if err != nil || !strings.Contains(string(defs), `"mcp__vision__snapshot"`) {
-		t.Fatalf("model did not receive reloaded MCP tools: %v", err)
+	if err != nil || !strings.Contains(string(defs), `"load_mcp_tools"`) || !strings.Contains(string(defs), "vision") {
+		t.Fatalf("model did not receive lazy MCP loader for vision: %v", err)
 	}
 }
 
@@ -768,7 +768,7 @@ func TestE2EMCPStdioImageMultimodal(t *testing.T) {
 		switch step {
 		case 0:
 			rawTools, _ := json.Marshal(body["tools"])
-			if !strings.Contains(string(rawTools), `"mcp__vision__snapshot"`) {
+			if !strings.Contains(string(rawTools), `"load_mcp_tools"`) && !strings.Contains(string(rawTools), `"mcp__vision__snapshot"`) {
 				t.Errorf("step 0 missing MCP tool mcp__vision__snapshot")
 			}
 			writeSSEStream(w, nil, nil, []model.ToolCall{

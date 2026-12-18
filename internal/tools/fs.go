@@ -383,22 +383,32 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	}
 
 	content := string(origBytes)
-	// Validate all targets exist before applying any edit
+	// Validate all targets exist (exact or unique indentation-normalized match) before applying any edit
+	resolvedTargets := make([]string, len(edits))
+	resolvedReplacements := make([]string, len(edits))
 	for i, e := range edits {
 		if e.Target == "" {
 			return "", fmt.Errorf("edit[%d]: empty target", i)
 		}
-		if !strings.Contains(content, e.Target) {
-			if hint := nearestLineHint(content, e.Target); hint != "" {
-				return "", fmt.Errorf("edit[%d]: target not found in %s; %s", i, args.Path, hint)
-			}
-			return "", fmt.Errorf("edit[%d]: target not found in %s", i, args.Path)
+		if strings.Contains(content, e.Target) {
+			resolvedTargets[i] = e.Target
+			resolvedReplacements[i] = e.Replacement
+			continue
 		}
+		if matched, ok := fuzzyIndentMatch(content, e.Target); ok {
+			resolvedTargets[i] = matched
+			resolvedReplacements[i] = reindentReplacement(matched, e.Target, e.Replacement)
+			continue
+		}
+		if hint := nearestLineHint(content, e.Target); hint != "" {
+			return "", fmt.Errorf("edit[%d]: target not found in %s; %s", i, args.Path, hint)
+		}
+		return "", fmt.Errorf("edit[%d]: target not found in %s", i, args.Path)
 	}
 	totalReplacements := 0
-	for _, e := range edits {
-		count := strings.Count(content, e.Target)
-		content = strings.ReplaceAll(content, e.Target, e.Replacement)
+	for i := range edits {
+		count := strings.Count(content, resolvedTargets[i])
+		content = strings.ReplaceAll(content, resolvedTargets[i], resolvedReplacements[i])
 		totalReplacements += count
 	}
 
@@ -659,6 +669,82 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		fmt.Fprintf(&out, "... (capped at %d matches)\n", maxHits)
 	}
 	return out.String(), nil
+}
+
+
+// fuzzyIndentMatch finds a unique line-aligned block in content whose trimmed lines
+// match target's trimmed lines. Returns ("", false) if 0 or >1 matches exist.
+func fuzzyIndentMatch(content, target string) (string, bool) {
+	tLines := strings.Split(target, "\n")
+	nonEmpty := false
+	for _, l := range tLines {
+		if strings.TrimSpace(l) != "" {
+			nonEmpty = true
+			break
+		}
+	}
+	if !nonEmpty {
+		return "", false
+	}
+	cLines := strings.Split(content, "\n")
+	if len(tLines) > len(cLines) {
+		return "", false
+	}
+	matchStart := -1
+	for i := 0; i <= len(cLines)-len(tLines); i++ {
+		ok := true
+		for j, tl := range tLines {
+			if strings.TrimSpace(cLines[i+j]) != strings.TrimSpace(tl) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			if matchStart != -1 {
+				return "", false // ambiguous
+			}
+			matchStart = i
+		}
+	}
+	if matchStart == -1 {
+		return "", false
+	}
+	return strings.Join(cLines[matchStart:matchStart+len(tLines)], "\n"), true
+}
+
+func leadingIndent(line string) string {
+	i := 0
+	for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+		i++
+	}
+	return line[:i]
+}
+
+func firstNonEmptyIndent(block string) string {
+	for _, line := range strings.Split(block, "\n") {
+		if strings.TrimSpace(line) != "" {
+			return leadingIndent(line)
+		}
+	}
+	return ""
+}
+
+func reindentReplacement(matched, target, replacement string) string {
+	origIndent := firstNonEmptyIndent(matched)
+	targetIndent := firstNonEmptyIndent(target)
+	if origIndent == targetIndent {
+		return replacement
+	}
+	rLines := strings.Split(replacement, "\n")
+	for i, line := range rLines {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if strings.HasPrefix(line, targetIndent) {
+			rLines[i] = origIndent + strings.TrimPrefix(line, targetIndent)
+		}
+	}
+	return strings.Join(rLines, "\n")
 }
 
 func nearestLineHint(content, target string) string {

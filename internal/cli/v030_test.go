@@ -593,7 +593,7 @@ func TestV030MCPHTTPImagesE2E(t *testing.T) {
 		t.Fatalf("code=%d stdout=%s stderr=%s", code, out, stderr)
 	}
 	first := v030RequestBody(t, srv, 0)
-	if defs, err := json.Marshal(first["tools"]); err != nil || !strings.Contains(string(defs), `"mcp__vision__snapshot"`) {
+	if defs, err := json.Marshal(first["tools"]); err != nil || (!strings.Contains(string(defs), `"load_mcp_tools"`) && !strings.Contains(string(defs), `"mcp__vision__snapshot"`)) {
 		t.Errorf("first request does not advertise mcp__vision__snapshot: %v %s", err, defs)
 	}
 	second := v030RequestBody(t, srv, 1)
@@ -1446,7 +1446,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.4.9"},
+		"clientInfo": map[string]any{"name": "lyonex", "version": "0.5.0"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{
@@ -1465,7 +1465,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 
 	first := v030RequestBody(t, srv, 0)
 	defs, err := json.Marshal(first["tools"])
-	for _, want := range []string{`"name":"mcp__remote__snapshot"`, `"name":"mcp__remote__failing"`, `"label"`} {
+	for _, want := range []string{`"name":"load_mcp_tools"`, "remote"} {
 		if err != nil || !strings.Contains(string(defs), want) {
 			t.Errorf("first request tool definitions lack %s: %v %s", want, err, defs)
 		}
