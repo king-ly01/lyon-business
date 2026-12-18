@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -426,40 +427,43 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 						}
 						cmd.Env = env
 
-						ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSecs)*time.Second)
-						defer cancel()
-						doneCh := make(chan struct {
-							out []byte
-							err error
-						}, 1)
-						go func() {
-							o, e := cmd.CombinedOutput()
-							doneCh <- struct {
-								out []byte
-								err error
-							}{o, e}
-						}()
-						select {
-						case res := <-doneCh:
-							st = NodeRunState{
-								Status:    StatusCompleted,
-								Output:    truncateOutput(strings.TrimSpace(string(res.out))),
-								ElapsedMS: time.Since(start).Milliseconds(),
-							}
-							if res.err != nil {
-								st.Status = StatusFailed
-								if st.Output == "" {
-									st.Output = res.err.Error()
-								}
-							}
-						case <-ctx.Done():
-							if cmd.Process != nil {
-								_ = cmd.Process.Kill()
-							}
+						var outBuf bytes.Buffer
+						cmd.Stdout = &outBuf
+						cmd.Stderr = &outBuf
+						if startErr := cmd.Start(); startErr != nil {
 							st = NodeRunState{
 								Status:    StatusFailed,
-								Output:    fmt.Sprintf("workflow node timed out after %ds", timeoutSecs),
+								Output:    startErr.Error(),
 								ElapsedMS: time.Since(start).Milliseconds(),
+							}
+						} else {
+							ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSecs)*time.Second)
+							defer cancel()
+							waitCh := make(chan error, 1)
+							go func() {
+								waitCh <- cmd.Wait()
+							}()
+							select {
+							case waitErr := <-waitCh:
+								st = NodeRunState{
+									Status:    StatusCompleted,
+									Output:    truncateOutput(strings.TrimSpace(outBuf.String())),
+									ElapsedMS: time.Since(start).Milliseconds(),
+								}
+								if waitErr != nil {
+									st.Status = StatusFailed
+									if st.Output == "" {
+										st.Output = waitErr.Error()
+									}
+								}
+							case <-ctx.Done():
+								_ = cmd.Process.Kill()
+								<-waitCh
+								st = NodeRunState{
+									Status:    StatusFailed,
+									Output:    fmt.Sprintf("workflow node timed out after %ds", timeoutSecs),
+									ElapsedMS: time.Since(start).Milliseconds(),
+								}
 							}
 						}
 					}

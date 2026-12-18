@@ -78,9 +78,9 @@ type Engine struct {
 	Client               *model.Client
 	Registry             *tools.Registry
 	LazyToolResolver     func(ctx context.Context, name string) (tools.Tool, bool)
-	sessionSysKey    string
-	sessionSysPrompt string
-	inlinedUsers     map[int]string
+	sessionSysKey        string
+	sessionSysPrompt     string
+	inlinedUsers         map[int]string
 	Perms                *permissions.Manager
 	Store                *store.Store
 	SessionID            string
@@ -496,6 +496,7 @@ func (e *Engine) SnapshotUsage() model.Usage {
 
 func (e *Engine) buildRequestMessages() []model.Message {
 	sysKey := fmt.Sprintf("%s|%s|%s|%d", e.SessionID, e.Workspace, e.Lang, len(e.Skills))
+	e.usageMu.Lock()
 	systemPrompt := e.sessionSysPrompt
 	if systemPrompt == "" || e.sessionSysKey != sysKey {
 		if e.Store != nil && e.SessionID != "" {
@@ -512,6 +513,7 @@ func (e *Engine) buildRequestMessages() []model.Message {
 		e.sessionSysKey = sysKey
 		e.sessionSysPrompt = systemPrompt
 	}
+	e.usageMu.Unlock()
 	if extraDirs := e.ExtraDirsSnapshot(); len(extraDirs) > 0 {
 		var eb strings.Builder
 		eb.WriteString("\n## Extra Directories\n\n")

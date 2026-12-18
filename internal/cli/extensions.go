@@ -22,10 +22,10 @@ import (
 	"github.com/king-ly01/lyonex/internal/mcp"
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/plugins"
-	"github.com/king-ly01/lyonex/internal/workflow"
 	"github.com/king-ly01/lyonex/internal/skills"
 	"github.com/king-ly01/lyonex/internal/tools"
 	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyonex/internal/workflow"
 )
 
 func (a *app) selectAction(title string, items []ui.SelectItem) (int, error) {
