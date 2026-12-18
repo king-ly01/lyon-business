@@ -17,7 +17,7 @@ import (
 
 // ColorEnabled reports whether ANSI color should be emitted on outFD.
 func ColorEnabled(outFD uintptr) bool {
-	if os.Getenv("NO_COLOR") != "" {
+	if _, off := os.LookupEnv("NO_COLOR"); off {
 		return false
 	}
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
@@ -631,23 +631,24 @@ func truncateWidth(s string, maxWidth int) string {
 
 // Terminal wraps input/output streams and optional TTY file descriptors.
 type Terminal struct {
-	in       io.Reader
-	out      io.Writer
-	inFD     uintptr
-	outFD    uintptr
-	tty      bool
-	realFD   bool
-	cols     int
-	rows     int
-	color    bool
-	dec      *keyDecoder
-	buf      *bufio.Reader
-	writeMu  sync.Mutex
-	stateMu  sync.Mutex
-	setTTYMu sync.Mutex
-	rawMu    sync.Mutex
-	rawDepth int
-	rawState *RawTerminal
+	density, theme string
+	in             io.Reader
+	out            io.Writer
+	inFD           uintptr
+	outFD          uintptr
+	tty            bool
+	realFD         bool
+	cols           int
+	rows           int
+	color          bool
+	dec            *keyDecoder
+	buf            *bufio.Reader
+	writeMu        sync.Mutex
+	stateMu        sync.Mutex
+	setTTYMu       sync.Mutex
+	rawMu          sync.Mutex
+	rawDepth       int
+	rawState       *RawTerminal
 }
 
 func NewTerminal(in io.Reader, out io.Writer, inFD, outFD uintptr) *Terminal {
@@ -729,7 +730,7 @@ func (t *Terminal) TTY() bool {
 func (t *Terminal) Color() bool {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()
-	return t.color
+	return t.color && t.density != "plain"
 }
 
 func (t *Terminal) Size() (cols, rows int) {
@@ -1008,4 +1009,35 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+func (t *Terminal) Display() (string, string) {
+	w, _ := t.Size()
+	t.stateMu.Lock()
+	d, theme := t.density, t.theme
+	t.stateMu.Unlock()
+	if theme == "" {
+		theme = "edge"
+	}
+	if d == "" {
+		d = "rich"
+		if !t.TTY() || t.realFD && !IsTTY(t.outFD) {
+			d = "plain"
+		}
+	}
+	if w < 24 {
+		d = "plain"
+	} else if w < 40 && d == "rich" {
+		d = "compact"
+	}
+	return d, theme
+}
+func (t *Terminal) SetDisplay(key, value string) {
+	t.stateMu.Lock()
+	defer t.stateMu.Unlock()
+	if key == "/density" {
+		t.density = value
+	} else {
+		t.theme = value
+	}
 }

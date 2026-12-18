@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.6.7"
+const Version = "0.6.8"
 
 var newModelClient = model.NewClient
 
@@ -599,7 +599,7 @@ Options:
 
 Interactive commands:
   /help /connect /models /effort /thinking /permissions /trust /language /mode
-  /new /sessions /resume /compact /diff /cd /tasks /skills /clear /status /exit
+  /new /sessions /resume /theme /density /compact /diff /cd /tasks /skills /clear /status /exit
   /hooks /agents /mcps (/mcp) /swarm /plugins /memory /remember /forget
   /undo /redo /fork /pin /unpin /export /worktrees /update
   /btw /rename /handoff /timeline /context /usage /add-dir /boost /review
@@ -725,7 +725,7 @@ func (a *app) runHeadless(prompt string) int {
 	}
 
 	stderrTerm := ui.NewTerminal(nil, a.stderr, ^uintptr(0), ^uintptr(0))
-	sp := ui.NewStreamPrinter(stderrTerm, a.lang, a.showThinkingEnabled())
+	sp := ui.NewDiagnostics(stderrTerm, a.lang, a.showThinkingEnabled())
 
 	wroteText := false
 	endsWithNewline := true
@@ -1122,7 +1122,9 @@ func (a *app) bannerInfo() ui.BannerInfo {
 	if a.engine != nil {
 		modelName = a.engine.CurrentModel()
 	}
-	return ui.BannerInfo{
+	cols, _ := a.term.Size()
+	density, theme := a.term.Display()
+	return ui.BannerInfo{Width: cols, Density: density, Theme: theme,
 		Version:    Version,
 		Provider:   a.profile.Provider,
 		Model:      modelName,

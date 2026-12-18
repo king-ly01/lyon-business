@@ -2,140 +2,173 @@ package ui
 
 import (
 	"fmt"
-	"strings"
-
 	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
+	"os"
+	"strings"
 )
 
 type BannerInfo struct {
-	Version    string
-	Provider   string
-	Model      string
-	API        string
-	Workspace  string
-	Mode       string
-	Lang       string
-	Sandbox    string
-	MCPCount   int
-	SkillCount int
-	Configured bool
+	Version, Provider, Model, API, Workspace, Mode, Lang, Sandbox string
+	MCPCount, SkillCount                                          int
+	Configured                                                    bool
+	Width                                                         int
+	Theme, Density                                                string
 }
 
-const defaultBannerVersion = "0.6.7"
+var palette = [][5]int{{70, 83, 107, 60, 90}, {149, 163, 188, 146, 90}, {243, 246, 255, 255, 97}, {101, 242, 208, 86, 96}, {130, 168, 255, 111, 94}, {167, 139, 250, 141, 95}, {244, 114, 182, 212, 95}, {112, 227, 168, 79, 92}, {255, 208, 128, 222, 93}, {255, 133, 147, 210, 91}, {181, 154, 255, 141, 95}, {98, 221, 251, 81, 96}, {210, 219, 235, 189, 37}}
 
-var logoLines = []string{
-	"██   ██",
-	"██  ██ ",
-	"█████  ",
-	"██  ██ ",
-	"██   ██",
+func tint(s string, p [5]int, color bool) string {
+	if !color || s == "" {
+		return s
+	}
+	ct, term := os.Getenv("COLORTERM"), os.Getenv("TERM")
+	if ct == "truecolor" || ct == "24bit" || strings.Contains(term, "direct") {
+		return fmt.Sprintf("\033[38;2;%d;%d;%dm%s\033[0m", p[0], p[1], p[2], s)
+	}
+	if strings.Contains(term, "256") {
+		return fmt.Sprintf("\033[38;5;%dm%s\033[0m", p[3], s)
+	}
+	return fmt.Sprintf("\033[%dm%s\033[0m", p[4], s)
 }
+func paint(s string, i int, color bool) string { return tint(s, palette[i], color) }
 
-var logoColors = []int{39, 45, 51, 45, 39}
+var western = &runewidth.Condition{EastAsianWidth: false, StrictEmojiNeutral: true}
 
-func ansi256(code int, s string) string {
-	return "\x1b[38;5;" + itoa(code) + "m" + s + "\x1b[0m"
+func cells(s string) int { return western.StringWidth(s) }
+func fit(s string, n int) string {
+	g := uniseg.NewGraphemes(s)
+	for g.Next() {
+		n -= cells(g.Str())
+		if n < 0 {
+			i, _ := g.Positions()
+			return s[:i]
+		}
+	}
+	return s
 }
-
-// RenderBanner renders the startup banner. When color is false the result
-// contains no ANSI escape sequences at all.
+func middle(s string, n int) string {
+	if cells(s) <= n {
+		return s
+	}
+	a := fit(s, n/3)
+	left := n - 1 - cells(a)
+	g := uniseg.NewGraphemes(s)
+	skip := cells(s) - left
+	for g.Next() {
+		skip -= cells(g.Str())
+		if skip <= 0 {
+			_, i := g.Positions()
+			return a + "…" + s[i:]
+		}
+	}
+	return a + "…"
+}
 func RenderBanner(info BannerInfo, color bool) string {
-	version := strings.TrimSpace(info.Version)
+	w := info.Width
+	if w == 0 {
+		w = 80
+	}
+	if info.Density == "plain" {
+		return ""
+	}
+	path := collapseWhitespace(StripANSI(info.Workspace))
+	if w < 24 {
+		return fit("LYON", w) + "\n"
+	}
+	if w < 40 {
+		return "LYON  " + middle(path, w-6) + "\n"
+	}
+	model := strings.Trim(collapseWhitespace(StripANSI(info.Provider+" / "+info.Model)), " /")
+	sigil := info.Theme == "sigil"
+	mini := w < 76 || info.Density == "compact"
+	version := info.Version
 	if version == "" {
-		version = defaultBannerVersion
+		version = "0.6.8"
 	}
-	lang := info.Lang
-	if strings.TrimSpace(lang) == "" {
-		lang = i18n.DefaultLang
+	n := 76
+	title := "Lyonex " + version + " · Go / "
+	if sigil {
+		title += "SIGIL"
+	} else {
+		title += "EDGE"
 	}
-
-	title := "Lyonex " + version + " · Go"
-	title = "▀▄ " + title
-	logoCol := make([]string, len(logoLines))
-	for i, line := range logoLines {
-		if color {
-			logoCol[i] = ansi256(logoColors[i], line)
-		} else {
-			logoCol[i] = line
+	if mini {
+		n = 40
+		title = "╱╱ LYON"
+		if sigil {
+			title = "◥ ◤  L Y O N"
 		}
 	}
-
-	var infoLines []string
-	add := func(format string, args ...any) {
-		infoLines = append(infoLines, fmt.Sprintf(format, args...))
-	}
-	add("%s", title)
-	provider := strings.TrimSpace(info.Provider)
-	model := strings.TrimSpace(info.Model)
-	switch {
-	case provider != "" && model != "":
-		add("Model: %s / %s", provider, model)
-	case model != "":
-		add("Model: %s", model)
-	case provider != "":
-		add("Provider: %s", provider)
-	default:
-		add("Model: (not configured)")
-	}
-	if api := strings.TrimSpace(info.API); api != "" {
-		add("API: %s", api)
-	}
-	if ws := strings.TrimSpace(info.Workspace); ws != "" {
-		add("Workspace: %s", ws)
-	}
-	if mode := strings.TrimSpace(info.Mode); mode != "" {
-		if sb := strings.TrimSpace(info.Sandbox); sb != "" {
-			add("Mode: %s · Sandbox: %s", mode, sb)
-		} else {
-			add("Mode: %s", mode)
-		}
-	}
-	lookup := i18n.Lookup(lang)
-	langLabel := i18n.NormalizeLang(lang)
-	if lookup.NativeName != "" {
-		langLabel = fmt.Sprintf("%s (%s)", i18n.NormalizeLang(lang), lookup.NativeName)
-	}
-	add("Language: %s", langLabel)
-	add("MCP: %d · Skills: %d", info.MCPCount, info.SkillCount)
-
-	rows := len(logoCol)
-	if len(infoLines) > rows {
-		rows = len(infoLines)
-	}
+	rail := func(s string) string { return paint(s, 0, color) }
 	var b strings.Builder
-	logoWidth := DisplayWidth(logoLines[0])
-	for i := 0; i < rows; i++ {
-		logo := strings.Repeat(" ", logoWidth)
-		if i < len(logoCol) {
-			logo = logoCol[i]
+	title = fit(title, n-5)
+	b.WriteString(rail("╭─ ") + paint(title, 3, color) + rail(" "+strings.Repeat("─", n-5-cells(title))+"╮\n"))
+	row := func(art, body string, ready bool) {
+		room := n - 2 - cells(art)
+		if ready {
+			room -= 8
 		}
-		line := ""
-		if i < len(infoLines) {
-			line = infoLines[i]
-			if color && i == 0 {
-				line = "\x1b[1;36m" + line + "\x1b[0m"
+		body = fit(body, room)
+		b.WriteString(rail("│"))
+		for x, c := range []rune(art) {
+			if c == ' ' {
+				b.WriteRune(c)
+				continue
+			}
+			p := palette[4]
+			if sigil {
+				if c == '◥' || c == '◤' {
+					p = palette[3]
+				}
+			} else {
+				p = palette[3+(x*3+20)/41]
+				i := min(x*3/41, 2)
+				t := x*3 - i*41
+				for j := 0; j < 3; j++ {
+					p[j] = (palette[3+i][j]*(41-t) + palette[4+i][j]*t + 20) / 41
+				}
+			}
+			b.WriteString(tint(string(c), p, color))
+		}
+		b.WriteString(body + strings.Repeat(" ", room-cells(body)))
+		if ready {
+			b.WriteString(paint("● ready ", 7, color))
+		}
+		b.WriteString(rail("│\n"))
+	}
+	if mini {
+		v := middle(path, 36)
+		if w >= 56 {
+			v = middle(path, 19) + " · " + middle(model, 14)
+		}
+		row("", " "+v, false)
+		row("", " /model    /resume", true)
+	} else {
+		row("", "", false)
+		if sigil {
+			for i, a := range []string{"     ╱╲    ╱╲     ", "    ╱  ╲──╱  ╲    ", "    ╲  ◥  ◤  ╱    ", "     ╲  ┬┬  ╱     ", "      ╲─┴┴─╱      "} {
+				row(a, []string{"L Y O N      /   AI Coding Agent", model, middle(path, 53), "/model           /resume", ""}[i], i == 4)
+			}
+		} else {
+			for i, a := range []string{"    ╱╱       ╲╲    ╱╱   ╱─────╲   ╷╲     ╷", "   ╱╱         ╲╲  ╱╱   ╱╱     ╱╱  │ ╲╲   │", "  ╱╱           ╲╲╱╱   ╱╱     ╱╱   │  ╲╲  │", " ╱╱             ╱╱   ╱╱     ╱╱    │   ╲╲ │", " ╰───────╱     ╱╱    ╲─────╱      ╵     ╲╵"} {
+				row(a, "     "+[]string{"AI Coding Agent", model, middle(path, 26), "Lyonex · Go", fmt.Sprintf("%s · MCP: %d · Skills: %d", info.API, info.MCPCount, info.SkillCount)}[i], false)
 			}
 		}
-		b.WriteString(logo)
-		b.WriteString("   ")
-		b.WriteString(line)
-		b.WriteString("\n")
-	}
-
-	b.WriteString("\n")
-	welcome := i18n.T(lang, "welcome_hint")
-	if color {
-		b.WriteString("  \x1b[2m" + welcome + "\x1b[0m\n")
-	} else {
-		b.WriteString("  " + welcome + "\n")
-	}
-	if !info.Configured {
-		hint := i18n.T(lang, "no_model_hint")
-		if color {
-			b.WriteString("  \x1b[33m" + hint + "\x1b[0m\n")
-		} else {
-			b.WriteString("  " + hint + "\n")
+		details := fmt.Sprintf("   Mode: %s · Sandbox: %s   Language: %s (%s)", info.Mode, info.Sandbox, info.Lang, i18n.Lookup(info.Lang).NativeName)
+		row("", cleanText(details), false)
+		if !sigil {
+			hint := "   /model  选择模型     /resume  恢复会话"
+			if info.Lang == "en" {
+				hint = "   /model  Select model     /resume  Resume"
+			}
+			row("", hint, true)
 		}
+	}
+	b.WriteString(rail("╰" + strings.Repeat("─", n-2) + "╯\n"))
+	if !info.Configured {
+		b.WriteString(i18n.T(info.Lang, "no_model_hint") + "\n")
 	}
 	return b.String()
 }

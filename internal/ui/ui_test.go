@@ -44,7 +44,7 @@ func assertNoForbiddenSeqs(t *testing.T, out string) {
 
 func TestRenderBanner(t *testing.T) {
 	info := BannerInfo{
-		Version:    "0.6.7",
+		Version:    "0.6.8",
 		Provider:   "demo-provider",
 		Model:      "demo-model",
 		API:        "chat",
@@ -61,8 +61,8 @@ func TestRenderBanner(t *testing.T) {
 		t.Fatalf("plain banner must not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Lyonex 0.6.7 · Go",
-		"██",
+		"Lyonex 0.6.8 · Go",
+		"╱╱",
 		"demo-provider",
 		"demo-model",
 		"chat",
@@ -70,7 +70,7 @@ func TestRenderBanner(t *testing.T) {
 		"auto",
 		"workspace-write",
 		"MCP: 2 · Skills: 5",
-		"Type a message to start",
+		"/resume",
 		"No model configured yet",
 	} {
 		if !strings.Contains(plain, want) {
@@ -83,7 +83,7 @@ func TestRenderBanner(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("colored banner should contain ANSI color codes")
 	}
-	for _, want := range []string{"Lyonex 0.6.7 · Go", "██", "▀", "/workspace/sample"} {
+	for _, want := range []string{"Lyonex 0.6.8 · Go", "EDGE", "╱", "/workspace/sample"} {
 		if !strings.Contains(colored, want) {
 			t.Errorf("colored banner missing %q:\n%s", want, colored)
 		}
@@ -92,7 +92,7 @@ func TestRenderBanner(t *testing.T) {
 
 	configured := BannerInfo{Lang: "en", Configured: true}
 	out := RenderBanner(configured, false)
-	if !strings.Contains(out, "Lyonex 0.6.7 · Go") {
+	if !strings.Contains(out, "Lyonex 0.6.8 · Go") {
 		t.Errorf("default version missing: %s", out)
 	}
 	if strings.Contains(out, "No model configured yet") {
@@ -938,7 +938,7 @@ func TestColoredCancelCleanup(t *testing.T) {
 		if err != nil || canceled || eof || line != "ok" {
 			t.Fatalf("second prompt = %q %v %v %v", line, canceled, eof, err)
 		}
-		assertColoredCleanup(t, out.String(), "> ok\n")
+		assertColoredCleanup(t, out.String(), "▎ You   ok\n")
 	})
 }
 
@@ -1017,6 +1017,7 @@ func TestStreamPrinter(t *testing.T) {
 		sp.OnThinkingDelta("hidden thought")
 		sp.OnTextDelta("Hello ")
 		sp.OnTextDelta("world")
+		sp.Finish(0)
 		text := out.String()
 		if strings.Contains(text, "hidden thought") {
 			t.Fatalf("thinking leaked: %q", text)
@@ -1049,6 +1050,7 @@ func TestStreamPrinter(t *testing.T) {
 		sp := NewStreamPrinter(term, "en", false)
 		u := model.Usage{PromptTokens: 10, CompletionTokens: 5, TotalTokens: 15}
 		sp.OnUsage(u)
+		sp.Finish(0)
 		if got := sp.Usage(); got != u {
 			t.Fatalf("Usage() = %+v, want %+v", got, u)
 		}

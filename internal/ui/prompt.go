@@ -408,7 +408,35 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 			if t.Color() {
 				outLabel = "\x1b[1;36m" + outLabel + "\x1b[0m"
 			}
-			if werr := t.writeString(outLabel + submit + "\n"); werr != nil {
+			echo := outLabel + submit + "\n"
+			d, _ := t.Display()
+			if d == "plain" {
+				echo = submit + "\n"
+			} else if d == "rich" && !strings.HasPrefix(submit, "/") && submit != "" {
+				w, _ := t.Size()
+				label := "你    "
+				if lang == "en" {
+					label = "You   "
+				}
+				var b strings.Builder
+				for _, line := range strings.Split(cleanText(submit), "\n") {
+					for {
+						v := fit(line, max(2, w-9))
+						body := label + v
+						if t.Color() {
+							body = "\033[1;97;40m" + body + "\033[0m"
+						}
+						b.WriteString(paint("▎ ", 4, t.Color()) + body + "\n")
+						label = "      "
+						line = line[len(v):]
+						if line == "" {
+							break
+						}
+					}
+				}
+				echo = b.String()
+			}
+			if werr := t.writeString(echo); werr != nil {
 				return submit, false, false, werr
 			}
 			return submit, false, false, nil

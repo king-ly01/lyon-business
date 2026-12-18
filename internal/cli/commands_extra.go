@@ -91,6 +91,7 @@ func (a *app) cmdBTW(arg string) error {
 	}()
 
 	sp := a.stdoutPrinter()
+	defer func() { sp.sp.Finish(0) }()
 	var (
 		thinkingStarted bool
 		thinkingDone    bool

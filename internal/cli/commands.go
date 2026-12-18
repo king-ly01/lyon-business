@@ -39,6 +39,8 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/new", Description: i18n.T(a.lang, "cmd_new")},
 		{Name: "/sessions", Description: i18n.T(a.lang, "cmd_sessions"), TakesArg: true},
 		{Name: "/resume", Description: i18n.T(a.lang, "cmd_resume"), TakesArg: true},
+		{Name: "/theme", Description: "edge | sigil", TakesArg: true},
+		{Name: "/density", Description: "rich | compact | plain", TakesArg: true},
 		{Name: "/compact", Description: i18n.T(a.lang, "cmd_compact")},
 		{Name: "/diff", Description: i18n.T(a.lang, "cmd_diff")},
 		{Name: "/cd", Description: i18n.T(a.lang, "cmd_cd"), TakesArg: true},
@@ -142,6 +144,33 @@ func (a *app) handleSlashCommand(line string) bool {
 		}
 	case "/resume":
 		a.cmdResume(arg)
+	case "/theme", "/density":
+		d, theme := a.term.Display()
+		choices := []string{"edge", "sigil"}
+		current := theme
+		if cmd == "/density" {
+			choices = []string{"rich", "compact", "plain"}
+			current = d
+		}
+		if arg == "" && a.term.TTY() {
+			var items []ui.SelectItem
+			previews := map[string]string{"rich": "◆  Title   ╭─ code ─╮", "compact": "Read  ✓  31ms", "plain": "Text", "edge": "╱╱ LYON", "sigil": "◥ ◤  L Y O N"}
+			for _, v := range choices {
+				items = append(items, ui.SelectItem{Label: v, Value: v, Description: previews[v], Selected: v == current})
+			}
+			_, item, canceled, e := a.term.SelectOne(cmd, items, false)
+			if canceled || e != nil {
+				return false
+			}
+			arg = item.Value
+		}
+		if !slices.Contains(choices, arg) {
+			fmt.Fprintln(a.stdout, cmd, strings.Join(choices, " | "))
+			return false
+		}
+		a.term.SetDisplay(cmd, arg)
+		fmt.Fprintln(a.stdout, cmd, arg)
+		fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))
 	case "/compact":
 		return a.cmdCompact()
 	case "/diff":

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -28,13 +29,20 @@ type StreamPrinter struct {
 	lastIndicatorAt time.Time
 	indicatorOn     bool
 	atLineStart     bool
-	toolStart       time.Time
+	tools           map[string][]time.Time
+	started         time.Time
+	md              markdown
+	density         string
 	usage           model.Usage
 	hasUsage        bool
 }
 
 func NewStreamPrinter(term *Terminal, lang string, showThinking bool) *StreamPrinter {
-	return &StreamPrinter{
+	d := "plain"
+	if term != nil {
+		d, _ = term.Display()
+	}
+	return &StreamPrinter{started: time.Now(), tools: make(map[string][]time.Time), density: d,
 		term:         term,
 		lang:         lang,
 		showThinking: showThinking,
@@ -42,11 +50,24 @@ func NewStreamPrinter(term *Terminal, lang string, showThinking bool) *StreamPri
 	}
 }
 
+// Headless diagnostics go exclusively to stderr, outside the plain answer stream.
+func NewDiagnostics(term *Terminal, lang string, show bool) *StreamPrinter {
+	sp := NewStreamPrinter(term, lang, show)
+	sp.density = "diagnostic"
+	return sp
+}
+
 func (sp *StreamPrinter) maxCols() int {
 	if sp.term == nil {
 		return 120
 	}
 	cols, _ := sp.term.Size()
+	if cols >= 120 {
+		return 104
+	}
+	if cols >= 96 {
+		return 92
+	}
 	if cols < 20 {
 		return 20
 	}
@@ -111,6 +132,7 @@ func (sp *StreamPrinter) Clear() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.clearIndicatorLocked()
+	sp.md = markdown{}
 }
 
 func (sp *StreamPrinter) finishThinkingLocked(chars int, elapsed time.Duration) error {
@@ -123,7 +145,7 @@ func (sp *StreamPrinter) finishThinkingLocked(chars int, elapsed time.Duration) 
 	}
 	full := sp.thinkingBuf.String()
 	sp.clearIndicatorLocked()
-	if sp.showThinking {
+	if sp.showThinking && sp.density != "compact" {
 		if full != "" {
 			sp.ensureLineStartLocked()
 			sp.writeLocked(sp.colorLocked("2", full))
@@ -139,6 +161,9 @@ func (sp *StreamPrinter) finishThinkingLocked(chars int, elapsed time.Duration) 
 	}
 	sp.ensureLineStartLocked()
 	summary := "▸ " + i18n.T(sp.lang, "thought_summary", chars, elapsed.Seconds())
+	if sp.density == "compact" {
+		summary = fmt.Sprintf("Thinking · %.1fs", elapsed.Seconds())
+	}
 	summary = sp.colorLocked("2", summary)
 	sp.writeLocked(summary + "\n")
 	sp.atLineStart = true
@@ -146,6 +171,9 @@ func (sp *StreamPrinter) finishThinkingLocked(chars int, elapsed time.Duration) 
 }
 
 func (sp *StreamPrinter) OnThinkingDelta(delta string) {
+	if sp.density == "plain" {
+		return
+	}
 	if delta == "" {
 		return
 	}
@@ -161,7 +189,7 @@ func (sp *StreamPrinter) OnThinkingDelta(delta string) {
 		sp.indicatorOn = false
 	}
 	sp.thinkingChars += utf8.RuneCountInString(delta)
-	if sp.showThinking {
+	if sp.showThinking && sp.density != "compact" {
 		sp.thinkingBuf.WriteString(delta)
 		return
 	}
@@ -175,6 +203,9 @@ func (sp *StreamPrinter) OnThinkingDelta(delta string) {
 }
 
 func (sp *StreamPrinter) OnThinkingDone(chars int, elapsed time.Duration) {
+	if sp.density == "plain" {
+		return
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if !sp.thinking && !sp.indicatorOn && sp.thinkingBuf.Len() == 0 && chars == 0 && elapsed == 0 {
@@ -196,12 +227,50 @@ func (sp *StreamPrinter) OnTextDelta(delta string) {
 		}
 		_ = sp.finishThinkingLocked(sp.thinkingChars, elapsed)
 	}
-	sp.writeLocked(delta)
-	if strings.HasSuffix(delta, "\n") {
-		sp.atLineStart = true
-	} else {
-		sp.atLineStart = false
+	sp.renderLocked(delta, false)
+}
+func (sp *StreamPrinter) renderLocked(delta string, finish bool) {
+	if sp.term == nil {
+		return
 	}
+	s := sp.md.push(delta, finish, sp.maxCols(), sp.density, sp.term.Color())
+	if s != "" {
+		sp.writeLocked(s)
+		sp.atLineStart = strings.HasSuffix(s, "\n")
+	}
+}
+func (sp *StreamPrinter) Flush() {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.renderLocked("", true)
+}
+func (sp *StreamPrinter) Finish(background int) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.renderLocked("", true)
+	if sp.density == "plain" || sp.term == nil {
+		return
+	}
+	sp.ensureLineStartLocked()
+	u := sp.usage
+	total := u.TotalTokens
+	if total == 0 {
+		total = u.PromptTokens + u.CompletionTokens
+	}
+	v := fmt.Sprintf("%.1fs", time.Since(sp.started).Seconds())
+	if total > 0 {
+		v += fmt.Sprintf(" · %d tokens", total)
+	}
+	if sp.density == "rich" {
+		if u.CachedTokens > 0 && u.PromptTokens > 0 {
+			v += fmt.Sprintf(" · 缓存 %d%%", min(100, u.CachedTokens*100/u.PromptTokens))
+		}
+		if background > 0 {
+			v += fmt.Sprintf(" · 后台 %d", background)
+		}
+		v = strings.Repeat("─", sp.maxCols()) + "\n" + v
+	}
+	sp.writeLocked(paint(v, 1, sp.term.Color()) + "\n")
 }
 
 func collapseWhitespace(s string) string {
@@ -218,63 +287,70 @@ func (sp *StreamPrinter) OnToolStart(name, args string) {
 		}
 		_ = sp.finishThinkingLocked(sp.thinkingChars, elapsed)
 	}
+	sp.renderLocked("", true)
 	sp.ensureLineStartLocked()
-	sp.toolStart = time.Now()
-	prefix := "⚙ " + i18n.T(sp.lang, "tool_running", name)
-	plain := prefix
-	if argStr := collapseWhitespace(strings.TrimSpace(args)); argStr != "" {
-		room := sp.maxCols() - DisplayWidth(prefix) - 3
-		if room < 4 {
-			room = 4
-		}
-		plain = prefix + " · " + truncateWidth(argStr, room)
+	if sp.density == "diagnostic" {
+		sp.writeLocked(i18n.T(sp.lang, "tool_running", name) + "\n")
 	}
-	plain = truncateWidth(plain, sp.maxCols())
-	sp.writeLocked(sp.colorLocked("36", plain) + "\n")
-	sp.atLineStart = true
+	sp.tools[name] = append(sp.tools[name], time.Now())
+	if sp.density == "rich" {
+		sp.writeLocked(sp.colorLocked("94", fit("┌─ "+name+"  "+collapseWhitespace(cleanText(args)), sp.maxCols())) + "\n")
+	}
 }
 
 func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.ensureLineStartLocked()
-	durStr := ""
-	if !sp.toolStart.IsZero() {
-		durStr = fmt.Sprintf(" (%.1fs)", time.Since(sp.toolStart).Seconds())
-		sp.toolStart = time.Time{}
+	elapsed := ""
+	// The engine publishes each parallel batch in call order, including repeated names.
+	if q := sp.tools[name]; len(q) > 0 {
+		elapsed = fmt.Sprintf(" · %dms", time.Since(q[0]).Milliseconds())
+		sp.tools[name] = q[1:]
 	}
+	mark, tone := "✓", 7
+	summary := collapseWhitespace(cleanText(output))
 	if err != nil {
-		plain := truncateWidth("✗ "+name+durStr+": "+collapseWhitespace(err.Error()), sp.maxCols())
-		sp.writeLocked(sp.colorLocked("31", plain) + "\n")
-	} else {
-		plain := truncateWidth("✓ "+i18n.T(sp.lang, "tool_done", name)+durStr, sp.maxCols())
-		sp.writeLocked(sp.colorLocked("32", plain) + "\n")
+		mark, tone = "×", 9
+		summary = collapseWhitespace(cleanText(err.Error()))
 	}
-	sp.atLineStart = true
-	if out := collapseWhitespace(output); out != "" {
-		room := sp.maxCols() - 2
-		if room < 4 {
-			room = 4
-		}
-		line := "  " + truncateWidth(out, room)
-		sp.writeLocked(sp.colorLocked("2", line) + "\n")
-		sp.atLineStart = true
-	}
-}
-
-func (sp *StreamPrinter) OnUsage(usage model.Usage) {
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	sp.usage = usage
-	sp.hasUsage = true
-	if usage.PromptTokens == 0 && usage.CompletionTokens == 0 && usage.TotalTokens == 0 {
+	if sp.density == "diagnostic" {
+		sp.writeLocked(name + " " + mark + elapsed + " " + fit(summary, 72) + "\n")
 		return
 	}
-	sp.ensureLineStartLocked()
-	line := "⛁ " + sp.formatUsageLocked()
-	line = sp.colorLocked("2", line)
-	sp.writeLocked(line + "\n")
-	sp.atLineStart = true
+	if sp.density == "plain" {
+		fmt.Fprintln(os.Stderr, name, mark, elapsed)
+		return
+	}
+	label := ""
+	if sp.density == "rich" {
+		label = "╰─ "
+		if err != nil {
+			sp.writeLocked(fit("├─ "+summary, sp.maxCols()) + "\n")
+			summary = ""
+		}
+	}
+	badge := "[ " + mark + elapsed + " ]"
+	room := sp.maxCols() - cells(badge) - 1
+	sp.writeLocked(fit(strings.TrimSpace(label+name+" "+summary), room) + " " + paint(badge, tone, sp.term != nil && sp.term.Color()) + "\n")
+}
+func (sp *StreamPrinter) OnUsage(u model.Usage) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.density == "diagnostic" {
+		sp.usage = u
+		sp.writeLocked("⛁ " + sp.formatUsageLocked() + "\n")
+		return
+	}
+	if !sp.hasUsage {
+		sp.usage = u
+		sp.hasUsage = true
+		return
+	}
+	sp.usage.PromptTokens += u.PromptTokens
+	sp.usage.CompletionTokens += u.CompletionTokens
+	sp.usage.CachedTokens += u.CachedTokens
+	sp.usage.TotalTokens += u.TotalTokens
 }
 
 func (sp *StreamPrinter) Usage() model.Usage {

@@ -828,9 +828,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		return
 	}
 	if turnErr != nil {
-		if needsTrailingNewline {
-			sp.OnTextDelta("\n")
-		}
+		sp.sp.Flush()
 		var errText string
 		var quotaErr *model.QuotaError
 		switch {
@@ -848,7 +846,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		return
 	}
 	if !anyText && res != nil && strings.TrimSpace(res.Response) != "" {
-		fmt.Fprintln(a.stdout, res.Response)
+		sp.OnTextDelta(res.Response + "\n")
 		if a.shareHost != nil {
 			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: res.Response + "\n"})
 		}
@@ -858,6 +856,10 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: "\n"})
 		}
 	}
+	a.bgTurnsMu.Lock()
+	background := len(a.bgTurns)
+	a.bgTurnsMu.Unlock()
+	sp.sp.Finish(background)
 	if a.shareHost != nil {
 		a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor})
 	}
@@ -1094,6 +1096,9 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 		}
 		if a.shareRender.needsNewline && a.shareRender.sp != nil {
 			a.shareRender.sp.OnTextDelta("\n")
+		}
+		if a.shareRender.sp != nil {
+			a.shareRender.sp.sp.Finish(0)
 		}
 		if ev.Error != "" && !a.shareRender.cancelPrinted {
 			fmt.Fprintln(a.stdout, ev.Error)

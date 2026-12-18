@@ -358,7 +358,7 @@ func TestInteractiveHelpAndExit(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
 	for _, want := range []string{
-		"Lyonex 0.6.7 · Go",
+		"Lyonex 0.6.8 · Go",
 		"Lyonex Commands",
 		"/help",
 		"/language",
@@ -822,7 +822,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 		if !strings.Contains(out, "\x1b[H\x1b[2J") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
-		if count := strings.Count(out, "Lyonex 0.6.7 · Go"); count < 2 {
+		if count := strings.Count(out, "Lyonex 0.6.8 · Go"); count < 2 {
 			t.Errorf("banner count = %d, want at least 2 after clear", count)
 		}
 		assertNoForbiddenCLI(t, out)
@@ -987,7 +987,7 @@ func TestUpdateRejectsInvalidOrOlderTags(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 	executablePath = func() (string, error) { return filepath.Join(ws, "missing"), nil }
-	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.6.7": "up to date", "v0.4.invalid": "invalid release version", "v0.10.0": "has no lyonex-"} {
+	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.6.8": "up to date", "v0.4.invalid": "invalid release version", "v0.10.0": "has no lyonex-"} {
 		t.Run(tag, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"tag_name":%q}`, tag)
@@ -1778,5 +1778,18 @@ func TestMCPStatusShowsTransportAndRedactsURL(t *testing.T) {
 	}
 	if strings.Contains(out+stderr, "user:pass") {
 		t.Errorf("MCP URL credentials leaked:\n%s%s", out, stderr)
+	}
+}
+
+func TestBrandAndDensity(t *testing.T) {
+	ws, _, _ := setupEnv(t, "en")
+	code, out, err := runInteractiveCLI(t, []string{"-C", ws}, "/theme sigil\r/density compact\r/theme edge\r/density plain\r/density rich\r/exit\r")
+	if code != 0 {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"SIGIL", "◥  ◤", "◥ ◤  L Y O N", "╱╱ LYON", "/density plain", "/density rich"} {
+		if !strings.Contains(out, v) {
+			t.Fatalf("missing %q: %s", v, out)
+		}
 	}
 }
