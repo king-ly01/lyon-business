@@ -837,6 +837,12 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		})
 		finishThinking()
 		if err != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, model.ErrTruncatedStream) {
+				_ = e.appendMessage(model.Message{
+					Role:    "assistant",
+					Content: fmt.Sprintf("[请求失败：%s]", err.Error()),
+				})
+			}
 			e.clearWAL()
 			return nil, err
 		}
