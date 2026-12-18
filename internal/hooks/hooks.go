@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/plugins"
 )
 
 const (
@@ -129,6 +130,18 @@ func LoadGlobal(workspace string) (*Manager, error) {
 		m.userPromptSubmit = lr.userPromptSubmit
 		m.preCompact = lr.preCompact
 		m.stop = lr.stop
+	}
+	for _, pf := range plugins.InstalledHookFiles(plugins.PluginsRoot()) {
+		if lr, err := loadFile(pf, ScopeGlobal); err == nil {
+			m.preApproval = append(m.preApproval, lr.preApproval...)
+			m.toolError = append(m.toolError, lr.toolError...)
+			m.preTool = append(m.preTool, lr.preTool...)
+			m.postTool = append(m.postTool, lr.postTool...)
+			m.sessionStart = append(m.sessionStart, lr.sessionStart...)
+			m.userPromptSubmit = append(m.userPromptSubmit, lr.userPromptSubmit...)
+			m.preCompact = append(m.preCompact, lr.preCompact...)
+			m.stop = append(m.stop, lr.stop...)
+		}
 	}
 	return m, nil
 }

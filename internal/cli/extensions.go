@@ -185,6 +185,29 @@ func mcpConfigFingerprint(globalCfg, projectCfg map[string]config.MCPServerConfi
 func (a *app) syncMCP(force bool) error {
 	trusted := a.perms != nil && a.perms.IsTrusted()
 	globalCfg, gerr := config.LoadGlobalMCPConfigs()
+	for _, pf := range plugins.InstalledMCPFiles(plugins.PluginsRoot()) {
+		if raw, err := os.ReadFile(pf); err == nil {
+			var doc struct {
+				MCPServers map[string]config.MCPServerConfig `json:"mcpServers"`
+				Servers    map[string]config.MCPServerConfig `json:"servers"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				if globalCfg == nil {
+					globalCfg = map[string]config.MCPServerConfig{}
+				}
+				for name, srv := range doc.MCPServers {
+					if _, exists := globalCfg[name]; !exists {
+						globalCfg[name] = srv
+					}
+				}
+				for name, srv := range doc.Servers {
+					if _, exists := globalCfg[name]; !exists {
+						globalCfg[name] = srv
+					}
+				}
+			}
+		}
+	}
 	var projectCfg map[string]config.MCPServerConfig
 	var perr error
 	if trusted {
@@ -707,7 +730,22 @@ func (a *app) cmdWorkflow(arg string) error {
 		}
 		fmt.Fprintln(a.stdout, workflow.FormatRun(st))
 		return nil
+	case "approve":
+		ap := strings.Fields(rest)
+		if len(ap) < 2 {
+			return errors.New("usage: /workflow approve <run_id> <node_id>")
+		}
+		approved, err := workflow.ApproveNode(dir, ap[0], ap[1])
+		if err != nil {
+			return err
+		}
+		st, err := workflow.ExecuteOrResume(dir, ap[0], approved.Spec, a.workspace, a.perms.EffectiveSandbox())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(a.stdout, workflow.FormatRun(st))
+		return nil
 	default:
-		return errors.New("usage: /workflow [list | run <spec.json> | resume <run_id>]")
+		return errors.New("usage: /workflow [list | run <spec.json> | resume <run_id> | approve <run_id> <node_id>]")
 	}
 }

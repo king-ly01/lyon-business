@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/plugins"
 )
 
 const (
@@ -49,6 +50,9 @@ func Discover(workspace string) ([]AgentDef, error) {
 		if parent := filepath.Dir(cleanDir); parent != "" && parent != cleanDir {
 			dirs = append(dirs, DirSpec{Dir: filepath.Join(parent, "lyon", "agents"), Scope: ScopeGlobal})
 		}
+	}
+	for _, pd := range plugins.InstalledAgentDirs(plugins.PluginsRoot()) {
+		dirs = append(dirs, DirSpec{Dir: pd, Scope: ScopeGlobal})
 	}
 	return LoadFromDirs(dirs)
 }

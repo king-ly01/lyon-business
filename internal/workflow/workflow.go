@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,26 +16,59 @@ import (
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
 
-const maxNodeOutputBytes = 64 * 1024
+const (
+	maxNodeOutputBytes    = 64 * 1024
+	defaultTimeoutSecs    = 120
+	maxTimeoutSecs        = 3600
+	defaultMaxConcurrency = 4
+	maxConcurrencyLimit   = 16
+)
+
+type NodeKind string
+
+const (
+	KindShell    NodeKind = "shell"
+	KindAgent    NodeKind = "agent"
+	KindApproval NodeKind = "approval"
+)
+
+func parseNodeKind(raw string) (NodeKind, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "shell":
+		return KindShell, nil
+	case "agent", "llm":
+		return KindAgent, nil
+	case "approval", "gate":
+		return KindApproval, nil
+	default:
+		return "", fmt.Errorf("unsupported workflow node kind: %q", raw)
+	}
+}
 
 type Spec struct {
-	Name  string `json:"name"`
-	Nodes []Node `json:"nodes"`
+	Name           string `json:"name"`
+	MaxConcurrency int    `json:"max_concurrency,omitempty"`
+	Nodes          []Node `json:"nodes"`
 }
 
 type Node struct {
 	ID          string   `json:"id"`
+	Kind        NodeKind `json:"kind,omitempty"`
 	DependsOn   []string `json:"depends_on,omitempty"`
-	Command     string   `json:"command"`
+	Command     string   `json:"command,omitempty"`
+	Prompt      string   `json:"prompt,omitempty"`
+	Agent       string   `json:"agent,omitempty"`
+	TimeoutSecs int      `json:"timeout_secs,omitempty"`
 	Description string   `json:"description,omitempty"`
 }
 
 type NodeStatus string
 
 const (
-	StatusPending   NodeStatus = "pending"
-	StatusCompleted NodeStatus = "completed"
-	StatusFailed    NodeStatus = "failed"
+	StatusPending          NodeStatus = "pending"
+	StatusCompleted        NodeStatus = "completed"
+	StatusFailed           NodeStatus = "failed"
+	StatusAwaitingApproval NodeStatus = "awaiting_approval"
 )
 
 type NodeRunState struct {
@@ -52,6 +86,8 @@ type RunState struct {
 	Nodes       map[string]NodeRunState `json:"nodes"`
 	UpdatedMS   int64                   `json:"updated_ms"`
 }
+
+type AgentRunner func(node Node, renderedPrompt string) (string, error)
 
 func WorkflowsRoot() string {
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
@@ -81,6 +117,17 @@ func truncateOutput(s string) string {
 	return utf8Prefix(s, maxNodeOutputBytes) + "...[truncated]"
 }
 
+func expandDepTemplates(tmpl string, deps map[string]string) string {
+	out := tmpl
+	for id, val := range deps {
+		placeholder := "{{dep." + id + "}}"
+		if strings.Contains(out, placeholder) {
+			out = strings.ReplaceAll(out, placeholder, utf8Prefix(val, 4096))
+		}
+	}
+	return out
+}
+
 func TopologicalWaves(spec Spec) ([][]string, error) {
 	if len(spec.Nodes) == 0 {
 		return nil, errors.New("workflow has no nodes")
@@ -91,6 +138,9 @@ func TopologicalWaves(spec Spec) ([][]string, error) {
 	for _, n := range spec.Nodes {
 		if strings.TrimSpace(n.ID) == "" {
 			return nil, errors.New("workflow node id cannot be empty")
+		}
+		if _, err := parseNodeKind(string(n.Kind)); err != nil {
+			return nil, err
 		}
 		if ids[n.ID] {
 			return nil, fmt.Errorf("duplicate workflow node id: %s", n.ID)
@@ -190,6 +240,28 @@ func ListRuns(dir string) []RunState {
 	return runs
 }
 
+func ApproveNode(dir, runID, nodeID string) (RunState, error) {
+	st, err := LoadRun(dir, runID)
+	if err != nil {
+		return RunState{}, err
+	}
+	entry, ok := st.Nodes[nodeID]
+	if !ok {
+		return RunState{}, fmt.Errorf("workflow node %q not found in run %q", nodeID, runID)
+	}
+	if entry.Status != StatusAwaitingApproval {
+		return RunState{}, fmt.Errorf("workflow node %q is not awaiting approval (status: %s)", nodeID, entry.Status)
+	}
+	entry.Status = StatusCompleted
+	entry.Output = "approved"
+	st.Nodes[nodeID] = entry
+	st.UpdatedMS = time.Now().UnixMilli()
+	if err := SaveRun(dir, st); err != nil {
+		return RunState{}, err
+	}
+	return st, nil
+}
+
 func depEnvKey(dep string) string {
 	var b strings.Builder
 	b.WriteString("LYONEX_WF_DEP_")
@@ -203,10 +275,14 @@ func depEnvKey(dep string) string {
 	return strings.ToUpper(b.String())
 }
 
-// ExecuteOrResume runs all DAG nodes through sandbox.BuildShellCommand so workflow
-// execution strictly obeys the active sandbox policy (never bypassing read-only!).
-// Each node persists its state atomically immediately upon completion.
 func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode) (RunState, error) {
+	return ExecuteOrResumeWithRunner(dir, runID, spec, cwd, mode, nil)
+}
+
+// ExecuteOrResumeWithRunner runs hybrid DAG nodes (`shell`, `agent`, `approval`) under
+// sandbox.BuildShellCommand, enforcing bounded concurrency, per-node timeouts, and
+// per-node atomic persistence.
+func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sandbox.Mode, runner AgentRunner) (RunState, error) {
 	waves, err := TopologicalWaves(spec)
 	if err != nil {
 		return RunState{}, err
@@ -215,6 +291,14 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 	if err != nil {
 		return RunState{}, err
 	}
+	maxConc := spec.MaxConcurrency
+	if maxConc <= 0 {
+		maxConc = defaultMaxConcurrency
+	}
+	if maxConc > maxConcurrencyLimit {
+		maxConc = maxConcurrencyLimit
+	}
+
 	nodeMap := map[string]Node{}
 	for _, n := range spec.Nodes {
 		nodeMap[n.ID] = n
@@ -235,7 +319,6 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 		}
 	}
 
-	// Never escalate permissions on resume: always enforce the stricter sandbox mode.
 	effectiveMode := parsedMode
 	if state.SandboxMode != "" {
 		effectiveMode = sandbox.Stricter(parsedMode, state.SandboxMode)
@@ -265,53 +348,128 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 			continue
 		}
 
+		sem := make(chan struct{}, maxConc)
 		var wg sync.WaitGroup
-		waveFailed := false
+		waveHalted := false
 		var saveErr error
+
 		for _, node := range toRun {
 			wg.Add(1)
 			go func(n Node) {
 				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+
 				start := time.Now()
-				cmd, buildErr := sandbox.BuildShellCommand(effectiveMode, cwd, n.Command)
+				kind, _ := parseNodeKind(string(n.Kind))
 				var st NodeRunState
-				if buildErr != nil {
+
+				switch kind {
+				case KindApproval:
+					msg := n.Description
+					if msg == "" {
+						msg = "awaiting manual approval"
+					}
 					st = NodeRunState{
-						Status:    StatusFailed,
-						Output:    buildErr.Error(),
-						ElapsedMS: time.Since(start).Milliseconds(),
+						Status:    StatusAwaitingApproval,
+						Output:    msg,
+						ElapsedMS: 0,
 					}
-				} else {
-					env := cmd.Env
-					if len(env) == 0 {
-						env = os.Environ()
-					}
-					for _, dep := range n.DependsOn {
-						if val, ok := depOutputs[dep]; ok {
-							val = utf8Prefix(val, 4096)
-							env = append(env, depEnvKey(dep)+"="+val)
+				case KindAgent:
+					rendered := expandDepTemplates(n.Prompt, depOutputs)
+					if runner == nil {
+						st = NodeRunState{
+							Status:    StatusFailed,
+							Output:    "agent runner unavailable (no active model configured)",
+							ElapsedMS: time.Since(start).Milliseconds(),
+						}
+					} else {
+						out, runErr := runner(n, rendered)
+						if runErr != nil {
+							st = NodeRunState{
+								Status:    StatusFailed,
+								Output:    runErr.Error(),
+								ElapsedMS: time.Since(start).Milliseconds(),
+							}
+						} else {
+							st = NodeRunState{
+								Status:    StatusCompleted,
+								Output:    truncateOutput(strings.TrimSpace(out)),
+								ElapsedMS: time.Since(start).Milliseconds(),
+							}
 						}
 					}
-					cmd.Env = env
-					out, runErr := cmd.CombinedOutput()
-					elapsed := time.Since(start).Milliseconds()
-					st = NodeRunState{
-						Status:    StatusCompleted,
-						Output:    truncateOutput(strings.TrimSpace(string(out))),
-						ElapsedMS: elapsed,
+				default:
+					timeoutSecs := n.TimeoutSecs
+					if timeoutSecs <= 0 {
+						timeoutSecs = defaultTimeoutSecs
 					}
-					if runErr != nil {
-						st.Status = StatusFailed
-						if st.Output == "" {
-							st.Output = runErr.Error()
+					if timeoutSecs > maxTimeoutSecs {
+						timeoutSecs = maxTimeoutSecs
+					}
+					cmd, buildErr := sandbox.BuildShellCommand(effectiveMode, cwd, n.Command)
+					if buildErr != nil {
+						st = NodeRunState{
+							Status:    StatusFailed,
+							Output:    buildErr.Error(),
+							ElapsedMS: time.Since(start).Milliseconds(),
+						}
+					} else {
+						env := cmd.Env
+						if len(env) == 0 {
+							env = os.Environ()
+						}
+						for _, dep := range n.DependsOn {
+							if val, ok := depOutputs[dep]; ok {
+								env = append(env, depEnvKey(dep)+"="+utf8Prefix(val, 4096))
+							}
+						}
+						cmd.Env = env
+
+						ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSecs)*time.Second)
+						defer cancel()
+						doneCh := make(chan struct {
+							out []byte
+							err error
+						}, 1)
+						go func() {
+							o, e := cmd.CombinedOutput()
+							doneCh <- struct {
+								out []byte
+								err error
+							}{o, e}
+						}()
+						select {
+						case res := <-doneCh:
+							st = NodeRunState{
+								Status:    StatusCompleted,
+								Output:    truncateOutput(strings.TrimSpace(string(res.out))),
+								ElapsedMS: time.Since(start).Milliseconds(),
+							}
+							if res.err != nil {
+								st.Status = StatusFailed
+								if st.Output == "" {
+									st.Output = res.err.Error()
+								}
+							}
+						case <-ctx.Done():
+							if cmd.Process != nil {
+								_ = cmd.Process.Kill()
+							}
+							st = NodeRunState{
+								Status:    StatusFailed,
+								Output:    fmt.Sprintf("workflow node timed out after %ds", timeoutSecs),
+								ElapsedMS: time.Since(start).Milliseconds(),
+							}
 						}
 					}
 				}
+
 				mu.Lock()
 				state.Nodes[n.ID] = st
 				state.UpdatedMS = time.Now().UnixMilli()
-				if st.Status == StatusFailed {
-					waveFailed = true
+				if st.Status == StatusFailed || st.Status == StatusAwaitingApproval {
+					waveHalted = true
 				}
 				if err := SaveRun(dir, state); err != nil && saveErr == nil {
 					saveErr = fmt.Errorf("failed to persist workflow state: %w", err)
@@ -323,7 +481,7 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 		if saveErr != nil {
 			return state, saveErr
 		}
-		if waveFailed {
+		if waveHalted {
 			return state, nil
 		}
 	}
@@ -332,29 +490,40 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 
 func FormatRun(st RunState) string {
 	done, failed := 0, 0
+	var awaiting []string
 	names := make([]string, 0, len(st.Nodes))
 	for id, n := range st.Nodes {
 		names = append(names, id)
-		if n.Status == StatusCompleted {
+		switch n.Status {
+		case StatusCompleted:
 			done++
-		} else if n.Status == StatusFailed {
+		case StatusFailed:
 			failed++
+		case StatusAwaitingApproval:
+			awaiting = append(awaiting, id)
 		}
 	}
 	sort.Strings(names)
+	sort.Strings(awaiting)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Workflow %s [run_id: %s · sandbox: %s] · %d/%d completed",
 		st.Name, st.RunID, st.SandboxMode, done, len(st.Nodes))
 	if failed > 0 {
 		fmt.Fprintf(&b, " · %d failed (resume with /workflow resume %s)", failed, st.RunID)
 	}
+	if len(awaiting) > 0 {
+		fmt.Fprintf(&b, " · awaiting approval: %s (approve with /workflow approve %s <node_id>)", strings.Join(awaiting, ", "), st.RunID)
+	}
 	for _, id := range names {
 		n := st.Nodes[id]
 		icon := "○"
-		if n.Status == StatusCompleted {
+		switch n.Status {
+		case StatusCompleted:
 			icon = "✓"
-		} else if n.Status == StatusFailed {
+		case StatusFailed:
 			icon = "✗"
+		case StatusAwaitingApproval:
+			icon = "⏸"
 		}
 		fmt.Fprintf(&b, "\n  %s %s (%dms)", icon, id, n.ElapsedMS)
 	}

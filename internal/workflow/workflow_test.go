@@ -115,3 +115,56 @@ func TestWorkflowUTF8DepTruncationAndSaveError(t *testing.T) {
 		t.Fatal("expected save error for unwritable state path")
 	}
 }
+
+func TestHybridDAGAgentApprovalAndTimeout(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "runs")
+	work := t.TempDir()
+	spec := Spec{
+		Name:           "hybrid-pipeline",
+		MaxConcurrency: 2,
+		Nodes: []Node{
+			{ID: "gather", Kind: KindShell, Command: "echo hello-dag"},
+			{ID: "review", Kind: KindAgent, DependsOn: []string{"gather"}, Agent: "reviewer", Prompt: "Review output: {{dep.gather}}"},
+			{ID: "gate", Kind: KindApproval, DependsOn: []string{"review"}, Description: "approve deploy"},
+			{ID: "deploy", Kind: KindShell, DependsOn: []string{"gate"}, Command: "echo deployed"},
+		},
+	}
+	runner := func(n Node, prompt string) (string, error) {
+		if n.Agent != "reviewer" || prompt != "Review output: hello-dag" {
+			return "", os.ErrInvalid
+		}
+		return "LGTM", nil
+	}
+	r1, err := ExecuteOrResumeWithRunner(dir, "hyb-1", spec, work, sandbox.ModeOff, runner)
+	if err != nil {
+		t.Fatalf("r1: %v", err)
+	}
+	if r1.Nodes["gather"].Status != StatusCompleted || r1.Nodes["review"].Output != "LGTM" || r1.Nodes["gate"].Status != StatusAwaitingApproval || r1.Nodes["deploy"].Status != StatusPending {
+		t.Fatalf("unexpected r1: %+v", r1.Nodes)
+	}
+
+	if _, err := ApproveNode(dir, "hyb-1", "gate"); err != nil {
+		t.Fatalf("ApproveNode: %v", err)
+	}
+	r2, err := ExecuteOrResumeWithRunner(dir, "hyb-1", spec, work, sandbox.ModeOff, runner)
+	if err != nil {
+		t.Fatalf("r2: %v", err)
+	}
+	if r2.Nodes["deploy"].Status != StatusCompleted || r2.Nodes["deploy"].Output != "deployed" {
+		t.Fatalf("unexpected r2: %+v", r2.Nodes)
+	}
+
+	tSpec := Spec{
+		Name: "timeout-check",
+		Nodes: []Node{
+			{ID: "slow", Kind: KindShell, Command: "sleep 5", TimeoutSecs: 1},
+		},
+	}
+	rt, err := ExecuteOrResume(dir, "to-1", tSpec, work, sandbox.ModeOff)
+	if err != nil {
+		t.Fatalf("timeout run err: %v", err)
+	}
+	if rt.Nodes["slow"].Status != StatusFailed || !strings.Contains(rt.Nodes["slow"].Output, "timed out") {
+		t.Fatalf("expected timeout failure, got %+v", rt.Nodes["slow"])
+	}
+}

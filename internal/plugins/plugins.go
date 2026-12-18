@@ -468,6 +468,39 @@ func InstalledSkillDirs(root string) []string {
 	return out
 }
 
+func InstalledAgentDirs(root string) []string {
+	var out []string
+	for _, dir := range VerifiedPluginDirs(root) {
+		d := filepath.Join(dir, "agents")
+		if st, err := os.Stat(d); err == nil && st.IsDir() {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func InstalledHookFiles(root string) []string {
+	var out []string
+	for _, dir := range VerifiedPluginDirs(root) {
+		f := filepath.Join(dir, "hooks.json")
+		if st, err := os.Stat(f); err == nil && !st.IsDir() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+func InstalledMCPFiles(root string) []string {
+	var out []string
+	for _, dir := range VerifiedPluginDirs(root) {
+		f := filepath.Join(dir, "mcp.json")
+		if st, err := os.Stat(f); err == nil && !st.IsDir() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 func FormatList(root string) string {
 	lf := LoadLockfile(root)
 	if len(lf.Plugins) == 0 {
