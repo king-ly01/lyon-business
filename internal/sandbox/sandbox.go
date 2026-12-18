@@ -81,6 +81,9 @@ func selectBackend() (string, error) {
 		if runtime.GOOS == "darwin" {
 			return "seatbelt", nil
 		}
+		if runtime.GOOS == "windows" {
+			return "windows-restricted-token", nil
+		}
 		return "landlock", nil
 	}
 	if runtime.GOOS == "linux" && (errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {

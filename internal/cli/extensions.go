@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +21,8 @@ import (
 	"github.com/king-ly01/lyonex/internal/i18n"
 	"github.com/king-ly01/lyonex/internal/mcp"
 	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyonex/internal/plugins"
+	"github.com/king-ly01/lyonex/internal/workflow"
 	"github.com/king-ly01/lyonex/internal/skills"
 	"github.com/king-ly01/lyonex/internal/tools"
 	"github.com/king-ly01/lyonex/internal/ui"
@@ -472,9 +475,81 @@ func redactURL(raw string) string {
 }
 
 func (a *app) cmdPlugins(arg string) error {
-	if !strings.EqualFold(strings.TrimSpace(arg), "reload") {
+	trimmed := strings.TrimSpace(arg)
+	fields := strings.Fields(trimmed)
+	if len(fields) > 0 {
+		sub := strings.ToLower(fields[0])
+		rest := strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+		root := plugins.PluginsRoot()
+		switch sub {
+		case "install":
+			if rest == "" {
+				return errors.New("usage: /plugins install <dir|git-url>")
+			}
+			e, err := plugins.InstallFromSource(root, rest)
+			if err != nil {
+				return err
+			}
+			short := e.SHA256
+			if len(short) > 12 {
+				short = short[:12]
+			}
+			fmt.Fprintf(a.stdout, "Installed plugin %s v%s [sha256:%s] (skills:%d mcp:%v hooks:%v agents:%d)\n",
+				e.Name, e.Version, short, e.Skills, e.MCP, e.Hooks, e.Agents)
+			return nil
+		case "update":
+			if rest == "" {
+				return errors.New("usage: /plugins update <name>")
+			}
+			e, err := plugins.UpdatePlugin(root, rest)
+			if err != nil {
+				return err
+			}
+			short := e.SHA256
+			if len(short) > 12 {
+				short = short[:12]
+			}
+			fmt.Fprintf(a.stdout, "Updated plugin %s v%s [sha256:%s]\n", e.Name, e.Version, short)
+			return nil
+		case "remove", "uninstall":
+			if rest == "" {
+				return errors.New("usage: /plugins remove <name>")
+			}
+			ok, err := plugins.RemovePlugin(root, rest)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("plugin not installed: %s", rest)
+			}
+			fmt.Fprintf(a.stdout, "Removed plugin %s and updated plugins.lock.json\n", rest)
+			return nil
+		case "verify":
+			checks, err := plugins.VerifyLockfile(root)
+			if err != nil {
+				return err
+			}
+			if len(checks) == 0 {
+				fmt.Fprintln(a.stdout, "No locked plugins in plugins.lock.json.")
+				return nil
+			}
+			fmt.Fprintln(a.stdout, "Plugin integrity check (SHA-256):")
+			for _, c := range checks {
+				mark := "✓"
+				if !c.OK {
+					mark = "✗"
+				}
+				fmt.Fprintf(a.stdout, "  %s %s: %s\n", mark, c.Name, c.Message)
+			}
+			return nil
+		}
+	}
+	if !strings.EqualFold(trimmed, "reload") {
 		pre, post := a.hooks.Rules()
 		fmt.Fprintf(a.stdout, "Lyonex native extensions\n  MCP servers: %d (/mcps)\n  Hooks: %d pre_tool, %d post_tool (/hooks)\n  Custom Agents: %d (/agents)\n  Skills: %d (/skills)\n", len(a.mcp.ServerStatuses()), len(pre), len(post), len(a.agents), len(a.skills))
+		if locked := plugins.FormatList(plugins.PluginsRoot()); locked != "" {
+			fmt.Fprintln(a.stdout, locked)
+		}
 		if notice := a.untrustedProjectNotice(); notice != "" {
 			fmt.Fprintln(a.stdout, "Notice: "+notice)
 		}
@@ -562,4 +637,77 @@ func (a *app) cmdSwarm(goal string) error {
 
 Goal: ` + goal)
 	return nil
+}
+
+func (a *app) cmdWorkflow(arg string) error {
+	dir := workflow.WorkflowsRoot()
+	trimmed := strings.TrimSpace(arg)
+	fields := strings.Fields(trimmed)
+	sub := ""
+	rest := ""
+	if len(fields) > 0 {
+		sub = strings.ToLower(fields[0])
+		rest = strings.TrimSpace(strings.TrimPrefix(trimmed, fields[0]))
+	}
+	switch sub {
+	case "", "list":
+		runs := workflow.ListRuns(dir)
+		if len(runs) == 0 {
+			fmt.Fprintln(a.stdout, "No persisted workflows yet. Usage: /workflow run <spec.json> | resume <run_id>")
+			return nil
+		}
+		fmt.Fprintf(a.stdout, "Persisted workflows (%d):\n", len(runs))
+		for i, r := range runs {
+			if i >= 15 {
+				break
+			}
+			done := 0
+			for _, n := range r.Nodes {
+				if n.Status == workflow.StatusCompleted {
+					done++
+				}
+			}
+			fmt.Fprintf(a.stdout, "  - %s (%s) · %d/%d completed\n", r.RunID, r.Name, done, len(r.Nodes))
+		}
+		return nil
+	case "run":
+		if rest == "" {
+			return errors.New("usage: /workflow run <spec.json>")
+		}
+		full := rest
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(a.workspace, full)
+		}
+		raw, err := os.ReadFile(full)
+		if err != nil {
+			return err
+		}
+		var spec workflow.Spec
+		if err := json.Unmarshal(raw, &spec); err != nil {
+			return err
+		}
+		runID := fmt.Sprintf("wf-%d", time.Now().UnixMilli())
+		st, err := workflow.ExecuteOrResume(dir, runID, spec, a.workspace)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(a.stdout, workflow.FormatRun(st))
+		return nil
+	case "resume":
+		if rest == "" {
+			return errors.New("usage: /workflow resume <run_id>")
+		}
+		existing, err := workflow.LoadRun(dir, rest)
+		if err != nil {
+			return err
+		}
+		st, err := workflow.ExecuteOrResume(dir, rest, existing.Spec, a.workspace)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(a.stdout, workflow.FormatRun(st))
+		return nil
+	default:
+		return errors.New("usage: /workflow [list | run <spec.json> | resume <run_id>]")
+	}
 }

@@ -51,6 +51,7 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/mcps", Aliases: []string{"/mcp"}, Description: i18n.T(a.lang, "cmd_mcps"), TakesArg: true},
 		{Name: "/swarm", Description: i18n.T(a.lang, "cmd_swarm"), TakesArg: true},
 		{Name: "/plugins", Description: i18n.T(a.lang, "cmd_plugins"), TakesArg: true},
+		{Name: "/workflow", Description: "Run or resume persistent DAG workflows (list | run <json> | resume <id>)", TakesArg: true},
 		{Name: "/memory", Description: i18n.T(a.lang, "cmd_memory"), TakesArg: true},
 		{Name: "/remember", Description: i18n.T(a.lang, "cmd_remember"), TakesArg: true},
 		{Name: "/forget", Description: i18n.T(a.lang, "cmd_forget"), TakesArg: true},
@@ -191,6 +192,8 @@ func (a *app) handleSlashCommand(line string) bool {
 		err = a.cmdSwarm(arg)
 	case "/plugins":
 		err = a.cmdPlugins(arg)
+	case "/workflow":
+		err = a.cmdWorkflow(arg)
 	case "/memory", "/remember", "/forget":
 		err = a.cmdMemory(cmd, arg)
 	case "/undo":
