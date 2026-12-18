@@ -1,14 +1,14 @@
 package cli
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"context"
 	"errors"
 	"fmt"
-	"os"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -253,6 +253,8 @@ func (a *app) cmdHooks(arg string) error {
 				fmt.Fprintf(a.stdout, "  [%s] matcher=%q command=%q timeout_ms=%d disabled=%t\n", r.Scope, r.Matcher, r.Command, r.TimeoutMS, r.Disabled)
 			}
 		}
+		show(hooks.EventPreApproval, all[hooks.EventPreApproval])
+		show(hooks.EventToolError, all[hooks.EventToolError])
 		show(hooks.EventPreTool, all[hooks.EventPreTool])
 		show(hooks.EventPostTool, all[hooks.EventPostTool])
 		for _, ev := range []string{hooks.EventSessionStart, hooks.EventUserPromptSubmit, hooks.EventPreCompact, hooks.EventStop} {

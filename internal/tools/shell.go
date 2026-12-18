@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
+
 	"time"
 
 	"github.com/king-ly01/lyonex/internal/permissions"
@@ -109,7 +110,7 @@ var _ RichTool = (*ShellTool)(nil)
 func (t *ShellTool) Name() string                       { return "shell" }
 func (t *ShellTool) Capability() permissions.Capability { return permissions.CapShell }
 func (t *ShellTool) Description() string {
-	return "Execute a Linux shell command (/bin/sh -c) in the workspace with timeout and full process-group cleanup."
+	return "Execute a native shell command in the workspace with timeout and full process-group cleanup."
 }
 func (t *ShellTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
@@ -185,7 +186,7 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 	case <-runCtx.Done():
 		timedOut = true
 		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = osport.Kill(cmd.Process.Pid)
 		}
 		waitErr = <-done
 	}
@@ -495,7 +496,7 @@ func (tm *TaskManager) Kill(id string) error {
 		bt.EndedAt = time.Now().UTC()
 		tm.releaseLocked()
 		if bt.PID > 0 {
-			_ = syscall.Kill(-bt.PID, syscall.SIGKILL)
+			_ = osport.Kill(bt.PID)
 		}
 	}
 	bt.mu.Unlock()

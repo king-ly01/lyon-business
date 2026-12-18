@@ -524,7 +524,7 @@ func (e *Engine) summarizeWithModel(ctx context.Context, older []model.Message) 
 	modelID := e.CurrentModel()
 	req := model.ChatRequest{
 		Model:           modelID,
-		SessionID:       e.SessionID,
+		SessionID:       e.cacheScope(),
 		ReasoningEffort: CompactionReasoningEffort(modelID),
 		Messages: []model.Message{
 			{

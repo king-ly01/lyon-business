@@ -8,13 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
+
 	"time"
 
 	"github.com/king-ly01/lyonex/internal/config"
@@ -24,6 +25,8 @@ const (
 	ScopeGlobal  = "global"
 	ScopeProject = "project"
 
+	EventPreApproval      = "pre_approval"
+	EventToolError        = "tool_error"
 	EventPreTool          = "pre_tool"
 	EventPostTool         = "post_tool"
 	EventSessionStart     = "session_start"
@@ -56,6 +59,8 @@ type HookRule struct {
 
 // HooksFile is the hooks.json document.
 type HooksFile struct {
+	PreApproval      []HookRule `json:"pre_approval,omitempty"`
+	ToolError        []HookRule `json:"tool_error,omitempty"`
 	PreTool          []HookRule `json:"pre_tool,omitempty"`
 	PostTool         []HookRule `json:"post_tool,omitempty"`
 	SessionStart     []HookRule `json:"session_start,omitempty"`
@@ -72,6 +77,8 @@ type LoadedRule struct {
 }
 
 type loadedRules struct {
+	preApproval      []LoadedRule
+	toolError        []LoadedRule
 	preTool          []LoadedRule
 	postTool         []LoadedRule
 	sessionStart     []LoadedRule
@@ -84,6 +91,8 @@ type loadedRules struct {
 // Reload build a new set and the mutex only guards the swap.
 type Manager struct {
 	mu               sync.RWMutex
+	preApproval      []LoadedRule
+	toolError        []LoadedRule
 	preTool          []LoadedRule
 	postTool         []LoadedRule
 	sessionStart     []LoadedRule
@@ -112,6 +121,8 @@ func LoadGlobal(workspace string) (*Manager, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.preApproval = lr.preApproval
+		m.toolError = lr.toolError
 		m.preTool = lr.preTool
 		m.postTool = lr.postTool
 		m.sessionStart = lr.sessionStart
@@ -140,6 +151,8 @@ func LoadWithTrust(workspace string, projectTrusted bool) (*Manager, error) {
 		if err != nil {
 			return nil, err
 		}
+		m.preApproval = append(m.preApproval, lr.preApproval...)
+		m.toolError = append(m.toolError, lr.toolError...)
 		m.preTool = append(m.preTool, lr.preTool...)
 		m.postTool = append(m.postTool, lr.postTool...)
 		m.sessionStart = append(m.sessionStart, lr.sessionStart...)
@@ -173,6 +186,8 @@ func (m *Manager) ReloadWithTrust(workspace string, projectTrusted bool) error {
 		return err
 	}
 	m.mu.Lock()
+	m.preApproval = next.preApproval
+	m.toolError = next.toolError
 	m.preTool = next.preTool
 	m.postTool = next.postTool
 	m.sessionStart = next.sessionStart
@@ -225,6 +240,8 @@ func (m *Manager) AllRules() map[string][]LoadedRule {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return map[string][]LoadedRule{
+		EventPreApproval:      append([]LoadedRule(nil), m.preApproval...),
+		EventToolError:        append([]LoadedRule(nil), m.toolError...),
 		EventPreTool:          append([]LoadedRule(nil), m.preTool...),
 		EventPostTool:         append([]LoadedRule(nil), m.postTool...),
 		EventSessionStart:     append([]LoadedRule(nil), m.sessionStart...),
@@ -258,15 +275,19 @@ func (m *Manager) Workspace() string {
 // failure, including a hook that cannot start, times out or is cancelled. The
 // returned error carries the hook's trimmed output.
 func (m *Manager) RunPreTool(ctx context.Context, toolName string, args json.RawMessage, workspace string) error {
+	return m.RunToolEvent(ctx, EventPreTool, toolName, args, workspace)
+}
+func (m *Manager) RunToolEvent(ctx context.Context, kind, toolName string, args json.RawMessage, workspace string) error {
+
 	if m == nil {
 		return nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	rules, ws, allowProject := m.snapshot(false, workspace)
+	rules, ws, allowProject := m.snapshotEvent(kind, workspace)
 	event := hookEvent{
-		Event:     EventPreTool,
+		Event:     kind,
 		Tool:      toolName,
 		Arguments: normalizeJSON(args),
 		Workspace: ws,
@@ -277,7 +298,7 @@ func (m *Manager) RunPreTool(ctx context.Context, toolName string, args json.Raw
 		}
 		out, err := runHook(ctx, rule, event, allowProject)
 		if err != nil {
-			return hookError(EventPreTool, rule.HookRule, out, err)
+			return hookError(kind, rule.HookRule, out, err)
 		}
 	}
 	return nil
@@ -385,6 +406,10 @@ func (m *Manager) snapshotEvent(eventName, workspace string) ([]LoadedRule, stri
 	allowed, check := m.projectAllowed, m.trustCheck
 	var rules []LoadedRule
 	switch eventName {
+	case EventPreApproval:
+		rules = m.preApproval
+	case EventToolError:
+		rules = m.toolError
 	case EventPreTool:
 		rules = m.preTool
 	case EventPostTool:
@@ -429,6 +454,8 @@ func loadFile(path, scope string) (loadedRules, error) {
 		}
 		return out
 	}
+	lr.preApproval = wrap(hf.PreApproval)
+	lr.toolError = wrap(hf.ToolError)
 	lr.preTool = wrap(hf.PreTool)
 	lr.postTool = wrap(hf.PostTool)
 	lr.sessionStart = wrap(hf.SessionStart)
@@ -544,11 +571,11 @@ func runHook(ctx context.Context, rule LoadedRule, event hookEvent, allowProject
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	cmd := exec.Command("/bin/sh", "-c", rule.Command)
+	cmd := osport.Shell(rule.Command)
 	cmd.Dir = event.Workspace
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = hookEnv(event.Event, event.Tool, event.Workspace)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	osport.Group(cmd)
 	cmd.WaitDelay = 250 * time.Millisecond
 	outBuf := newBoundedBuffer(maxHookOutputBytes)
 	cmd.Stdout = outBuf
@@ -570,7 +597,7 @@ func runHook(ctx context.Context, rule LoadedRule, event hookEvent, allowProject
 	case <-runCtx.Done():
 		timedOut = true
 		if cmd.Process != nil && cmd.Process.Pid > 0 {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			_ = osport.Kill(cmd.Process.Pid)
 		}
 		waitErr = <-done
 	}

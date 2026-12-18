@@ -3,11 +3,11 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 )
 
 // ResolveSafePath resolves targetPath relative to workspaceRoot and guarantees it stays inside
@@ -109,11 +109,7 @@ func checkNoSymlinkEscape(realRoot, candidate string) error {
 
 // OpenReadNoFollow opens a regular file for reading with O_NOFOLLOW to avoid TOCTOU symlink races.
 func OpenReadNoFollow(path string) (*os.File, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), path), nil
+	return osport.Open(path)
 }
 
 // AtomicWriteFile writes content to path atomically via temp file + rename in the same directory.

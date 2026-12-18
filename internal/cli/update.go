@@ -210,6 +210,9 @@ func (a *app) checkReleaseMeta(ctx context.Context, out io.Writer) (githubReleas
 	}
 
 	assetName := "lyonex-" + runtime.GOOS + "-" + runtime.GOARCH
+	if runtime.GOOS == "windows" {
+		assetName += ".exe"
+	}
 	binary, err := rel.downloadable(assetName)
 	if err != nil {
 		return githubRelease{}, "", githubAsset{}, githubAsset{}, false, err
@@ -300,7 +303,18 @@ func (a *app) installReleaseTo(ctx context.Context, out io.Writer, binary, sums 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpPath, exePath); err != nil {
+	if runtime.GOOS == "windows" {
+		old := tmpPath + ".previous"
+		if err := os.Rename(exePath, old); err != nil {
+			return fmt.Errorf("stage current executable: %w", err)
+		}
+		if err := os.Rename(tmpPath, exePath); err != nil {
+			return errors.Join(err, os.Rename(old, exePath))
+		}
+		if err := os.Remove(old); err != nil {
+			fmt.Fprintf(out, "Previous binary may be removed after exit: %s\n", old)
+		}
+	} else if err := os.Rename(tmpPath, exePath); err != nil {
 		return fmt.Errorf("replace %s: %w", exePath, err)
 	}
 	fmt.Fprintf(out, "Verified SHA256 %s\nInstalled to %s\n", want, exePath)

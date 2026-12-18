@@ -355,11 +355,7 @@ type responsesEventResponse struct {
 	IncompleteDetails *struct {
 		Reason string `json:"reason"`
 	} `json:"incomplete_details"`
-	Usage *struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
-		TotalTokens  int `json:"total_tokens"`
-	} `json:"usage"`
+	Usage *Usage `json:"usage"`
 }
 
 func (r *responsesEventResponse) nonTerminalDetails() (status, reason string, failed bool) {
@@ -1136,11 +1132,7 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 			sawCompleted = true
 			if ev.Response != nil && ev.Response.Usage != nil {
 				u := ev.Response.Usage
-				usage = Usage{
-					PromptTokens:     u.InputTokens,
-					CompletionTokens: u.OutputTokens,
-					TotalTokens:      u.TotalTokens,
-				}
+				usage = *u
 				if onEvent != nil {
 					uc := usage
 					onEvent(StreamEvent{Type: StreamUsage, Usage: &uc})

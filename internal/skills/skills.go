@@ -2,6 +2,7 @@ package skills
 
 import (
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"io"
 	"io/fs"
 	"os"
@@ -354,11 +355,10 @@ func (s Skill) readFallback() ([]byte, error) {
 		}
 		return readSkillFile(root, dirName)
 	}
-	fd, err := syscall.Open(s.Path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0)
+	f, err := osport.Open(s.Path)
 	if err != nil {
 		return nil, err
 	}
-	f := os.NewFile(uintptr(fd), s.Path)
 	defer f.Close()
 	return readBoundedSkill(f, nil)
 }

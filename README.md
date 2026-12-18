@@ -1,6 +1,8 @@
 # Lyonex
 
-Pure Linux Go CLI AI coding agent (`Lyonex 0.4.5 · Go`), built with the Go standard library only (`CGO_ENABLED=0`, zero external dependencies).
+Lyonex 0.6.0 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
+
+Shell isolation: Linux uses Landlock, macOS uses sandbox-exec when available. On Windows, restricted shell commands are refused; native file operations remain available. Chromium requires its normal browser sandbox. New hook events: pre_approval (can veto, never grant), tool_error (metadata only). Use grep_search with symbol=true for declarations and references or web_search with site:domain keywords for scoped results.
 
 Lyonex is an independent tool with its own identity, configuration and session store: configuration lives under `~/.config/lyonex/`, sessions under `~/.local/share/lyonex/`, and skills in `<workspace>/.lyonex/skills`, `<workspace>/.agents/skills`, `~/.config/lyonex/skills`, `~/.agents/skills`, `~/.codex/skills`, and `~/.claude/skills` (earliest priority wins on duplicate names; `read_file` permits read-only access to global skill directories while Lyonex never writes to other tools' directories).
 
@@ -30,7 +32,7 @@ Lyonex is an independent tool with its own identity, configuration and session s
 
 ## Build
 
-Requires Go 1.24+ on Linux:
+Requires Go 1.24+ (example for Linux):
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lyonex ./cmd/lyonex

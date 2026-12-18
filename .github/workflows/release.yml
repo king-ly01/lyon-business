@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  release-linux:
+  build:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -25,22 +25,60 @@ jobs:
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
-          CGO_ENABLED=0 go test -count=1 ./...
-          go test -count=1 -race ./...
+          CGO_ENABLED=0 go test -p 1 -count=1 ./...
+          go test -p 1 -count=1 -race ./...
 
-      - name: Build static Linux binaries
+      - name: Build all release binaries
+        shell: bash
         run: |
+          set -eu
           mkdir -p dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/lyonex-linux-amd64 ./cmd/lyonex
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o dist/lyonex-linux-arm64 ./cmd/lyonex
-          (cd dist && sha256sum lyonex-linux-amd64 lyonex-linux-arm64 > SHA256SUMS)
-
-      - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              name="lyonex-$os-$arch"
+              if [[ "$os" == windows ]]; then name="$name.exe"; fi
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/$name" ./cmd/lyonex
+            done
+          done
+          dist/lyonex-linux-amd64 --version
+          cd dist
+          sha256sum lyonex-* > SHA256SUMS
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
-            dist/lyonex-linux-amd64
-            dist/lyonex-linux-arm64
-            dist/SHA256SUMS
+          name: binaries
+          path: dist/
+  smoke:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - runner: windows-latest
+            binary: lyonex-windows-amd64.exe
+          - runner: macos-15
+            binary: lyonex-darwin-arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+      - shell: bash
+        run: |
+          chmod +x "./${{ matrix.binary }}"
+          "./${{ matrix.binary }}" --version
+          "./${{ matrix.binary }}" --help
+  publish:
+    needs: smoke
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - run: cd dist && sha256sum -c SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          make_latest: true
           generate_release_notes: true

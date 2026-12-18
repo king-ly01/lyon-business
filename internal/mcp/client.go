@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"io"
 	"os"
 	"os/exec"
@@ -15,7 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
+
 	"time"
 
 	"github.com/king-ly01/lyonex/internal/config"
@@ -189,7 +190,7 @@ func StartClientWithOptions(ctx context.Context, name string, cfg config.MCPServ
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
 			"name":    "lyonex",
-			"version": "0.5.0",
+			"version": "0.6.0",
 		},
 	})
 	if err != nil {
@@ -245,7 +246,7 @@ func newStdioTransportWithOptions(cfg config.MCPServerConfig, opts StartOptions)
 	}
 	cmd := exec.Command(cfg.Command, cfg.Args...)
 	cmd.Env = mergeEnv(os.Environ(), cfg.Env)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	osport.Group(cmd)
 
 	stderrBuf := newBoundedBuffer(maxStderrBytes)
 	cmd.Stderr = stderrBuf
@@ -699,7 +700,7 @@ func (t *stdioTransport) close() error {
 	case <-t.waitDone:
 		return nil
 	case <-time.After(closeGracePeriod):
-		_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
+		_ = osport.Kill(t.cmd.Process.Pid)
 	}
 	select {
 	case <-t.waitDone:

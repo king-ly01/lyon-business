@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,7 +49,7 @@ func hostLockPath(dir, sessionID string) string   { return filepath.Join(dir, se
 // flock applies how to fd, retrying only when a signal interrupts the call.
 func flock(fd, how int) error {
 	for {
-		err := syscall.Flock(fd, how)
+		err := osport.Lock(fd, how)
 		if !errors.Is(err, syscall.EINTR) {
 			return err
 		}
@@ -61,7 +62,7 @@ func releaseLockFile(f *os.File) error {
 	if f == nil {
 		return nil
 	}
-	unlockErr := flock(int(f.Fd()), syscall.LOCK_UN)
+	unlockErr := flock(int(f.Fd()), osport.Unlock)
 	closeErr := f.Close()
 	return errors.Join(unlockErr, closeErr)
 }
@@ -79,7 +80,7 @@ func WithSessionLock(sessionID string, fn func(dir string) error) error {
 		return err
 	}
 	defer releaseLockFile(f)
-	if err := flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	if err := flock(int(f.Fd()), osport.Exclusive); err != nil {
 		return err
 	}
 	return fn(dir)
@@ -96,7 +97,7 @@ func tryAcquireHostLockLocked(dir, sessionID string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+	if err := flock(int(f.Fd()), osport.Exclusive|osport.Nonblock); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
 			return nil, ErrHostLockHeld

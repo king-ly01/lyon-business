@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"sync"
 	"strings"
+	"sync"
 
 	"github.com/king-ly01/lyonex/internal/config"
 	"github.com/king-ly01/lyonex/internal/permissions"

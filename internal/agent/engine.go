@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,7 +77,7 @@ type TurnResult struct {
 type Engine struct {
 	Client               *model.Client
 	Registry             *tools.Registry
-	LazyToolResolver func(ctx context.Context, name string) (tools.Tool, bool)
+	LazyToolResolver     func(ctx context.Context, name string) (tools.Tool, bool)
 	Perms                *permissions.Manager
 	Store                *store.Store
 	SessionID            string
@@ -181,14 +182,14 @@ func (e *Engine) ExtraDirsSnapshot() []ExtraDir {
 func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) string {
 	var b strings.Builder
 
-	b.WriteString("You are Lyonex, an independent AI coding agent that runs as a pure-Linux Go CLI inside a local workspace.\n")
+	b.WriteString("You are Lyonex, an independent AI coding agent that runs as a cross-platform Go CLI inside a local workspace.\n")
 	b.WriteString("You are not Codex, not Claude Code, and not OpenCode.\n")
 	b.WriteString("Never present yourself as any of those tools, and never tell the user to restart Codex or to inspect Codex's folders.\n")
 	b.WriteString("Use the available tools to inspect files, run commands, and complete the user's task accurately.\n")
 	if workspace != "" {
 		fmt.Fprintf(&b, "\nWorkspace: %s\n", workspace)
 	}
-	fmt.Fprintf(&b, "Platform: Linux (%s/%s). Use Linux/POSIX paths and shell commands.\n", runtime.GOOS, runtime.GOARCH)
+	fmt.Fprintf(&b, "Platform: %s/%s. Use native paths and shell commands. Check cross-file callers after interface changes.\n", runtime.GOOS, runtime.GOARCH)
 	if workspace != "" {
 		if snap := formatWorkspaceSnapshot(workspace); snap != "" {
 			b.WriteString(snap)
@@ -197,7 +198,7 @@ func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) stri
 	}
 	b.WriteString(`
 ## Workspace Execution Guide
-OS: linux. Prefer python3 for scripts.
+OS: ` + runtime.GOOS + `. Prefer python3 for scripts.
 Run independent reads and web requests in parallel. In a separate batch, run independent writes and edits to distinct files in parallel.
 Skip list_dir and find_files when paths are known, and do not call read_file on files already attached in the user message. Prefer edit_file over overwriting existing files.
 Ops & external tool configuration: before modifying configs for external CLIs (e.g. Codex, OpenCode, SSH, Docker), inspect existing config files and actual CLI behavior first—never guess provider names, base URLs, or model prefixes. Back up user configs before editing, preserve unrelated sections, and verify syntax plus real CLI checks before reporting done. If a target config lives outside the current workspace (e.g. ~/.codex), do not retry rejected file tools; use shell when permitted or ask the user to attach the directory with /add-dir <path>.
@@ -477,6 +478,8 @@ func (e *Engine) AddUsage(u model.Usage) {
 	e.usageMu.Lock()
 	defer e.usageMu.Unlock()
 	e.TotalUsage.PromptTokens += u.PromptTokens
+	e.TotalUsage.CachedTokens += u.CachedTokens
+	e.TotalUsage.ReasoningTokens += u.ReasoningTokens
 	e.TotalUsage.CompletionTokens += u.CompletionTokens
 	e.TotalUsage.TotalTokens += u.TotalTokens
 }
@@ -843,7 +846,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	toolCallsUsed := 0
 	breaker := newCircuitBreakerState()
 	wroteCode := false
-	lastShellFailed := false
+	failedChecks := make(map[string]bool)
 	completionGuardUsed := false
 
 	if e.HooksManager != nil {
@@ -893,7 +896,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 
 		req := model.ChatRequest{
 			Messages:        e.buildRequestMessages(),
-			SessionID:       e.SessionID,
+			SessionID:       e.cacheScope(),
 			ReasoningEffort: e.CurrentReasoningEffort(),
 		}
 		if e.Registry != nil {
@@ -997,12 +1000,20 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		assistantIdx := len(e.Messages) - 1
 
 		if len(resp.ToolCalls) == 0 {
-			if step > 0 && !completionGuardUsed && step+1 < maxSteps {
+			if !completionGuardUsed && step+1 < maxSteps {
 				var guardMsg string
 				if strings.TrimSpace(resp.Content) == "" {
 					guardMsg = "Your previous response was empty. Provide a concise final summary of what you completed or what blocked you."
-				} else if wroteCode && lastShellFailed {
+				} else if wroteCode && len(failedChecks) > 0 {
 					guardMsg = "Your last shell verification failed after modifying code. Fix the issue and re-run verification before finishing, or clearly report an external blocker."
+				}
+				if guardMsg == "" {
+					for _, item := range e.Todos.List() {
+						if item.Status == "pending" || item.Status == "in_progress" {
+							guardMsg = "Resolve open tasks with update_tasks before finishing, or report a concrete blocker."
+							break
+						}
+					}
 				}
 				if guardMsg != "" {
 					completionGuardUsed = true
@@ -1106,9 +1117,11 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 							break
 						}
 					}
-					lastShellFailed = !denied
+					if !denied {
+						failedChecks[out.sig] = true
+					}
 				} else {
-					lastShellFailed = false
+					delete(failedChecks, out.sig)
 				}
 			}
 		}
@@ -1164,7 +1177,12 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 			blocked = true
 		case permissions.Ask:
 			choice := ApproveDeny
-			if e.Approve != nil {
+			if err := e.HooksManager.RunToolEvent(ctx, "pre_approval", permToolName, rawArgs, e.Workspace); err != nil {
+				if appendErr := e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: "Approval blocked by pre_approval hook."}); appendErr != nil {
+					return toolCallOutcome{}, appendErr
+				}
+				return toolCallOutcome{name: tc.Function.Name, sig: sig, failed: true}, nil
+			} else if e.Approve != nil {
 				var err error
 				choice, err = e.Approve(ctx, permToolName, capability, rawArgs)
 				if err != nil {
@@ -1249,6 +1267,9 @@ func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool to
 		result.text, result.rich, result.err = e.executeToolCall(ctx, tool, args)
 	}
 	result.ok = result.err == nil && !result.rich.IsError
+	if !result.ok {
+		_ = e.HooksManager.RunToolEvent(ctx, "tool_error", name, nil, e.Workspace)
+	}
 	result.walErr = e.recordToolEnd(tc.ID, result.text, result.err)
 	result.text = formatToolResult(result.text, result.err)
 	if preErr == nil {
@@ -1332,4 +1353,12 @@ func (e *Engine) lookupTool(name string) (tools.Tool, bool) {
 		return e.LazyToolResolver(context.Background(), name)
 	}
 	return nil, false
+}
+
+func (e *Engine) cacheScope() string {
+	if e.Workspace == "" || e.SessionID == "" {
+		return e.SessionID
+	}
+	digest := sha256.Sum256([]byte(filepath.Clean(e.Workspace)))
+	return fmt.Sprintf("ws:%x", digest[:16])
 }

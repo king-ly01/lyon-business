@@ -554,7 +554,8 @@ func (t *GrepSearchTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
-			"query": {"type": "string", "description": "Go regex by default (e.g. Foo|Bar). Invalid patterns automatically fall back to literal matching."},
+			"symbol":{"type":"boolean","description":"Find an exact identifier, declarations first then references."},
+ "query": {"type": "string", "description": "Go regex by default (e.g. Foo|Bar). Invalid patterns automatically fall back to literal matching."},
 			"path": {"type": "string", "description": "Directory or file relative to workspace (default '.')."},
 			"regex": {"type": "boolean", "default": true, "description": "Set regex: false to force literal substring matching."},
 			"case_insensitive": {"type": "boolean", "description": "Case-insensitive search."}
@@ -565,6 +566,7 @@ func (t *GrepSearchTool) Parameters() json.RawMessage {
 
 func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
 	var args struct {
+		Symbol          bool
 		Query           string `json:"query"`
 		Path            string `json:"path"`
 		Regex           *bool  `json:"regex"`
@@ -582,7 +584,19 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	}
 
 	var re *regexp.Regexp
-	if args.Regex == nil || *args.Regex {
+	var decl *regexp.Regexp
+	var refs strings.Builder
+	if args.Symbol {
+		if !regexp.MustCompile("^[a-zA-Z_][a-zA-Z_0-9]*$").MatchString(args.Query) {
+			return "", errors.New("symbol requires an identifier")
+		}
+		prefix := ""
+		if args.CaseInsensitive {
+			prefix = "(?i)"
+		}
+		re = regexp.MustCompile(prefix + "\\b" + args.Query + "\\b")
+		decl = regexp.MustCompile(prefix + "\\b(?:func(?:\\s*\\([^)]*\\))?|fn|def|class|struct|interface|type|trait|const|let|var|function|enum)\\s+" + args.Query + "\\b")
+	} else if args.Regex == nil || *args.Regex {
 		expr := args.Query
 		if args.CaseInsensitive {
 			expr = "(?i)" + expr
@@ -627,7 +641,14 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 				matched = strings.Contains(line, needle)
 			}
 			if matched {
-				fmt.Fprintf(&out, "%s:%d: %s\n", rel, lineNum, line)
+				dst := &out
+				if args.Symbol && !decl.MatchString(line) {
+					dst = &refs
+					if refs.Len() >= 8192 {
+						continue
+					}
+				}
+				fmt.Fprintf(dst, "%s:%d: %s\n", rel, lineNum, line)
 				hits++
 				if hits >= maxHits {
 					return
@@ -662,6 +683,9 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		})
 	}
 
+	if args.Symbol && hits > 0 {
+		return "Declarations:\n" + out.String() + "References:\n" + refs.String(), nil
+	}
 	if hits == 0 {
 		return "(no matches)", nil
 	}
@@ -670,7 +694,6 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	}
 	return out.String(), nil
 }
-
 
 // fuzzyIndentMatch finds a unique line-aligned block in content whose trimmed lines
 // match target's trimmed lines. Returns ("", false) if 0 or >1 matches exist.

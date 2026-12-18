@@ -307,7 +307,7 @@ func TestTurnSessionCacheKey(t *testing.T) {
 	if err := json.Unmarshal(fs.requestBody(0), &body); err != nil {
 		t.Fatal(err)
 	}
-	if got := body["prompt_cache_key"]; got != "lyonex:turn-session" {
+	if got := body["prompt_cache_key"]; got != "lyonex:"+e.cacheScope() || !strings.HasPrefix(e.cacheScope(), "ws:") {
 		t.Fatalf("prompt_cache_key = %v", got)
 	}
 }
@@ -1135,6 +1135,7 @@ func TestEngineNativeToolsWiring(t *testing.T) {
 		respondChat("", "", []model.ToolCall{
 			makeToolCall("tr1", "read_tasks", `{}`),
 		}, model.Usage{}),
+		respondChat("premature final", "", nil, model.Usage{}),
 		respondChat("native tools done", "", nil, model.Usage{}),
 	)
 	e := &Engine{

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"io"
 	"os"
 	"path/filepath"
@@ -87,7 +88,7 @@ func (s *Store) withFileLock(fn func() error) error {
 	}
 	defer f.Close()
 	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+		err := osport.Lock(int(f.Fd()), osport.Exclusive)
 		if err == nil {
 			break
 		}
@@ -95,7 +96,7 @@ func (s *Store) withFileLock(fn func() error) error {
 			return err
 		}
 	}
-	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	defer osport.Lock(int(f.Fd()), osport.Unlock)
 	return fn()
 }
 

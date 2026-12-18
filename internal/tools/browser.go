@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"io"
 	"net"
 	"net/http"
@@ -18,11 +19,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
+
 	"time"
 	"unicode/utf8"
 
@@ -176,7 +178,7 @@ func (t *BrowserTool) cleanupLocked() {
 	}
 	if t.cmd != nil && t.cmd.Process != nil {
 		if t.cmd.Process.Pid > 0 {
-			_ = syscall.Kill(-t.cmd.Process.Pid, syscall.SIGKILL)
+			_ = osport.Kill(t.cmd.Process.Pid)
 		}
 		_ = t.cmd.Process.Kill()
 		_ = t.cmd.Wait()
@@ -206,16 +208,13 @@ func (t *BrowserTool) ensureStartedLocked(ctx context.Context) error {
 
 	cmd := exec.Command(bin,
 		"--headless",
-		"--no-sandbox",
 		"--disable-gpu",
 		"--remote-debugging-port=0",
 		"--user-data-dir="+userDataDir,
 		"about:blank",
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		Setpgid:   true,
-		Pdeathsig: syscall.SIGKILL,
-	}
+	osport.Group(cmd)
+	osport.BrowserLifetime(cmd)
 	stderrPipe, err := cmd.StderrPipe()
 	if err != nil {
 		_ = os.RemoveAll(userDataDir)
@@ -236,9 +235,13 @@ func (t *BrowserTool) ensureStartedLocked(ctx context.Context) error {
 	go func() {
 		scanner := bufio.NewScanner(stderrPipe)
 		scanner.Buffer(make([]byte, 0, 16*1024), 256*1024)
+		sandboxFailure := false
 		found := false
 		for scanner.Scan() {
 			line := scanner.Text()
+			if strings.Contains(line, "No usable sandbox") {
+				sandboxFailure = true
+			}
 			if !found {
 				if m := reDevToolsWS.FindStringSubmatch(line); len(m) >= 3 {
 					found = true
@@ -247,7 +250,9 @@ func (t *BrowserTool) ensureStartedLocked(ctx context.Context) error {
 			}
 		}
 		if !found {
-			if err := scanner.Err(); err != nil {
+			if sandboxFailure {
+				errCh <- errors.New("no usable browser sandbox: select a supported browser with LYONEX_CHROME_BIN")
+			} else if err := scanner.Err(); err != nil {
 				errCh <- fmt.Errorf("read browser stderr: %w", err)
 			} else {
 				errCh <- errors.New("browser exited before DevTools port was ready")
@@ -674,6 +679,26 @@ func discoverChromeBinaryWithEnv(envBin, home string, lookPath func(string) (str
 			return "", fmt.Errorf("LYONEX_CHROME_BIN %q is not a valid executable file", p)
 		}
 		return p, nil
+	}
+	if runtime.GOOS == "darwin" {
+		for _, app := range []string{"Google Chrome", "Chromium", "Microsoft Edge"} {
+			path := filepath.Join("/Applications", app+".app", "Contents", "MacOS", app)
+			if info, err := os.Stat(path); err == nil && !info.IsDir() {
+				return path, nil
+			}
+		}
+	}
+	if runtime.GOOS == "windows" {
+		for _, root := range []string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"} {
+			if base := os.Getenv(root); filepath.IsAbs(base) {
+				for _, app := range []string{"Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"} {
+					path := filepath.Join(base, app)
+					if info, err := os.Stat(path); err == nil && !info.IsDir() {
+						return path, nil
+					}
+				}
+			}
+		}
 	}
 	if home != "" {
 		patterns := []string{

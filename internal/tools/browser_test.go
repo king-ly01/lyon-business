@@ -252,6 +252,9 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 		raw, _ := json.Marshal(args)
 		out, err := bt.Execute(context.Background(), raw, env)
 		if err != nil {
+			if strings.Contains(err.Error(), "no usable browser sandbox:") && os.Getenv("CI") == "" {
+				t.Skipf("CDP prerequisite unavailable: %v", err)
+			}
 			t.Fatalf("action %v failed: %v", args["action"], err)
 		}
 		return out

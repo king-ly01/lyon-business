@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -72,7 +73,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 	}
 	perSourceTimeout := t.SourceTimeout
 	if perSourceTimeout <= 0 {
-		perSourceTimeout = 8 * time.Second
+		perSourceTimeout = 4 * time.Second
 	}
 
 	type source struct {
@@ -80,6 +81,18 @@ func (t *WebSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 		fn   func(context.Context, string, int) ([]SearchResult, error)
 	}
 	var sources []source
+	ctx, stop := context.WithTimeout(ctx, 8*time.Second)
+	defer stop()
+	site := ""
+	if fields := strings.Fields(query); strings.HasPrefix(fields[0], "site:") {
+		site = strings.ToLower(strings.TrimPrefix(fields[0], "site:"))
+		if !regexp.MustCompile("^[a-z0-9][a-z0-9.-]*[.][a-z]{2,}$").MatchString(site) {
+			return "", errors.New("invalid site domain")
+		}
+		sources = append(sources, source{name: "site", fn: func(c context.Context, q string, n int) ([]SearchResult, error) {
+			return t.siteLinks(c, site, fields[1:], n)
+		}})
+	}
 
 	if key := strings.TrimSpace(os.Getenv("TAVILY_API_KEY")); key != "" {
 		sources = append(sources, source{
@@ -127,6 +140,15 @@ func (t *WebSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", src.name, err))
 			continue
+		}
+		if site != "" {
+			filtered := results[:0]
+			for _, r := range results {
+				if u, e := url.Parse(r.URL); e == nil && u.Scheme == "https" && strings.EqualFold(u.Host, site) && u.User == nil {
+					filtered = append(filtered, r)
+				}
+			}
+			results = filtered
 		}
 		if len(results) == 0 {
 			errs = append(errs, fmt.Sprintf("%s: no results", src.name))
@@ -214,7 +236,7 @@ func (t *WebSearchTool) searchTavily(ctx context.Context, apiKey, query string, 
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Lyonex/0.5.0")
+	req.Header.Set("User-Agent", "Lyonex/0.6.0")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -264,7 +286,7 @@ func (t *WebSearchTool) searchBrave(ctx context.Context, apiKey, query string, m
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Subscription-Token", apiKey)
-	req.Header.Set("User-Agent", "Lyonex/0.5.0")
+	req.Header.Set("User-Agent", "Lyonex/0.6.0")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -317,7 +339,7 @@ func (t *WebSearchTool) searchSearxng(ctx context.Context, base, query string, m
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lyonex/0.5.0")
+	req.Header.Set("User-Agent", "Lyonex/0.6.0")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -367,7 +389,7 @@ func (t *WebSearchTool) searchDuckDuckGo(ctx context.Context, query string, maxR
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Lyonex/0.5.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Lyonex/0.6.0")
 	req.Header.Set("Accept", "text/html")
 
 	resp, err := t.httpClient().Do(req)
@@ -471,7 +493,7 @@ func (t *WebSearchTool) searchWikipedia(ctx context.Context, query string, maxRe
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lyonex/0.5.0")
+	req.Header.Set("User-Agent", "Lyonex/0.6.0")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -509,4 +531,78 @@ func (t *WebSearchTool) searchWikipedia(ctx context.Context, query string, maxRe
 		results = append(results, SearchResult{Title: title, URL: urls[i], Snippet: snip})
 	}
 	return results, nil
+}
+
+var siteLink = regexp.MustCompile(`(?is)<a\s+[^>]*?\bhref=["']([^"']+)["'][^>]*>(.*?)</a>`)
+
+func (t *WebSearchTool) siteLinks(ctx context.Context, host string, terms []string, limit int) ([]SearchResult, error) {
+	base := &url.URL{Scheme: "https", Host: host, Path: "/"}
+	if err := t.validateEndpoint(ctx, base.String()); err != nil {
+		return nil, err
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return nil, err
+	}
+	for _, ip := range ips {
+		if isBlockedIP(ip) {
+			return nil, errors.New("blocked site address")
+		}
+	}
+	if len(ips) == 0 {
+		return nil, errors.New("site address unavailable")
+	}
+	tr := &http.Transport{DialContext: func(c context.Context, network, addr string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(c, network, net.JoinHostPort(ips[0].String(), "443"))
+	}}
+	defer tr.CloseIdleConnections()
+	client := http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, "GET", base.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("site returned %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 512<<10))
+	if err != nil {
+		return nil, err
+	}
+	return parseSiteLinks(base, string(body), terms, limit), nil
+}
+
+func parseSiteLinks(base *url.URL, page string, terms []string, limit int) []SearchResult {
+	var results []SearchResult
+	seen := map[string]bool{}
+	for _, m := range siteLink.FindAllStringSubmatch(reScript.ReplaceAllString(page, ""), -1) {
+		u, err := base.Parse(html.UnescapeString(m[1]))
+		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Host, base.Host) || u.User != nil || seen[u.String()] {
+			continue
+		}
+		title := collapseInlineHTML(m[2])
+		if title == "" {
+			continue
+		}
+		match := true
+		for _, term := range terms {
+			if !strings.Contains(strings.ToLower(title+" "+u.Path), strings.ToLower(term)) {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		seen[u.String()] = true
+		results = append(results, SearchResult{Title: title, URL: u.String()})
+		if len(results) >= limit {
+			break
+		}
+	}
+	return results
 }
