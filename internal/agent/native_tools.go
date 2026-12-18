@@ -655,6 +655,16 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 				}
 			}
 		}
+		if e.Registry != nil {
+			if _, hasShell := e.Registry.Get("shell"); !hasShell {
+				constraint := "Shell execution is unavailable in this session; verify edits by reading files directly without requesting shell commands."
+				if strings.TrimSpace(childSys) == "" {
+					childSys = constraint
+				} else {
+					childSys += "\n\n" + constraint
+				}
+			}
+		}
 		child := &Engine{
 			Client:          e.CurrentClient(),
 			Model:           cmp.Or(modelOverride, e.CurrentModel()),

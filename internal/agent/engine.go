@@ -78,9 +78,9 @@ type Engine struct {
 	Client               *model.Client
 	Registry             *tools.Registry
 	LazyToolResolver     func(ctx context.Context, name string) (tools.Tool, bool)
-	turnSystemPrompt string
-	inlinedUserIdx   int
-	inlinedUserText  string
+	sessionSysKey    string
+	sessionSysPrompt string
+	inlinedUsers     map[int]string
 	Perms                *permissions.Manager
 	Store                *store.Store
 	SessionID            string
@@ -495,9 +495,12 @@ func (e *Engine) SnapshotUsage() model.Usage {
 }
 
 func (e *Engine) buildRequestMessages() []model.Message {
-	systemPrompt := e.turnSystemPrompt
-	if systemPrompt == "" {
+	sysKey := fmt.Sprintf("%s|%s|%s|%d", e.SessionID, e.Workspace, e.Lang, len(e.Skills))
+	systemPrompt := e.sessionSysPrompt
+	if systemPrompt == "" || e.sessionSysKey != sysKey {
 		systemPrompt = BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
+		e.sessionSysKey = sysKey
+		e.sessionSysPrompt = systemPrompt
 	}
 	if extraDirs := e.ExtraDirsSnapshot(); len(extraDirs) > 0 {
 		var eb strings.Builder
@@ -561,14 +564,16 @@ func (e *Engine) buildRequestMessages() []model.Message {
 		reqMsgs = append(reqMsgs, model.Message{Role: "system", Content: systemPrompt})
 		reqMsgs = append(reqMsgs, e.Messages...)
 	}
-	if e.inlinedUserText != "" && e.inlinedUserIdx >= 0 {
+	if len(e.inlinedUsers) > 0 {
 		offset := 1
 		if len(e.Messages) > 0 && e.Messages[0].Role == "system" {
 			offset = 0
 		}
-		pos := e.inlinedUserIdx + offset
-		if pos >= 0 && pos < len(reqMsgs) && reqMsgs[pos].Role == "user" {
-			reqMsgs[pos].Content = e.inlinedUserText
+		for idx, text := range e.inlinedUsers {
+			pos := idx + offset
+			if pos >= 0 && pos < len(reqMsgs) && reqMsgs[pos].Role == "user" {
+				reqMsgs[pos].Content = text
+			}
 		}
 	}
 	pruneStaleToolOutputsIfLarge(reqMsgs, 96*1024)
@@ -902,20 +907,14 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	if err := e.appendMessage(model.Message{Role: "user", Content: userInput}); err != nil {
 		return nil, err
 	}
-	e.turnSystemPrompt = BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
-	e.inlinedUserIdx = -1
-	e.inlinedUserText = ""
 	if e.Workspace != "" && !strings.Contains(userInput, "=== @") {
 		if inlined := inlineBareWorkspaceFiles(e.Workspace, userInput); inlined != userInput {
-			e.inlinedUserIdx = len(e.Messages) - 1
-			e.inlinedUserText = inlined
+			if e.inlinedUsers == nil {
+				e.inlinedUsers = make(map[int]string)
+			}
+			e.inlinedUsers[len(e.Messages)-1] = inlined
 		}
 	}
-	defer func() {
-		e.turnSystemPrompt = ""
-		e.inlinedUserIdx = -1
-		e.inlinedUserText = ""
-	}()
 
 	for step := 0; step < maxSteps; step++ {
 		if err := ctx.Err(); err != nil {

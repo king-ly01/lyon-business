@@ -44,6 +44,7 @@ var reDevToolsWS = regexp.MustCompile(`DevTools listening on (ws://127\.0\.0\.1:
 // BrowserTool is a stateful headless Chromium CDP tool.
 // Chromium is launched lazily on first use and cleaned up on Close() or process exit.
 type BrowserTool struct {
+	lastLaunchMS int64
 	mu          sync.Mutex
 	cmd         *exec.Cmd
 	userDataDir string
@@ -195,6 +196,8 @@ func (t *BrowserTool) ensureStartedLocked(ctx context.Context) error {
 	if t.ws != nil && !t.isClosed() {
 		return nil
 	}
+	launchStart := time.Now()
+	defer func() { t.lastLaunchMS = time.Since(launchStart).Milliseconds() }()
 	t.cleanupLocked()
 
 	bin, err := discoverChromeBinary()
@@ -453,6 +456,7 @@ func (t *BrowserTool) cdpCall(ctx context.Context, method string, params any) (j
 }
 
 func (t *BrowserTool) execNavigateLocked(ctx context.Context, targetURL string) (string, error) {
+	navStart := time.Now()
 	navCtx, cancel := context.WithTimeout(ctx, browserNavigateTimeout)
 	defer cancel()
 
@@ -479,7 +483,7 @@ func (t *BrowserTool) execNavigateLocked(ctx context.Context, targetURL string) 
 			return "", errors.New("browser closed while waiting for page load")
 		}
 	case <-navCtx.Done():
-		return "", fmt.Errorf("timed out waiting for Page.loadEventFired: %w", navCtx.Err())
+		return "", fmt.Errorf("timed out waiting for Page.loadEventFired (launch_ms=%d, navigate_ms=%d): %w", t.lastLaunchMS, time.Since(navStart).Milliseconds(), navCtx.Err())
 	}
 
 	val, err := t.evalValueLocked(navCtx, `({title: document.title || "", url: location.href || ""})`)
