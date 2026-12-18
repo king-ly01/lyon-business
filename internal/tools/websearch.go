@@ -214,7 +214,7 @@ func (t *WebSearchTool) searchTavily(ctx context.Context, apiKey, query string, 
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Lyonex/0.4.8")
+	req.Header.Set("User-Agent", "Lyonex/0.4.9")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -264,7 +264,7 @@ func (t *WebSearchTool) searchBrave(ctx context.Context, apiKey, query string, m
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Subscription-Token", apiKey)
-	req.Header.Set("User-Agent", "Lyonex/0.4.8")
+	req.Header.Set("User-Agent", "Lyonex/0.4.9")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -317,7 +317,7 @@ func (t *WebSearchTool) searchSearxng(ctx context.Context, base, query string, m
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lyonex/0.4.8")
+	req.Header.Set("User-Agent", "Lyonex/0.4.9")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -367,7 +367,7 @@ func (t *WebSearchTool) searchDuckDuckGo(ctx context.Context, query string, maxR
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Lyonex/0.4.8")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Lyonex/0.4.9")
 	req.Header.Set("Accept", "text/html")
 
 	resp, err := t.httpClient().Do(req)
@@ -471,7 +471,7 @@ func (t *WebSearchTool) searchWikipedia(ctx context.Context, query string, maxRe
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lyonex/0.4.8")
+	req.Header.Set("User-Agent", "Lyonex/0.4.9")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {

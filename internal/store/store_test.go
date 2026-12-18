@@ -228,7 +228,7 @@ func TestSessionRevisionJSONShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), `"revision":3`) || !strings.Contains(string(data), `"total_usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}`) {
+	if !strings.Contains(string(data), `"revision":3`) || !strings.Contains(string(data), `"total_usage":{"prompt_tokens":10,"cached_tokens":0,"completion_tokens":5,"reasoning_tokens":0,"total_tokens":15}`) {
 		t.Fatalf("revision or total_usage missing from %s", data)
 	}
 	var legacy SessionMeta
