@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.6.5"
+const Version = "0.6.6"
 
 var newModelClient = model.NewClient
 
@@ -124,6 +124,8 @@ type app struct {
 	activeTurnDone     chan struct{}
 	activeTurnCancel   context.CancelFunc
 	activeTurnSkip     atomic.Uint64
+	bgTurnsMu          sync.Mutex
+	bgTurns            map[string]context.CancelFunc
 	// cacheWarned is only touched on the foreground goroutine.
 	cacheWarned bool
 }
@@ -175,6 +177,85 @@ func (a *app) isTurnSuppressed(seq uint64) bool {
 // cancelActiveTurnForSwitch cancels any in-flight turn or compact operation,
 // suppresses its remaining output/state mutations, and waits for it to finish
 // before the caller switches sessions.
+
+// parkActiveTurnForSwitch detaches any in-flight turn into the background so /resume
+// and /new switch sessions immediately without killing the running task. A fresh Engine
+// clone is swapped into a.engine so the background goroutine finishes saving to Store
+// completely race-free.
+func (a *app) parkActiveTurnForSwitch() bool {
+	if a == nil {
+		return false
+	}
+	a.activeTurnMu.Lock()
+	seq := a.activeTurnSeq
+	done := a.activeTurnDone
+	cancel := a.activeTurnCancel
+	if done == nil {
+		a.activeTurnMu.Unlock()
+		return false
+	}
+	a.activeTurnSkip.Store(seq)
+	a.activeTurnDone = nil
+	a.activeTurnCancel = nil
+	a.activeTurnMu.Unlock()
+
+	oldEng := a.engine
+	oldSID := ""
+	if oldEng != nil {
+		oldSID = oldEng.SessionID
+		fresh := &agent.Engine{
+			Client:           oldEng.CurrentClient(),
+			HooksManager:     oldEng.HooksManager,
+			Agents:           oldEng.Agents,
+			Perms:            oldEng.Perms,
+			Store:            oldEng.Store,
+			Registry:         oldEng.Registry,
+			LazyToolResolver: oldEng.LazyToolResolver,
+			Approve:          oldEng.Approve,
+			Model:            oldEng.CurrentModel(),
+			ReasoningEffort:  oldEng.CurrentReasoningEffort(),
+			Workspace:        oldEng.Workspace,
+			Lang:             oldEng.Lang,
+			Skills:           oldEng.Skills,
+			Tasks:            oldEng.Tasks,
+			ExtraDirs:        oldEng.ExtraDirsSnapshot(),
+		}
+		a.engine = fresh
+	}
+	if oldSID != "" && cancel != nil {
+		a.bgTurnsMu.Lock()
+		if a.bgTurns == nil {
+			a.bgTurns = make(map[string]context.CancelFunc)
+		}
+		a.bgTurns[oldSID] = cancel
+		a.bgTurnsMu.Unlock()
+		go func(sid string, ch <-chan struct{}) {
+			<-ch
+			a.bgTurnsMu.Lock()
+			delete(a.bgTurns, sid)
+			a.bgTurnsMu.Unlock()
+		}(oldSID, done)
+	}
+	return true
+}
+
+
+func (a *app) cancelBackgroundTurns() {
+	if a == nil {
+		return
+	}
+	a.bgTurnsMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(a.bgTurns))
+	for k, fn := range a.bgTurns {
+		cancels = append(cancels, fn)
+		delete(a.bgTurns, k)
+	}
+	a.bgTurnsMu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
+}
+
 func (a *app) cancelActiveTurnForSwitch() bool {
 	if a == nil {
 		return false

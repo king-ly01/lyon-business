@@ -1460,7 +1460,7 @@ func (a *app) cmdNew() {
 		fmt.Fprintf(a.stdout, "Failed to create session: %v\n", err)
 		return
 	}
-	a.cancelActiveTurnForSwitch()
+	if a.parkActiveTurnForSwitch() { fmt.Fprintln(a.stdout, "Previous task moved to background.") }
 	a.leaveSessionSharing()
 	a.engine.SessionID = meta.ID
 	a.engine.StoreRevision = meta.Revision
@@ -1570,7 +1570,7 @@ func (a *app) cmdResume(arg string) {
 		fmt.Fprintf(a.stdout, "Already in active session: %s\n", meta.ID)
 		return
 	}
-	a.cancelActiveTurnForSwitch()
+	if a.parkActiveTurnForSwitch() { fmt.Fprintln(a.stdout, "Previous task moved to background.") }
 	a.leaveSessionSharing()
 	a.activeAgent = ""
 	a.preAgentEffort = ""

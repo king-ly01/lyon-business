@@ -883,7 +883,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	breaker := newCircuitBreakerState()
 	wroteCode := false
 	failedChecks := make(map[string]bool)
-	completionGuardUsed := false
+	guardedEmpty := false
+	guardedShellFail := false
+	guardedPendingTasks := false
 
 	if e.HooksManager != nil {
 		if _, err := e.HooksManager.RunLifecycle(ctx, hooks.EventUserPromptSubmit, map[string]any{
@@ -1044,23 +1046,25 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		assistantIdx := len(e.Messages) - 1
 
 		if len(resp.ToolCalls) == 0 {
-			if !completionGuardUsed && step+1 < maxSteps {
+			if step+1 < maxSteps {
 				var guardMsg string
-				if strings.TrimSpace(resp.Content) == "" {
+				if strings.TrimSpace(resp.Content) == "" && !guardedEmpty {
+					guardedEmpty = true
 					guardMsg = "Your previous response was empty. Provide a concise final summary of what you completed or what blocked you."
-				} else if wroteCode && len(failedChecks) > 0 {
+				} else if wroteCode && len(failedChecks) > 0 && !guardedShellFail {
+					guardedShellFail = true
 					guardMsg = "Your last shell verification failed after modifying code. Fix the issue and re-run verification before finishing, or clearly report an external blocker."
 				}
-				if guardMsg == "" {
+				if guardMsg == "" && !guardedPendingTasks {
 					for _, item := range e.Todos.List() {
 						if item.Status == "pending" || item.Status == "in_progress" {
+							guardedPendingTasks = true
 							guardMsg = "Resolve open tasks with update_tasks before finishing, or report a concrete blocker."
 							break
 						}
 					}
 				}
 				if guardMsg != "" {
-					completionGuardUsed = true
 					if err := e.appendMessage(model.Message{Role: "user", Content: guardMsg}); err != nil {
 						return nil, err
 					}

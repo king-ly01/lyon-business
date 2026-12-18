@@ -126,16 +126,16 @@ func TestResumeAndSessionsSwitchWhileTurnActive(t *testing.T) {
 				t.Fatalf("handleSlashCommand returned exit=true")
 			}
 
+			// v0.6.6+: /resume parks the active turn in the background instead of killing it.
 			select {
 			case <-serverCanceled:
-			case <-time.After(5 * time.Second):
-				t.Fatal("in-flight turn context was not cancelled by session switch")
+				t.Fatal("in-flight turn should continue running in background after /resume switch")
+			case <-time.After(50 * time.Millisecond):
 			}
-			select {
-			case <-turnDone:
-			case <-time.After(5 * time.Second):
-				t.Fatal("in-flight turn goroutine did not exit")
-			}
+			defer func() {
+				a.cancelBackgroundTurns()
+				<-turnDone
+			}()
 
 			if a.isTurnActive() {
 				t.Fatal("expected isTurnActive() == false after switch")
