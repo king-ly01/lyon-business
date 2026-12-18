@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.7.1"
+const Version = "0.7.2"
 
 var newModelClient = model.NewClient
 

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
@@ -62,11 +63,22 @@ func WorkflowsRoot() string {
 	return filepath.Join(".lyonex", "workflows")
 }
 
+func utf8Prefix(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
 func truncateOutput(s string) string {
 	if len(s) <= maxNodeOutputBytes {
 		return s
 	}
-	return s[:maxNodeOutputBytes] + "...[truncated]"
+	return utf8Prefix(s, maxNodeOutputBytes) + "...[truncated]"
 }
 
 func TopologicalWaves(spec Spec) ([][]string, error) {
@@ -255,6 +267,7 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 
 		var wg sync.WaitGroup
 		waveFailed := false
+		var saveErr error
 		for _, node := range toRun {
 			wg.Add(1)
 			go func(n Node) {
@@ -275,9 +288,7 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 					}
 					for _, dep := range n.DependsOn {
 						if val, ok := depOutputs[dep]; ok {
-							if len(val) > 4096 {
-								val = val[:4096]
-							}
+							val = utf8Prefix(val, 4096)
 							env = append(env, depEnvKey(dep)+"="+val)
 						}
 					}
@@ -302,11 +313,16 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 				if st.Status == StatusFailed {
 					waveFailed = true
 				}
-				_ = SaveRun(dir, state)
+				if err := SaveRun(dir, state); err != nil && saveErr == nil {
+					saveErr = fmt.Errorf("failed to persist workflow state: %w", err)
+				}
 				mu.Unlock()
 			}(node)
 		}
 		wg.Wait()
+		if saveErr != nil {
+			return state, saveErr
+		}
 		if waveFailed {
 			return state, nil
 		}
