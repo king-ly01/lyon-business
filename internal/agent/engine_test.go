@@ -1621,7 +1621,7 @@ func TestBuildSystemPrompt(t *testing.T) {
 			idxPlat := strings.Index(first, "Platform: ")
 			idxSnap := strings.Index(first, line)
 			idxGuide := strings.Index(first, "## Workspace Execution Guide")
-			if !(idxWS >= 0 && idxWS < idxPlat && idxPlat < idxSnap && idxSnap < idxGuide) {
+			if !(idxPlat >= 0 && idxPlat < idxGuide && idxGuide < idxWS && idxWS < idxSnap) {
 				t.Errorf("unexpected prompt section order: ws=%d plat=%d snap=%d guide=%d", idxWS, idxPlat, idxSnap, idxGuide)
 			}
 

@@ -78,6 +78,9 @@ type Engine struct {
 	Client               *model.Client
 	Registry             *tools.Registry
 	LazyToolResolver     func(ctx context.Context, name string) (tools.Tool, bool)
+	turnSystemPrompt string
+	inlinedUserIdx   int
+	inlinedUserText  string
 	Perms                *permissions.Manager
 	Store                *store.Store
 	SessionID            string
@@ -182,20 +185,15 @@ func (e *Engine) ExtraDirsSnapshot() []ExtraDir {
 func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) string {
 	var b strings.Builder
 
+	// Cache-friendly ordering: keep 100% static instructions, skills guide, and
+	// global skills catalog at the front so KV prefix caches stay warm across turns
+	// and workspaces; place per-workspace paths, directory snapshots, and project
+	// instruction files at the end.
 	b.WriteString("You are Lyonex, an independent AI coding agent that runs as a cross-platform Go CLI inside a local workspace.\n")
 	b.WriteString("You are not Codex, not Claude Code, and not OpenCode.\n")
 	b.WriteString("Never present yourself as any of those tools, and never tell the user to restart Codex or to inspect Codex's folders.\n")
 	b.WriteString("Use the available tools to inspect files, run commands, and complete the user's task accurately.\n")
-	if workspace != "" {
-		fmt.Fprintf(&b, "\nWorkspace: %s\n", workspace)
-	}
 	fmt.Fprintf(&b, "Platform: %s/%s. Use native paths and shell commands. Check cross-file callers after interface changes.\n", runtime.GOOS, runtime.GOARCH)
-	if workspace != "" {
-		if snap := formatWorkspaceSnapshot(workspace); snap != "" {
-			b.WriteString(snap)
-			b.WriteString("\n")
-		}
-	}
 	b.WriteString(`
 ## Workspace Execution Guide
 OS: ` + runtime.GOOS + `. Prefer python3 for scripts.
@@ -212,7 +210,25 @@ Finish immediately on green: the instant all requirements are met and tests exit
 		b.WriteString("\n")
 	}
 
+	b.WriteString("\n## Skills Directories & Installation\n\n")
+	b.WriteString("Lyonex loads skills from its own skill directories and auto-discovers the skill directories other tools share, in this priority order: .lyonex/skills and .agents/skills in the workspace, then the global skills directory below, then ~/.agents/skills, ~/.codex/skills and ~/.claude/skills. Global skills apply to every workspace; project skills apply only to the active workspace, and the first directory containing a skill name wins.\n")
+	fmt.Fprintf(&b, "Global skills directory: %s (default ~/.config/lyonex/skills when XDG_CONFIG_HOME is unset)\n", skills.GlobalDir())
+	b.WriteString("Auto-discovered skills are listed by /skills and loaded with load_skill like any other skill, and read_file may read files inside any of the global skill directories above. Lyonex reads those directories but never writes to them.\n")
+	b.WriteString("To install or create a skill, write <dir>/<skill-name>/SKILL.md under one of the skill directories above, where <dir> is the global or project skills directory. NEVER write to .codex/skills or .claude/skills: they belong to other tools, and Lyonex only reads them.\n")
+	b.WriteString("After installing, run /plugins reload directly in Lyonex so the new skill is discovered, then run /skills to confirm it is listed. No Codex restart and no restart of any external CLI is required.\n")
+
+	if catalog := skills.FormatPromptCatalog(loadedSkills); catalog != "" {
+		b.WriteString("\n")
+		b.WriteString(catalog)
+	}
+
+	fmt.Fprintf(&b, "\nProject skills directory: %s (.lyonex/skills inside the active workspace)\n", skills.ProjectDir(workspace))
 	if workspace != "" {
+		fmt.Fprintf(&b, "Workspace: %s\n", workspace)
+		if snap := formatWorkspaceSnapshot(workspace); snap != "" {
+			b.WriteString(snap)
+			b.WriteString("\n")
+		}
 		for _, name := range []string{"AGENTS.md", "LYONEX.md"} {
 			content, ok := readBoundedPromptFile(filepath.Join(workspace, name))
 			if !ok {
@@ -224,19 +240,6 @@ Finish immediately on green: the instant all requirements are met and tests exit
 			}
 			fmt.Fprintf(&b, "\n## %s\n\n%s\n", name, content)
 		}
-	}
-
-	b.WriteString("\n## Skills Directories & Installation\n\n")
-	b.WriteString("Lyonex loads skills from its own skill directories and auto-discovers the skill directories other tools share, in this priority order: .lyonex/skills and .agents/skills in the workspace, then the global skills directory below, then ~/.agents/skills, ~/.codex/skills and ~/.claude/skills. Global skills apply to every workspace; project skills apply only to the active workspace, and the first directory containing a skill name wins.\n")
-	fmt.Fprintf(&b, "Global skills directory: %s (default ~/.config/lyonex/skills when XDG_CONFIG_HOME is unset)\n", skills.GlobalDir())
-	fmt.Fprintf(&b, "Project skills directory: %s (.lyonex/skills inside the active workspace)\n", skills.ProjectDir(workspace))
-	b.WriteString("Auto-discovered skills are listed by /skills and loaded with load_skill like any other skill, and read_file may read files inside any of the global skill directories above. Lyonex reads those directories but never writes to them.\n")
-	b.WriteString("To install or create a skill, write <dir>/<skill-name>/SKILL.md under one of the skill directories above, where <dir> is the global or project skills directory. NEVER write to .codex/skills or .claude/skills: they belong to other tools, and Lyonex only reads them.\n")
-	b.WriteString("After installing, run /plugins reload directly in Lyonex so the new skill is discovered, then run /skills to confirm it is listed. No Codex restart and no restart of any external CLI is required.\n")
-
-	if catalog := skills.FormatPromptCatalog(loadedSkills); catalog != "" {
-		b.WriteString("\n")
-		b.WriteString(catalog)
 	}
 
 	return b.String()
@@ -492,7 +495,10 @@ func (e *Engine) SnapshotUsage() model.Usage {
 }
 
 func (e *Engine) buildRequestMessages() []model.Message {
-	systemPrompt := BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
+	systemPrompt := e.turnSystemPrompt
+	if systemPrompt == "" {
+		systemPrompt = BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
+	}
 	if extraDirs := e.ExtraDirsSnapshot(); len(extraDirs) > 0 {
 		var eb strings.Builder
 		eb.WriteString("\n## Extra Directories\n\n")
@@ -555,13 +561,17 @@ func (e *Engine) buildRequestMessages() []model.Message {
 		reqMsgs = append(reqMsgs, model.Message{Role: "system", Content: systemPrompt})
 		reqMsgs = append(reqMsgs, e.Messages...)
 	}
-	if e.Workspace != "" && len(reqMsgs) > 1 {
-		last := &reqMsgs[len(reqMsgs)-1]
-		if last.Role == "user" && len(last.ContentParts) == 0 && !strings.Contains(last.Content, "=== @") {
-			last.Content = inlineBareWorkspaceFiles(e.Workspace, last.Content)
+	if e.inlinedUserText != "" && e.inlinedUserIdx >= 0 {
+		offset := 1
+		if len(e.Messages) > 0 && e.Messages[0].Role == "system" {
+			offset = 0
+		}
+		pos := e.inlinedUserIdx + offset
+		if pos >= 0 && pos < len(reqMsgs) && reqMsgs[pos].Role == "user" {
+			reqMsgs[pos].Content = e.inlinedUserText
 		}
 	}
-	pruneStaleToolOutputs(reqMsgs)
+	pruneStaleToolOutputsIfLarge(reqMsgs, 96*1024)
 	return reqMsgs
 }
 
@@ -646,6 +656,17 @@ func inlineBareWorkspaceFiles(workspace, prompt string) string {
 
 // pruneStaleToolOutputs compacts large older tool outputs in the outgoing request slice
 // without mutating stored conversation history.
+func pruneStaleToolOutputsIfLarge(msgs []model.Message, minBytes int) {
+	total := 0
+	for i := 1; i < len(msgs); i++ {
+		total += len(msgs[i].Content)
+	}
+	if total < minBytes {
+		return
+	}
+	pruneStaleToolOutputs(msgs)
+}
+
 func pruneStaleToolOutputs(msgs []model.Message) {
 	cutoff := len(msgs) - staleToolKeepTail
 	if cutoff <= 1 {
@@ -881,6 +902,20 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	if err := e.appendMessage(model.Message{Role: "user", Content: userInput}); err != nil {
 		return nil, err
 	}
+	e.turnSystemPrompt = BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
+	e.inlinedUserIdx = -1
+	e.inlinedUserText = ""
+	if e.Workspace != "" && !strings.Contains(userInput, "=== @") {
+		if inlined := inlineBareWorkspaceFiles(e.Workspace, userInput); inlined != userInput {
+			e.inlinedUserIdx = len(e.Messages) - 1
+			e.inlinedUserText = inlined
+		}
+	}
+	defer func() {
+		e.turnSystemPrompt = ""
+		e.inlinedUserIdx = -1
+		e.inlinedUserText = ""
+	}()
 
 	for step := 0; step < maxSteps; step++ {
 		if err := ctx.Err(); err != nil {
