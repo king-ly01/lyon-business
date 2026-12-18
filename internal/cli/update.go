@@ -93,8 +93,9 @@ func (r githubRelease) downloadable(name string) (githubAsset, error) {
 func (a *app) cmdUpdate(arg string) error {
 	raw := strings.TrimSpace(arg)
 	apply := strings.EqualFold(raw, "apply")
-	if raw != "" && !apply {
-		return fmt.Errorf("unknown argument %q (usage: /update [apply])", raw)
+	check := strings.EqualFold(raw, "check")
+	if raw != "" && !apply && !check {
+		return fmt.Errorf("unknown argument %q (usage: /update [check|apply])", raw)
 	}
 
 	if apply {
@@ -108,7 +109,12 @@ func (a *app) cmdUpdate(arg string) error {
 		a.signals.clearCancel()
 		cancel()
 	}()
-	err := a.updateRelease(ctx, false)
+	var err error
+	if check {
+		_, _, _, _, _, err = a.checkReleaseMeta(ctx, a.stdout)
+	} else {
+		err = a.updateRelease(ctx, false)
+	}
 	if err != nil && ctx.Err() != nil {
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "cancelled"))
 		return nil

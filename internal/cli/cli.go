@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.6.6"
+const Version = "0.6.7"
 
 var newModelClient = model.NewClient
 
@@ -234,11 +234,11 @@ func (a *app) parkActiveTurnForSwitch() bool {
 			a.bgTurnsMu.Lock()
 			delete(a.bgTurns, sid)
 			a.bgTurnsMu.Unlock()
+			a.enqueueNotice(fmt.Sprintf("后台会话已结束 · /resume %s", sid))
 		}(oldSID, done)
 	}
 	return true
 }
-
 
 func (a *app) cancelBackgroundTurns() {
 	if a == nil {

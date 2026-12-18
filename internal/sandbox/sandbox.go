@@ -4,8 +4,11 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 )
 
 // Mode controls the Landlock filesystem policy applied to shell commands.
@@ -66,6 +69,30 @@ func ParseMode(raw string) (Mode, error) {
 	}
 }
 
+// ActiveBackend reports the selected enforcement mechanism for non-off modes.
+func ActiveBackend() string {
+	backend, _ := selectBackend()
+	return backend
+}
+
+func selectBackend() (string, error) {
+	_, err := detectABI()
+	if err == nil {
+		if runtime.GOOS == "darwin" {
+			return "seatbelt", nil
+		}
+		return "landlock", nil
+	}
+	if runtime.GOOS == "linux" && (errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EOPNOTSUPP) || errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES)) {
+		if _, e := exec.LookPath(bwrapPath); e == nil {
+			return "bwrap", nil
+		}
+	}
+	return "unavailable", unavailableError(err)
+}
+
+const bwrapPath = "/usr/bin/bwrap"
+
 // EnsureSupported reports whether mode can be enforced on this kernel. ModeOff never
 // needs Landlock. A non-off mode on a kernel without Landlock returns an error that
 // wraps ErrLandlockUnavailable and the probe cause. Callers must not fall back to
@@ -78,10 +105,8 @@ func EnsureSupported(mode Mode) error {
 	if mode == ModeOff {
 		return nil
 	}
-	if _, err := detectABI(); err != nil {
-		return unavailableError(err)
-	}
-	return nil
+	_, err = selectBackend()
+	return err
 }
 
 func unavailableError(cause error) error {

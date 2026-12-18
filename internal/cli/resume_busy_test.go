@@ -244,3 +244,28 @@ func TestResumeInvalidIDDoesNotCancelActiveTurn(t *testing.T) {
 		t.Fatalf("SessionID changed to %q, want %q", a.engine.SessionID, activeMeta.ID)
 	}
 }
+
+func TestParkedSessionNotice(t *testing.T) {
+	var out bytes.Buffer
+	a := &app{stdout: &out, engine: &agent.Engine{SessionID: "test-session"}, foregroundWake: make(chan struct{}, 1)}
+	seq, done := a.beginActiveTurn(func() {})
+	if !a.parkActiveTurnForSwitch() {
+		t.Fatal("not parked")
+	}
+	a.printBackgroundTurns()
+	if !strings.Contains(out.String(), `Background sessions: 1  "test-session"`) {
+		t.Fatal(out.String())
+	}
+	a.endActiveTurn(seq, done)
+	select {
+	case <-a.foregroundWake:
+	case <-time.After(2 * time.Second):
+		t.Fatal("foreground not notified")
+	}
+	out.Reset()
+	a.flushNotices()
+	a.printBackgroundTurns()
+	if !strings.Contains(out.String(), "/resume test-session") || !strings.Contains(out.String(), "Background sessions: 0") {
+		t.Fatal(out.String())
+	}
+}

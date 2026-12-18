@@ -45,11 +45,11 @@ var reDevToolsWS = regexp.MustCompile(`DevTools listening on (ws://127\.0\.0\.1:
 // Chromium is launched lazily on first use and cleaned up on Close() or process exit.
 type BrowserTool struct {
 	lastLaunchMS int64
-	mu          sync.Mutex
-	cmd         *exec.Cmd
-	userDataDir string
-	ws          *cdpWSConn
-	nextID      atomic.Int64
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	userDataDir  string
+	ws           *cdpWSConn
+	nextID       atomic.Int64
 
 	pendingMu sync.Mutex
 	pending   map[int64]chan cdpResponse
@@ -142,7 +142,11 @@ func (t *BrowserTool) Execute(ctx context.Context, raw json.RawMessage, env *Env
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.lastLaunchMS = 0
 	if err := t.ensureStartedLocked(ctx); err != nil {
+		if action == "navigate" {
+			return "", fmt.Errorf("launch_ms=%d, navigate_ms=0: %w", t.lastLaunchMS, err)
+		}
 		return "", err
 	}
 
@@ -455,8 +459,33 @@ func (t *BrowserTool) cdpCall(ctx context.Context, method string, params any) (j
 	}
 }
 
-func (t *BrowserTool) execNavigateLocked(ctx context.Context, targetURL string) (string, error) {
+type navigationFrame struct {
+	FrameID   string
+	LoaderID  string
+	ErrorText string
+}
+
+func (nav navigationFrame) matches(tree json.RawMessage) bool {
+	var page struct {
+		FrameTree struct{ Frame struct{ ID, LoaderID string } }
+	}
+	if json.Unmarshal(tree, &page) != nil || nav.FrameID == "" || nav.LoaderID == "" {
+		return false
+	}
+	frame := page.FrameTree.Frame
+	return frame.ID == nav.FrameID && frame.LoaderID == nav.LoaderID
+}
+
+func (t *BrowserTool) execNavigateLocked(ctx context.Context, targetURL string) (out string, err error) {
 	navStart := time.Now()
+	defer func() {
+		timing := fmt.Sprintf("launch_ms=%d, navigate_ms=%d", t.lastLaunchMS, time.Since(navStart).Milliseconds())
+		if err != nil {
+			err = fmt.Errorf("%s: %w", timing, err)
+		} else {
+			out += "\n" + timing
+		}
+	}()
 	navCtx, cancel := context.WithTimeout(ctx, browserNavigateTimeout)
 	defer cancel()
 
@@ -470,23 +499,43 @@ func (t *BrowserTool) execNavigateLocked(ctx context.Context, targetURL string) 
 	if err != nil {
 		return "", fmt.Errorf("Page.navigate: %w", err)
 	}
-	var navResp struct {
-		ErrorText string `json:"errorText"`
+	var navResp navigationFrame
+	if err := json.Unmarshal(raw, &navResp); err != nil {
+		return "", err
 	}
-	if json.Unmarshal(raw, &navResp) == nil && navResp.ErrorText != "" {
+	if navResp.ErrorText != "" {
 		return "", fmt.Errorf("navigation failed: %s", navResp.ErrorText)
 	}
 
-	select {
-	case _, ok := <-loadCh:
-		if !ok {
-			return "", errors.New("browser closed while waiting for page load")
+	// Probe while the navigation context is still live. Never accept the previous document.
+	probe := time.NewTimer(browserNavigateTimeout * 4 / 5)
+	defer probe.Stop()
+waitLoad:
+	for {
+		select {
+		case <-probe.C:
+			tree, err := t.cdpCall(navCtx, "Page.getFrameTree", nil)
+			if err == nil && navResp.matches(tree) {
+				state, err := t.evalValueLocked(navCtx, "document.readyState")
+				if err == nil && string(state) == `"complete"` && navCtx.Err() == nil {
+					break waitLoad
+				}
+			}
+			probe.Reset(500 * time.Millisecond)
+		case _, ok := <-loadCh:
+			if !ok {
+				return "", errors.New("browser closed while waiting for page load")
+			}
+			break waitLoad
+		case <-navCtx.Done():
+			return "", fmt.Errorf("timed out waiting for Page.loadEventFired: %w", navCtx.Err())
 		}
-	case <-navCtx.Done():
-		return "", fmt.Errorf("timed out waiting for Page.loadEventFired (launch_ms=%d, navigate_ms=%d): %w", t.lastLaunchMS, time.Since(navStart).Milliseconds(), navCtx.Err())
 	}
 
 	val, err := t.evalValueLocked(navCtx, `({title: document.title || "", url: location.href || ""})`)
+	if navCtx.Err() != nil {
+		return "", navCtx.Err()
+	}
 	if err != nil {
 		return fmt.Sprintf("Navigated to %s", targetURL), nil
 	}

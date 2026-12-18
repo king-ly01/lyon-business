@@ -304,3 +304,13 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 		t.Fatal("expected path traversal screenshot to be rejected")
 	}
 }
+
+func TestNavigationRejectsStaleFrame(t *testing.T) {
+	nav := navigationFrame{FrameID: "f", LoaderID: "new"}
+	if !nav.matches([]byte(`{"frameTree":{"frame":{"id":"f","loaderId":"new"}}}`)) {
+		t.Fatal("current loader rejected")
+	}
+	if nav.matches([]byte(`{"frameTree":{"frame":{"id":"f","loaderId":"old"}}}`)) {
+		t.Fatal("accepted previous document")
+	}
+}

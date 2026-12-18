@@ -40,10 +40,9 @@ func DetectABI() (int, error) {
 	return int(version), nil
 }
 
-// Supported reports whether the running kernel supports Landlock sandboxing.
+// Supported reports whether a filesystem sandbox can be selected.
 func Supported() bool {
-	_, err := detectABI()
-	return err == nil
+	return EnsureSupported(ModeReadOnly) == nil
 }
 
 func addPathRule(ruleset uintptr, path string, access uint64) error {

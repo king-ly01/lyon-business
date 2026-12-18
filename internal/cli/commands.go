@@ -70,6 +70,7 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/boost", Description: i18n.T(a.lang, "cmd_boost"), TakesArg: true},
 		{Name: "/review", Description: i18n.T(a.lang, "cmd_review"), TakesArg: true},
 		{Name: "/clear", Description: i18n.T(a.lang, "cmd_clear")},
+		{Name: "/sandbox", Description: "Sandbox mode and active backend"},
 		{Name: "/status", Description: i18n.T(a.lang, "cmd_status")},
 		{Name: "/exit", Aliases: []string{"/quit", "/q"}, Description: i18n.T(a.lang, "cmd_exit")},
 	}
@@ -199,6 +200,8 @@ func (a *app) handleSlashCommand(line string) bool {
 		err = a.cmdReview(arg)
 	case "/clear":
 		a.cmdClear()
+	case "/sandbox":
+		fmt.Fprintln(a.stdout, "Sandbox:", a.sandboxStatus())
 	case "/status":
 		a.cmdStatus()
 	case "/exit":
@@ -1460,7 +1463,9 @@ func (a *app) cmdNew() {
 		fmt.Fprintf(a.stdout, "Failed to create session: %v\n", err)
 		return
 	}
-	if a.parkActiveTurnForSwitch() { fmt.Fprintln(a.stdout, "Previous task moved to background.") }
+	if a.parkActiveTurnForSwitch() {
+		fmt.Fprintln(a.stdout, "Previous task moved to background.")
+	}
 	a.leaveSessionSharing()
 	a.engine.SessionID = meta.ID
 	a.engine.StoreRevision = meta.Revision
@@ -1570,7 +1575,9 @@ func (a *app) cmdResume(arg string) {
 		fmt.Fprintf(a.stdout, "Already in active session: %s\n", meta.ID)
 		return
 	}
-	if a.parkActiveTurnForSwitch() { fmt.Fprintln(a.stdout, "Previous task moved to background.") }
+	if a.parkActiveTurnForSwitch() {
+		fmt.Fprintln(a.stdout, "Previous task moved to background.")
+	}
 	a.leaveSessionSharing()
 	a.activeAgent = ""
 	a.preAgentEffort = ""
@@ -1790,7 +1797,33 @@ func (a *app) cmdCD(arg string) {
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "cd_switched", newWS))
 }
 
+func (a *app) sandboxStatus() string {
+	mode := a.perms.EffectiveSandbox()
+	if mode == sandbox.ModeOff {
+		return string(mode)
+	}
+	return fmt.Sprintf("%s\n  Backend: %s", mode, sandbox.ActiveBackend())
+}
+
+func (a *app) printBackgroundTurns() {
+	a.bgTurnsMu.Lock()
+	ids := make([]string, 0, len(a.bgTurns))
+	for id := range a.bgTurns {
+		ids = append(ids, id)
+	}
+	a.bgTurnsMu.Unlock()
+	slices.Sort(ids)
+	fmt.Fprintf(a.stdout, "  Background sessions: %d", len(ids))
+	for _, id := range ids {
+		fmt.Fprintf(a.stdout, "  %q", id)
+	}
+	fmt.Fprintln(a.stdout)
+}
+
 func (a *app) cmdTasks(arg string) {
+	if strings.TrimSpace(arg) == "" {
+		a.printBackgroundTurns()
+	}
 	fields := strings.Fields(arg)
 	if len(fields) >= 1 {
 		switch fields[0] {
@@ -1899,6 +1932,7 @@ func (a *app) cmdClear() {
 }
 
 func (a *app) cmdStatus() {
+	a.printBackgroundTurns()
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "status_title"))
 	fmt.Fprintf(a.stdout, "  Version: %s\n", Version)
 	provider := strings.TrimSpace(a.profile.Provider)
@@ -1932,7 +1966,7 @@ func (a *app) cmdStatus() {
 	if a.activeAgent != "" {
 		agentLine += fmt.Sprintf(" (active: %s)", a.activeAgent)
 	}
-	fmt.Fprintf(a.stdout, "  Sandbox: %s\n  Hooks: %d pre_tool, %d post_tool\n%s\n", a.perms.EffectiveSandbox(), len(pre), len(post), agentLine)
+	fmt.Fprintf(a.stdout, "  Sandbox: %s\n  Hooks: %d pre_tool, %d post_tool\n%s\n", a.sandboxStatus(), len(pre), len(post), agentLine)
 	if extraDirs := a.engine.ExtraDirsSnapshot(); len(extraDirs) > 0 {
 		fmt.Fprintf(a.stdout, "  Extra Dirs: %d\n", len(extraDirs))
 	}
