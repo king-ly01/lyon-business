@@ -571,3 +571,28 @@ func truncateRunes(s string, maxRunes int) string {
 	}
 	return string(runes[:maxRunes-1]) + "…"
 }
+
+// LoadSystemPrompt reads the frozen initial system prompt saved for a session so
+// resumed (-c / --resume) turns keep a byte-identical KV cache prefix across processes.
+func (s *Store) LoadSystemPrompt(id string) string {
+	if s == nil || strings.TrimSpace(id) == "" {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	data, err := os.ReadFile(filepath.Join(s.dir, id+".sysprompt"))
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+// SaveSystemPrompt persists the frozen initial system prompt for a session.
+func (s *Store) SaveSystemPrompt(id, prompt string) {
+	if s == nil || strings.TrimSpace(id) == "" || prompt == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_ = os.WriteFile(filepath.Join(s.dir, id+".sysprompt"), []byte(prompt), 0o600)
+}

@@ -498,7 +498,17 @@ func (e *Engine) buildRequestMessages() []model.Message {
 	sysKey := fmt.Sprintf("%s|%s|%s|%d", e.SessionID, e.Workspace, e.Lang, len(e.Skills))
 	systemPrompt := e.sessionSysPrompt
 	if systemPrompt == "" || e.sessionSysKey != sysKey {
-		systemPrompt = BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
+		if e.Store != nil && e.SessionID != "" {
+			if saved := e.Store.LoadSystemPrompt(e.SessionID); saved != "" {
+				systemPrompt = saved
+			}
+		}
+		if systemPrompt == "" {
+			systemPrompt = BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
+			if e.Store != nil && e.SessionID != "" {
+				e.Store.SaveSystemPrompt(e.SessionID, systemPrompt)
+			}
+		}
 		e.sessionSysKey = sysKey
 		e.sessionSysPrompt = systemPrompt
 	}

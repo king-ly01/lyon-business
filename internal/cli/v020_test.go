@@ -429,7 +429,7 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 	executablePath = func() (string, error) { return fakeBin, nil }
 
 	assetName := "lyonex-" + runtime.GOOS + "-" + runtime.GOARCH
-	newBinary := []byte("#!/bin/sh\necho new-lyonex-0.6.5\n")
+	newBinary := []byte("#!/bin/sh\necho new-lyonex-0.6.6\n")
 	goodSum := sha256.Sum256(newBinary)
 	goodHex := hex.EncodeToString(goodSum[:])
 
@@ -440,7 +440,7 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 		case "/latest":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{
-				"tag_name": "v0.6.5",
+				"tag_name": "v0.6.6",
 				"assets": [
 					{"name": %q, "size": %d, "browser_download_url": %q},
 					{"name": "SHA256SUMS", "size": %d, "browser_download_url": %q}
@@ -483,9 +483,9 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 		t.Fatalf("apply exit=%d stderr=%q\n%s", code, stderr, out)
 	}
 	for _, want := range []string{
-		"Update available: 0.6.4 -> 0.6.5",
+		"Update available: 0.6.5 -> 0.6.6",
 		"Verified SHA256 " + goodHex,
-		"Updated Lyonex 0.6.4 -> 0.6.5",
+		"Updated Lyonex 0.6.5 -> 0.6.6",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
