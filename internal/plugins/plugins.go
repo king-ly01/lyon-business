@@ -19,6 +19,7 @@ type LockEntry struct {
 	Name        string `json:"name"`
 	Version     string `json:"version"`
 	Source      string `json:"source"`
+	Commit      string `json:"commit,omitempty"`
 	SHA256      string `json:"sha256"`
 	InstalledMS int64  `json:"installed_ms"`
 	Enabled     bool   `json:"enabled"`
@@ -48,20 +49,32 @@ func PluginsRoot() string {
 	return filepath.Join(".lyonex", "plugins")
 }
 
-func LoadLockfile(root string) Lockfile {
+func LoadLockfileStrict(root string) (Lockfile, error) {
 	lf := Lockfile{SchemaVersion: 1, Plugins: map[string]LockEntry{}}
-	raw, err := os.ReadFile(filepath.Join(root, "plugins.lock.json"))
+	path := filepath.Join(root, "plugins.lock.json")
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		return lf
+		if os.IsNotExist(err) {
+			return lf, nil
+		}
+		return lf, err
 	}
 	if err := json.Unmarshal(raw, &lf); err != nil {
-		return Lockfile{SchemaVersion: 1, Plugins: map[string]LockEntry{}}
+		return Lockfile{}, fmt.Errorf("corrupt plugins.lock.json (refusing to overwrite): %w", err)
 	}
 	if lf.SchemaVersion == 0 {
 		lf.SchemaVersion = 1
 	}
 	if lf.Plugins == nil {
 		lf.Plugins = map[string]LockEntry{}
+	}
+	return lf, nil
+}
+
+func LoadLockfile(root string) Lockfile {
+	lf, err := LoadLockfileStrict(root)
+	if err != nil {
+		return Lockfile{SchemaVersion: 1, Plugins: map[string]LockEntry{}}
 	}
 	return lf
 }
@@ -92,12 +105,10 @@ func isGitSource(src string) bool {
 		strings.HasSuffix(src, ".git")
 }
 
-func sanitizeName(raw string) (string, error) {
-	s := strings.TrimSpace(strings.TrimSuffix(raw, ".git"))
-	s = strings.ReplaceAll(s, "\\", "/")
-	parts := strings.Split(s, "/")
-	name := strings.TrimSpace(parts[len(parts)-1])
-	if name == "" || name == "." || name == ".." {
+func validatePluginName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" || name == "." || name == ".." ||
+		strings.Contains(name, "/") || strings.Contains(name, "\\") || strings.Contains(name, "..") {
 		return "", fmt.Errorf("invalid plugin name: %q", raw)
 	}
 	for _, r := range name {
@@ -106,6 +117,21 @@ func sanitizeName(raw string) (string, error) {
 		}
 	}
 	return name, nil
+}
+
+func derivePluginName(raw string) (string, error) {
+	s := strings.TrimSpace(strings.TrimSuffix(raw, ".git"))
+	s = strings.ReplaceAll(s, "\\", "/")
+	parts := strings.Split(s, "/")
+	return validatePluginName(parts[len(parts)-1])
+}
+
+func gitHeadCommit(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
 }
 
 func copyDir(src, dst string) error {
@@ -217,36 +243,43 @@ func InstallFromSource(root, source string) (LockEntry, error) {
 	if source == "" {
 		return LockEntry{}, errors.New("plugin source cannot be empty")
 	}
+	lf, err := LoadLockfileStrict(root)
+	if err != nil {
+		return LockEntry{}, err
+	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return LockEntry{}, err
 	}
 	srcDir := source
-	var staging string
+	var commit string
 	if isGitSource(source) {
-		staging = filepath.Join(root, fmt.Sprintf(".staging-%d", time.Now().UnixNano()))
+		staging := filepath.Join(root, fmt.Sprintf(".staging-%d", time.Now().UnixNano()))
 		cmd := exec.Command("git", "clone", "--depth", "1", source, staging)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			_ = os.RemoveAll(staging)
 			return LockEntry{}, fmt.Errorf("git clone failed: %s", strings.TrimSpace(string(out)))
 		}
 		defer os.RemoveAll(staging)
+		commit = gitHeadCommit(staging)
 		srcDir = staging
 	} else {
 		st, err := os.Stat(srcDir)
 		if err != nil || !st.IsDir() {
 			return LockEntry{}, fmt.Errorf("plugin source directory not found: %s", source)
 		}
+		commit = gitHeadCommit(srcDir)
 	}
 
 	var m manifest
 	if raw, err := os.ReadFile(filepath.Join(srcDir, "plugin.json")); err == nil {
 		_ = json.Unmarshal(raw, &m)
 	}
-	rawName := strings.TrimSpace(m.Name)
-	if rawName == "" {
-		rawName = source
+	var name string
+	if strings.TrimSpace(m.Name) != "" {
+		name, err = validatePluginName(m.Name)
+	} else {
+		name, err = derivePluginName(source)
 	}
-	name, err := sanitizeName(rawName)
 	if err != nil {
 		return LockEntry{}, err
 	}
@@ -255,20 +288,41 @@ func InstallFromSource(root, source string) (LockEntry, error) {
 		version = "0.1.0"
 	}
 
-	dest := filepath.Join(root, name)
-	_ = os.RemoveAll(dest)
-	if err := copyDir(srcDir, dest); err != nil {
+	nextDir := filepath.Join(root, fmt.Sprintf(".next-%s-%d", name, time.Now().UnixNano()))
+	if err := copyDir(srcDir, nextDir); err != nil {
+		_ = os.RemoveAll(nextDir)
 		return LockEntry{}, err
 	}
-	sum, err := HashDir(dest)
+	sum, err := HashDir(nextDir)
 	if err != nil {
+		_ = os.RemoveAll(nextDir)
 		return LockEntry{}, err
 	}
-	skills, mcp, hooks, agents := countComponents(dest)
+	skills, mcp, hooks, agents := countComponents(nextDir)
+
+	dest := filepath.Join(root, name)
+	backup := filepath.Join(root, fmt.Sprintf(".backup-%s-%d", name, time.Now().UnixNano()))
+	_, statErr := os.Stat(dest)
+	hadDest := statErr == nil
+	if hadDest {
+		if err := os.Rename(dest, backup); err != nil {
+			_ = os.RemoveAll(nextDir)
+			return LockEntry{}, err
+		}
+	}
+	if err := os.Rename(nextDir, dest); err != nil {
+		if hadDest {
+			_ = os.Rename(backup, dest)
+		}
+		_ = os.RemoveAll(nextDir)
+		return LockEntry{}, err
+	}
+
 	entry := LockEntry{
 		Name:        name,
 		Version:     version,
 		Source:      source,
+		Commit:      commit,
 		SHA256:      sum,
 		InstalledMS: time.Now().UnixMilli(),
 		Enabled:     true,
@@ -277,17 +331,30 @@ func InstallFromSource(root, source string) (LockEntry, error) {
 		Hooks:       hooks,
 		Agents:      agents,
 	}
-	lf := LoadLockfile(root)
 	lf.Plugins[name] = entry
 	if err := SaveLockfile(root, lf); err != nil {
+		_ = os.RemoveAll(dest)
+		if hadDest {
+			_ = os.Rename(backup, dest)
+		}
 		return LockEntry{}, err
+	}
+	if hadDest {
+		_ = os.RemoveAll(backup)
 	}
 	return entry, nil
 }
 
 func UpdatePlugin(root, name string) (LockEntry, error) {
-	lf := LoadLockfile(root)
-	existing, ok := lf.Plugins[strings.TrimSpace(name)]
+	safe, err := validatePluginName(name)
+	if err != nil {
+		return LockEntry{}, err
+	}
+	lf, err := LoadLockfileStrict(root)
+	if err != nil {
+		return LockEntry{}, err
+	}
+	existing, ok := lf.Plugins[safe]
 	if !ok {
 		return LockEntry{}, fmt.Errorf("plugin not installed: %s", name)
 	}
@@ -295,17 +362,23 @@ func UpdatePlugin(root, name string) (LockEntry, error) {
 }
 
 func RemovePlugin(root, name string) (bool, error) {
-	name = strings.TrimSpace(name)
-	lf := LoadLockfile(root)
-	_, existed := lf.Plugins[name]
-	delete(lf.Plugins, name)
-	_ = os.RemoveAll(filepath.Join(root, name))
-	if existed {
-		if err := SaveLockfile(root, lf); err != nil {
-			return false, err
-		}
+	safe, err := validatePluginName(name)
+	if err != nil {
+		return false, err
 	}
-	return existed, nil
+	lf, err := LoadLockfileStrict(root)
+	if err != nil {
+		return false, err
+	}
+	if _, existed := lf.Plugins[safe]; !existed {
+		return false, nil
+	}
+	delete(lf.Plugins, safe)
+	_ = os.RemoveAll(filepath.Join(root, safe))
+	if err := SaveLockfile(root, lf); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 type VerifyResult struct {
@@ -315,7 +388,10 @@ type VerifyResult struct {
 }
 
 func VerifyLockfile(root string) ([]VerifyResult, error) {
-	lf := LoadLockfile(root)
+	lf, err := LoadLockfileStrict(root)
+	if err != nil {
+		return nil, err
+	}
 	names := make([]string, 0, len(lf.Plugins))
 	for k := range lf.Plugins {
 		names = append(names, k)
@@ -349,6 +425,49 @@ func VerifyLockfile(root string) ([]VerifyResult, error) {
 	return out, nil
 }
 
+// VerifiedPluginDirs returns only enabled plugin directories whose SHA-256 matches
+// plugins.lock.json. Tampered or missing plugins are refused at load time.
+func VerifiedPluginDirs(root string) []string {
+	lf, err := LoadLockfileStrict(root)
+	if err != nil {
+		return nil
+	}
+	names := make([]string, 0, len(lf.Plugins))
+	for k := range lf.Plugins {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var dirs []string
+	for _, name := range names {
+		e := lf.Plugins[name]
+		if !e.Enabled || e.SHA256 == "" {
+			continue
+		}
+		if _, err := validatePluginName(name); err != nil {
+			continue
+		}
+		dir := filepath.Join(root, name)
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			continue
+		}
+		if actual, err := HashDir(dir); err == nil && actual == e.SHA256 {
+			dirs = append(dirs, dir)
+		}
+	}
+	return dirs
+}
+
+func InstalledSkillDirs(root string) []string {
+	var out []string
+	for _, dir := range VerifiedPluginDirs(root) {
+		skillsDir := filepath.Join(dir, "skills")
+		if st, err := os.Stat(skillsDir); err == nil && st.IsDir() {
+			out = append(out, skillsDir)
+		}
+	}
+	return out
+}
+
 func FormatList(root string) string {
 	lf := LoadLockfile(root)
 	if len(lf.Plugins) == 0 {
@@ -367,8 +486,16 @@ func FormatList(root string) string {
 		if len(short) > 12 {
 			short = short[:12]
 		}
-		fmt.Fprintf(&b, "  - %s v%s [sha256:%s] skills:%d mcp:%v hooks:%v agents:%d\n",
-			e.Name, e.Version, short, e.Skills, e.MCP, e.Hooks, e.Agents)
+		commitPart := ""
+		if e.Commit != "" {
+			c := e.Commit
+			if len(c) > 8 {
+				c = c[:8]
+			}
+			commitPart = " @" + c
+		}
+		fmt.Fprintf(&b, "  - %s v%s%s [sha256:%s] skills:%d mcp:%v hooks:%v agents:%d\n",
+			e.Name, e.Version, commitPart, short, e.Skills, e.MCP, e.Hooks, e.Agents)
 	}
 	return strings.TrimRight(b.String(), "\n")
 }

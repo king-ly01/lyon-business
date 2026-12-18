@@ -30,12 +30,16 @@ func TestInstallVerifyUpdateRemove(t *testing.T) {
 	if entry.Name != "demo-pack" || entry.Version != "1.2.3" || entry.Skills != 1 || !entry.MCP {
 		t.Fatalf("unexpected entry: %+v", entry)
 	}
+	if len(InstalledSkillDirs(root)) != 1 {
+		t.Fatalf("expected 1 verified skill dir, got %v", InstalledSkillDirs(root))
+	}
+
 	checks, err := VerifyLockfile(root)
 	if err != nil || len(checks) != 1 || !checks[0].OK {
 		t.Fatalf("verify failed: %+v %v", checks, err)
 	}
 
-	// Tamper detection
+	// Tamper detection AND load-time refusal!
 	if err := os.WriteFile(filepath.Join(root, "demo-pack", "mcp.json"), []byte(`{"tampered":true}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -43,11 +47,32 @@ func TestInstallVerifyUpdateRemove(t *testing.T) {
 	if err != nil || len(tampered) != 1 || tampered[0].OK {
 		t.Fatalf("expected tamper failure: %+v %v", tampered, err)
 	}
+	if len(InstalledSkillDirs(root)) != 0 {
+		t.Fatal("tampered plugin must be refused at load time")
+	}
 
-	// Update restores clean SHA-256
+	// Safe uninstall: reject path traversal and untracked directories
+	if _, err := RemovePlugin(root, "../escape"); err == nil {
+		t.Fatal("expected error for ../escape")
+	}
+	untracked := filepath.Join(root, "untracked")
+	if err := os.MkdirAll(untracked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := RemovePlugin(root, "untracked"); err != nil || ok {
+		t.Fatalf("expected untracked remove to return false, got %v %v", ok, err)
+	}
+	if _, err := os.Stat(untracked); err != nil {
+		t.Fatal("untracked dir must not be deleted")
+	}
+
+	// Update restores clean SHA-256 and re-enables verified skill discovery
 	updated, err := UpdatePlugin(root, "demo-pack")
 	if err != nil || updated.SHA256 != entry.SHA256 {
 		t.Fatalf("update failed: %+v %v", updated, err)
+	}
+	if len(InstalledSkillDirs(root)) != 1 {
+		t.Fatal("expected verified skill dir after update")
 	}
 
 	removed, err := RemovePlugin(root, "demo-pack")

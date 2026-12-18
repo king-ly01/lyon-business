@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/plugins"
 )
 
 // Skill is a discovered agent skill loaded from a SKILL.md file.
@@ -80,6 +81,7 @@ func ProjectDir(workspace string) string {
 // earliest occurrence of a directory wins.
 func CompatGlobalDirs() []string {
 	candidates := []string{GlobalDir()}
+	candidates = append(candidates, plugins.InstalledSkillDirs(plugins.PluginsRoot())...)
 	if home, err := os.UserHomeDir(); err == nil {
 		if home = strings.TrimSpace(home); home != "" {
 			for _, vendor := range []string{".agents", ".codex", ".claude"} {

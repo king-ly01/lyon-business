@@ -687,7 +687,7 @@ func (a *app) cmdWorkflow(arg string) error {
 			return err
 		}
 		runID := fmt.Sprintf("wf-%d", time.Now().UnixMilli())
-		st, err := workflow.ExecuteOrResume(dir, runID, spec, a.workspace)
+		st, err := workflow.ExecuteOrResume(dir, runID, spec, a.workspace, a.perms.EffectiveSandbox())
 		if err != nil {
 			return err
 		}
@@ -701,7 +701,7 @@ func (a *app) cmdWorkflow(arg string) error {
 		if err != nil {
 			return err
 		}
-		st, err := workflow.ExecuteOrResume(dir, rest, existing.Spec, a.workspace)
+		st, err := workflow.ExecuteOrResume(dir, rest, existing.Spec, a.workspace, a.perms.EffectiveSandbox())
 		if err != nil {
 			return err
 		}

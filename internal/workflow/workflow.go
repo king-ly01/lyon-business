@@ -11,8 +11,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyonex/internal/sandbox"
 )
+
+const maxNodeOutputBytes = 64 * 1024
 
 type Spec struct {
 	Name  string `json:"name"`
@@ -41,11 +43,13 @@ type NodeRunState struct {
 }
 
 type RunState struct {
-	RunID     string                  `json:"run_id"`
-	Name      string                  `json:"name"`
-	Spec      Spec                    `json:"spec"`
-	Nodes     map[string]NodeRunState `json:"nodes"`
-	UpdatedMS int64                   `json:"updated_ms"`
+	RunID       string                  `json:"run_id"`
+	Name        string                  `json:"name"`
+	Workspace   string                  `json:"workspace,omitempty"`
+	SandboxMode sandbox.Mode            `json:"sandbox_mode,omitempty"`
+	Spec        Spec                    `json:"spec"`
+	Nodes       map[string]NodeRunState `json:"nodes"`
+	UpdatedMS   int64                   `json:"updated_ms"`
 }
 
 func WorkflowsRoot() string {
@@ -56,6 +60,13 @@ func WorkflowsRoot() string {
 		return filepath.Join(home, ".config", "lyonex", "workflows")
 	}
 	return filepath.Join(".lyonex", "workflows")
+}
+
+func truncateOutput(s string) string {
+	if len(s) <= maxNodeOutputBytes {
+		return s
+	}
+	return s[:maxNodeOutputBytes] + "...[truncated]"
 }
 
 func TopologicalWaves(spec Spec) ([][]string, error) {
@@ -167,8 +178,28 @@ func ListRuns(dir string) []RunState {
 	return runs
 }
 
-func ExecuteOrResume(dir, runID string, spec Spec, cwd string) (RunState, error) {
+func depEnvKey(dep string) string {
+	var b strings.Builder
+	b.WriteString("LYONEX_WF_DEP_")
+	for _, r := range dep {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return strings.ToUpper(b.String())
+}
+
+// ExecuteOrResume runs all DAG nodes through sandbox.BuildShellCommand so workflow
+// execution strictly obeys the active sandbox policy (never bypassing read-only!).
+// Each node persists its state atomically immediately upon completion.
+func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode) (RunState, error) {
 	waves, err := TopologicalWaves(spec)
+	if err != nil {
+		return RunState{}, err
+	}
+	parsedMode, err := sandbox.ParseMode(string(mode))
 	if err != nil {
 		return RunState{}, err
 	}
@@ -179,29 +210,49 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string) (RunState, error)
 	state, err := LoadRun(dir, runID)
 	if err != nil {
 		state = RunState{
-			RunID:     runID,
-			Name:      spec.Name,
-			Spec:      spec,
-			Nodes:     map[string]NodeRunState{},
-			UpdatedMS: time.Now().UnixMilli(),
+			RunID:       runID,
+			Name:        spec.Name,
+			Workspace:   cwd,
+			SandboxMode: parsedMode,
+			Spec:        spec,
+			Nodes:       map[string]NodeRunState{},
+			UpdatedMS:   time.Now().UnixMilli(),
 		}
 		for _, n := range spec.Nodes {
 			state.Nodes[n.ID] = NodeRunState{Status: StatusPending}
 		}
 	}
 
+	// Never escalate permissions on resume: always enforce the stricter sandbox mode.
+	effectiveMode := parsedMode
+	if state.SandboxMode != "" {
+		effectiveMode = sandbox.Stricter(parsedMode, state.SandboxMode)
+	}
+	state.SandboxMode = effectiveMode
+	if state.Workspace == "" {
+		state.Workspace = cwd
+	}
+
+	var mu sync.Mutex
 	for _, wave := range waves {
 		var toRun []Node
+		depOutputs := map[string]string{}
+		mu.Lock()
 		for _, id := range wave {
 			if state.Nodes[id].Status != StatusCompleted {
 				toRun = append(toRun, nodeMap[id])
 			}
 		}
+		for k, v := range state.Nodes {
+			if v.Status == StatusCompleted {
+				depOutputs[k] = v.Output
+			}
+		}
+		mu.Unlock()
 		if len(toRun) == 0 {
 			continue
 		}
 
-		var mu sync.Mutex
 		var wg sync.WaitGroup
 		waveFailed := false
 		for _, node := range toRun {
@@ -209,34 +260,53 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string) (RunState, error)
 			go func(n Node) {
 				defer wg.Done()
 				start := time.Now()
-				cmd := osport.Shell(n.Command)
-				cmd.Dir = cwd
-				out, runErr := cmd.CombinedOutput()
-				elapsed := time.Since(start).Milliseconds()
-				st := NodeRunState{
-					Status:    StatusCompleted,
-					Output:    strings.TrimSpace(string(out)),
-					ElapsedMS: elapsed,
-				}
-				if runErr != nil {
-					st.Status = StatusFailed
-					if st.Output == "" {
-						st.Output = runErr.Error()
+				cmd, buildErr := sandbox.BuildShellCommand(effectiveMode, cwd, n.Command)
+				var st NodeRunState
+				if buildErr != nil {
+					st = NodeRunState{
+						Status:    StatusFailed,
+						Output:    buildErr.Error(),
+						ElapsedMS: time.Since(start).Milliseconds(),
+					}
+				} else {
+					env := cmd.Env
+					if len(env) == 0 {
+						env = os.Environ()
+					}
+					for _, dep := range n.DependsOn {
+						if val, ok := depOutputs[dep]; ok {
+							if len(val) > 4096 {
+								val = val[:4096]
+							}
+							env = append(env, depEnvKey(dep)+"="+val)
+						}
+					}
+					cmd.Env = env
+					out, runErr := cmd.CombinedOutput()
+					elapsed := time.Since(start).Milliseconds()
+					st = NodeRunState{
+						Status:    StatusCompleted,
+						Output:    truncateOutput(strings.TrimSpace(string(out))),
+						ElapsedMS: elapsed,
+					}
+					if runErr != nil {
+						st.Status = StatusFailed
+						if st.Output == "" {
+							st.Output = runErr.Error()
+						}
 					}
 				}
 				mu.Lock()
 				state.Nodes[n.ID] = st
+				state.UpdatedMS = time.Now().UnixMilli()
 				if st.Status == StatusFailed {
 					waveFailed = true
 				}
+				_ = SaveRun(dir, state)
 				mu.Unlock()
 			}(node)
 		}
 		wg.Wait()
-		state.UpdatedMS = time.Now().UnixMilli()
-		if err := SaveRun(dir, state); err != nil {
-			return state, err
-		}
 		if waveFailed {
 			return state, nil
 		}
@@ -257,7 +327,8 @@ func FormatRun(st RunState) string {
 	}
 	sort.Strings(names)
 	var b strings.Builder
-	fmt.Fprintf(&b, "Workflow %s [run_id: %s] · %d/%d completed", st.Name, st.RunID, done, len(st.Nodes))
+	fmt.Fprintf(&b, "Workflow %s [run_id: %s · sandbox: %s] · %d/%d completed",
+		st.Name, st.RunID, st.SandboxMode, done, len(st.Nodes))
 	if failed > 0 {
 		fmt.Fprintf(&b, " · %d failed (resume with /workflow resume %s)", failed, st.RunID)
 	}

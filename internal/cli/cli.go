@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.7.0"
+const Version = "0.7.1"
 
 var newModelClient = model.NewClient
 
@@ -600,7 +600,7 @@ Options:
 Interactive commands:
   /help /connect /models /effort /thinking /permissions /trust /language /mode
   /new /sessions /resume /theme /density /compact /diff /cd /tasks /skills /clear /status /exit
-  /hooks /agents /mcps (/mcp) /swarm /plugins /memory /remember /forget
+  /hooks /agents /mcps (/mcp) /swarm /plugins /workflow /memory /remember /forget
   /undo /redo /fork /pin /unpin /export /worktrees /update
   /btw /rename /handoff /timeline /context /usage /add-dir /boost /review
   /models [refresh | default [<profile>/<model> | <model>] | <profile>/<model> | <model>]
