@@ -9,6 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/king-ly01/lyonex/internal/hooks"
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/store"
 )
@@ -35,14 +36,14 @@ const (
 
 	// transcriptLineChars bounds each message line of a summarizer transcript
 	// and of the deterministic summary.
-	transcriptLineChars = 200
+	transcriptLineChars = 4000
 
 	// prunedToolBodyChars is the head/tail excerpt kept when an earlier tool
 	// body is pruned after a summarizer failure.
 	prunedToolBodyChars = 200
 
-	compactToolOutputMaxBytes   = 512
-	compactToolCallArgsMaxBytes = 256
+	compactToolOutputMaxBytes   = 8192
+	compactToolCallArgsMaxBytes = 1024
 
 	// DefaultCompactTimeout bounds each model-based compaction request before
 	// falling back to local pruning or deterministic summarization.
@@ -278,11 +279,29 @@ func (e *Engine) compact(ctx context.Context, opts compactOptions) (beforeCount 
 	if e.ReadOnlyHistory {
 		return beforeCount, beforeCount, ErrReadOnlySession
 	}
-	if beforeCount <= 6 {
+	if opts.auto && beforeCount <= 6 {
+		return beforeCount, beforeCount, nil
+	}
+	if !opts.auto && beforeCount <= 1 {
 		return beforeCount, beforeCount, nil
 	}
 
+	if e.HooksManager != nil {
+		_, _ = e.HooksManager.RunLifecycle(ctx, hooks.EventPreCompact, map[string]any{
+			"session_id":    e.SessionID,
+			"message_count": beforeCount,
+			"auto":          opts.auto,
+		}, e.Workspace, false)
+	}
+
 	split := splitRecentIndex(e.Messages)
+	if split <= 0 {
+		if beforeCount > 2 {
+			split = beforeCount - 2
+		} else {
+			split = beforeCount
+		}
+	}
 	older := e.Messages[:split]
 
 	summary := ""
@@ -510,7 +529,7 @@ func (e *Engine) summarizeWithModel(ctx context.Context, older []model.Message) 
 		Messages: []model.Message{
 			{
 				Role:    "system",
-				Content: "Summarize the earlier conversation concisely using bullet points (<= 400 words). Preserve decisions, constraints, file paths, and open tasks.",
+				Content: "Summarize the earlier conversation faithfully using structured bullet points (<= 800 words). Preserve ALL exact identifiers, codes, rules, constraints, configuration values, decisions, file paths, and open tasks verbatim. Do not omit or paraphrase exact tokens/codes/numbers.",
 			},
 			{
 				Role:    "user",

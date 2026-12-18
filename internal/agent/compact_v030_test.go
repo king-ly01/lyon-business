@@ -534,7 +534,7 @@ func TestCompactionReasoningEffort(t *testing.T) {
 					case !ok:
 						t.Errorf("%s body lacks %s, want %q", api, key, tc.want)
 					case api == "responses":
-						if want := map[string]any{"effort": tc.want}; !reflect.DeepEqual(got, want) {
+						if want := map[string]any{"effort": tc.want, "summary": "auto"}; !reflect.DeepEqual(got, want) {
 							t.Errorf("reasoning = %#v, want %#v", got, want)
 						}
 					case got != tc.want:
@@ -1035,7 +1035,7 @@ func TestTranscriptAndDeterministicSummaryKeepHeadAndTail(t *testing.T) {
 
 	// U+00B5 appears nowhere else in the summarizer request, so counting it
 	// proves exactly the head and tail runes were sent.
-	body := "BEGIN" + strings.Repeat("µ", 1000) + "END"
+	body := "BEGIN" + strings.Repeat("µ", transcriptLineChars+200) + "END"
 	line := messageLine(model.Message{Role: "tool", Content: body})
 	loc := trimmedMarkerPattern.FindStringSubmatchIndex(line)
 	if loc == nil {
@@ -1376,7 +1376,7 @@ func TestTrimBytesHeadTailAndPrepareCompactOlder(t *testing.T) {
 			t.Fatalf("unexpected summarizer messages: %#v", body["messages"])
 		}
 		sysMsg := msgs[0].(map[string]any)["content"].(string)
-		if !strings.HasPrefix(sysMsg, "Summarize the earlier conversation concisely") || !strings.Contains(sysMsg, "<= 400 words") {
+		if !strings.HasPrefix(sysMsg, "Summarize the earlier conversation faithfully") || !strings.Contains(sysMsg, "<= 800 words") {
 			t.Errorf("unexpected compaction system prompt: %q", sysMsg)
 		}
 		userMsg := msgs[1].(map[string]any)["content"].(string)
@@ -1434,8 +1434,8 @@ func TestCompactionPromptAndResponsesPromptCacheKey(t *testing.T) {
 		t.Errorf("prompt_cache_key = %#v, want %q", got, "lyonex:sess-compact-cache")
 	}
 	instructions, _ := body["instructions"].(string)
-	if !strings.HasPrefix(instructions, "Summarize the earlier conversation concisely") ||
-		!strings.Contains(instructions, "bullet points (<= 400 words)") {
+	if !strings.HasPrefix(instructions, "Summarize the earlier conversation faithfully") ||
+		!strings.Contains(instructions, "bullet points (<= 800 words)") {
 		t.Errorf("instructions = %q", instructions)
 	}
 }

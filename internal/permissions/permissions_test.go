@@ -1355,8 +1355,12 @@ func TestCloneForDelegateWorktreeChildStaysUnderParent(t *testing.T) {
 		if got := child.EffectiveRule(cap); got != want[cap] {
 			t.Errorf("clone %s = %s, want %s", cap, got, want[cap])
 		}
-		if got, blocked := child.Evaluate(cap); got != want[cap] || blocked {
-			t.Errorf("clone Evaluate(%s) = (%s, %v), want (%s, false)", cap, got, blocked, want[cap])
+		wantEval := want[cap]
+		if cap == CapWrite {
+			wantEval = Deny
+		}
+		if got, blocked := child.Evaluate(cap); got != wantEval || blocked {
+			t.Errorf("clone Evaluate(%s) = (%s, %v), want (%s, false)", cap, got, blocked, wantEval)
 		}
 	}
 

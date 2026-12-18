@@ -199,6 +199,7 @@ func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) stri
 OS: linux. Prefer python3 for scripts.
 Run independent reads and web requests in parallel. In a separate batch, run independent writes and edits to distinct files in parallel.
 Skip list_dir and find_files when paths are known. Prefer edit_file over overwriting existing files.
+Ops & external tool configuration: before modifying configs for external CLIs (e.g. Codex, OpenCode, SSH, Docker), inspect existing config files and actual CLI behavior first—never guess provider names, base URLs, or model prefixes. Back up user configs before editing, preserve unrelated sections, and verify syntax plus real CLI checks before reporting done. If a target config lives outside the current workspace (e.g. ~/.codex), do not retry rejected file tools; use shell when permitted or ask the user to attach the directory with /add-dir <path>.
 Wrap up once verification and tests pass.
 `)
 
@@ -704,7 +705,7 @@ func (e *Engine) executeToolCall(ctx context.Context, tool tools.Tool, rawArgs j
 }
 
 // RunTurn runs a single user turn through the model and tool loop.
-func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*TurnResult, error) {
+func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnRes *TurnResult, turnErr error) {
 	if e.ReadOnlyHistory {
 		return nil, ErrReadOnlySession
 	}
@@ -728,6 +729,35 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 	}
 	toolCallsUsed := 0
 	breaker := newCircuitBreakerState()
+
+	if e.HooksManager != nil {
+		if _, err := e.HooksManager.RunLifecycle(ctx, hooks.EventUserPromptSubmit, map[string]any{
+			"session_id": e.SessionID,
+			"prompt":     userInput,
+		}, e.Workspace, true); err != nil {
+			return nil, fmt.Errorf("blocked by user_prompt_submit hook: %w", err)
+		}
+	}
+
+	defer func() {
+		if e.HooksManager != nil {
+			stopCtx := ctx
+			if stopCtx == nil || stopCtx.Err() != nil {
+				stopCtx = context.Background()
+			}
+			payload := map[string]any{
+				"session_id": e.SessionID,
+			}
+			if turnRes != nil {
+				payload["steps"] = turnRes.Steps
+				payload["response"] = turnRes.Response
+			}
+			if turnErr != nil {
+				payload["error"] = turnErr.Error()
+			}
+			_, _ = e.HooksManager.RunLifecycle(stopCtx, hooks.EventStop, payload, e.Workspace, false)
+		}
+	}()
 
 	if err := e.appendMessage(model.Message{Role: "user", Content: userInput}); err != nil {
 		return nil, err
@@ -768,8 +798,8 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 			}
 			thinkingDone = true
 			thinkingElapsed = time.Since(thinkingStart)
-			if hooks.OnThinkingDone != nil {
-				hooks.OnThinkingDone(thinkingChars, thinkingElapsed)
+			if cb.OnThinkingDone != nil {
+				cb.OnThinkingDone(thinkingChars, thinkingElapsed)
 			}
 		}
 
@@ -791,17 +821,17 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 				}
 				thinkingChars += utf8.RuneCountInString(ev.Delta)
 				thinkingBuf.WriteString(ev.Delta)
-				if hooks.OnThinkingDelta != nil {
-					hooks.OnThinkingDelta(ev.Delta)
+				if cb.OnThinkingDelta != nil {
+					cb.OnThinkingDelta(ev.Delta)
 				}
 			case model.StreamText:
 				finishThinking()
-				if ev.Delta != "" && hooks.OnTextDelta != nil {
-					hooks.OnTextDelta(ev.Delta)
+				if ev.Delta != "" && cb.OnTextDelta != nil {
+					cb.OnTextDelta(ev.Delta)
 				}
 			case model.StreamUsage:
-				if ev.Usage != nil && hooks.OnUsage != nil {
-					hooks.OnUsage(*ev.Usage)
+				if ev.Usage != nil && cb.OnUsage != nil {
+					cb.OnUsage(*ev.Usage)
 				}
 			}
 		})
@@ -878,7 +908,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 
 			remaining := calls[i:min(len(calls), i+maxToolCalls-toolCallsUsed)]
 			if wave := e.toolWave(remaining); len(wave) > 1 {
-				outcomes, err := e.runParallelToolBatch(ctx, wave, hooks, &pendingImages)
+				outcomes, err := e.runParallelToolBatch(ctx, wave, cb, &pendingImages)
 				if err != nil {
 					return nil, e.interruptTools(assistantIdx, calls, err)
 				}
@@ -910,7 +940,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, hooks Hooks) (*T
 			}
 
 			toolCallsUsed++
-			outcome, err := e.runSequentialToolCall(ctx, tc, tool, rawArgs, hooks, &pendingImages)
+			outcome, err := e.runSequentialToolCall(ctx, tc, tool, rawArgs, cb, &pendingImages)
 			if err != nil {
 				return nil, e.interruptTools(assistantIdx, calls, err)
 			}

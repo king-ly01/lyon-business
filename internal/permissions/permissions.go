@@ -61,6 +61,7 @@ type CLIOverrides struct {
 	AllowWrite bool
 	AllowShell bool
 	AllowWeb   bool
+	AllowMCP   bool
 	Sandbox    sandbox.Mode
 }
 
@@ -194,6 +195,9 @@ func NewManager(workspace string, cli CLIOverrides) (*Manager, error) {
 	}
 	if cli.AllowWeb {
 		m.cli.Rules[CapWeb] = Allow
+	}
+	if cli.AllowMCP {
+		m.cli.Rules[CapMCP] = Allow
 	}
 	if cli.Sandbox != "" {
 		if parsed, serr := sandbox.ParseMode(string(cli.Sandbox)); serr == nil {
@@ -394,6 +398,9 @@ func (m *Manager) evaluateRLocked(cap Capability) (Decision, bool) {
 		if cap == CapWrite || cap == CapShell {
 			return Deny, true
 		}
+	}
+	if cap == CapWrite && m.effectiveSandboxRLocked() == sandbox.ModeReadOnly {
+		return Deny, false
 	}
 	return m.effectiveRuleRLocked(cap), false
 }

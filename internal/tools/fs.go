@@ -389,6 +389,9 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 			return "", fmt.Errorf("edit[%d]: empty target", i)
 		}
 		if !strings.Contains(content, e.Target) {
+			if hint := nearestLineHint(content, e.Target); hint != "" {
+				return "", fmt.Errorf("edit[%d]: target not found in %s; %s", i, args.Path, hint)
+			}
 			return "", fmt.Errorf("edit[%d]: target not found in %s", i, args.Path)
 		}
 	}
@@ -656,4 +659,49 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		fmt.Fprintf(&out, "... (capped at %d matches)\n", maxHits)
 	}
 	return out.String(), nil
+}
+
+func nearestLineHint(content, target string) string {
+	firstLine := target
+	if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
+		firstLine = firstLine[:idx]
+	}
+	needle := strings.TrimSpace(firstLine)
+	if needle == "" {
+		return ""
+	}
+	tokens := strings.Fields(needle)
+	bestScore, bestLineNo := 0, 0
+	bestLine := ""
+	for i, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		score := 0
+		switch {
+		case trimmed == needle:
+			score = 1000
+		case strings.Contains(trimmed, needle) || strings.Contains(needle, trimmed):
+			score = 500
+		default:
+			for _, tok := range tokens {
+				if len(tok) >= 3 && strings.Contains(trimmed, tok) {
+					score += 10
+				}
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			bestLineNo = i + 1
+			bestLine = line
+		}
+	}
+	if bestScore == 0 {
+		return ""
+	}
+	if len(bestLine) > 100 {
+		bestLine = bestLine[:100]
+	}
+	return fmt.Sprintf("nearest line L%d: %q (check exact indentation/whitespace or read_file around line %d)", bestLineNo, bestLine, bestLineNo)
 }

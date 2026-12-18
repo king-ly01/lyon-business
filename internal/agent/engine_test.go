@@ -1237,14 +1237,14 @@ func makeMessages(n int) []model.Message {
 
 func TestCompact(t *testing.T) {
 	isolateAgentTest(t)
-	t.Run("no-op for six messages", func(t *testing.T) {
-		e := &Engine{Messages: makeMessages(6)}
+	t.Run("no-op for one message", func(t *testing.T) {
+		e := &Engine{Messages: makeMessages(1)}
 		before, after, err := e.Compact(context.Background())
 		if err != nil {
 			t.Fatalf("Compact: %v", err)
 		}
-		if before != 6 || after != 6 || len(e.Messages) != 6 {
-			t.Errorf("before=%d after=%d len=%d, want 6/6/6", before, after, len(e.Messages))
+		if before != 1 || after != 1 || len(e.Messages) != 1 {
+			t.Errorf("before=%d after=%d len=%d, want 1/1/1", before, after, len(e.Messages))
 		}
 	})
 

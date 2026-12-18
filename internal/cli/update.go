@@ -34,7 +34,41 @@ const (
 
 type githubRelease struct {
 	TagName string        `json:"tag_name"`
+	Body    string        `json:"body"`
 	Assets  []githubAsset `json:"assets"`
+}
+
+func summarizeReleaseNotes(body string) string {
+	var lines []string
+	total := 0
+	for _, raw := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || (strings.HasPrefix(trimmed, "<!--") && strings.HasSuffix(trimmed, "-->")) || strings.HasPrefix(trimmed, "min_version") {
+			continue
+		}
+		var clean strings.Builder
+		n := 0
+		for _, r := range trimmed {
+			if r >= 0x20 || r == '\t' {
+				clean.WriteRune(r)
+				n++
+				if n >= 120 {
+					break
+				}
+			}
+		}
+		s := clean.String()
+		if s == "" {
+			continue
+		}
+		if total+len([]rune(s)) > 480 || len(lines) >= 6 {
+			lines = append(lines, "…")
+			break
+		}
+		total += len([]rune(s))
+		lines = append(lines, s)
+	}
+	return strings.Join(lines, "\n")
 }
 
 type githubAsset struct {
@@ -186,6 +220,9 @@ func (a *app) checkReleaseMeta(ctx context.Context, out io.Writer) (githubReleas
 	}
 
 	fmt.Fprintf(out, "Update available: %s -> %s\n", Version, latest)
+	if notes := summarizeReleaseNotes(rel.Body); notes != "" {
+		fmt.Fprintf(out, "Release notes:\n%s\n", notes)
+	}
 	if binary.Size > 0 {
 		fmt.Fprintf(out, "Asset: %s (%.1f MB)\n", assetName, float64(binary.Size)/(1<<20))
 	} else {

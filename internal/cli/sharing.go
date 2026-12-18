@@ -699,14 +699,33 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	anyText := false
 	needsTrailingNewline := false
 
+	turnCtx, cancel := context.WithCancel(parentCtx)
+	var cancelBroadcastOnce sync.Once
+	cancelTurn := func() {
+		cancel()
+		if a.shareHost != nil {
+			cancelBroadcastOnce.Do(func() {
+				a.shareHost.BroadcastCancel("host")
+			})
+		}
+	}
+	turnSeq, turnDone := a.beginActiveTurn(cancelTurn)
+	defer a.endActiveTurn(turnSeq, turnDone)
+
 	hooks := agent.Hooks{
 		OnThinkingDelta: func(delta string) {
+			if a.isTurnSuppressed(turnSeq) {
+				return
+			}
 			sp.OnThinkingDelta(delta)
 			if a.shareHost != nil && delta != "" {
 				a.shareHost.Broadcast(sharing.Event{Type: sharing.EventThinkingDelta, Delta: delta})
 			}
 		},
 		OnThinkingDone: func(totalChars int, elapsed time.Duration) {
+			if a.isTurnSuppressed(turnSeq) {
+				return
+			}
 			sp.OnThinkingDone(totalChars, elapsed)
 			needsTrailingNewline = false
 			if a.shareHost != nil {
@@ -718,7 +737,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 		},
 		OnTextDelta: func(delta string) {
-			if delta == "" {
+			if delta == "" || a.isTurnSuppressed(turnSeq) {
 				return
 			}
 			sp.OnTextDelta(delta)
@@ -729,6 +748,9 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 		},
 		OnToolStart: func(name string, args json.RawMessage) {
+			if a.isTurnSuppressed(turnSeq) {
+				return
+			}
 			tracker.capture(name, args)
 			sp.OnToolStart(name, string(args))
 			needsTrailingNewline = false
@@ -741,6 +763,9 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 		},
 		OnToolEnd: func(name, output string, err error) {
+			if a.isTurnSuppressed(turnSeq) {
+				return
+			}
 			sp.OnToolEnd(name, output, err)
 			needsTrailingNewline = false
 			if a.shareHost != nil {
@@ -757,6 +782,9 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 		},
 		OnUsage: func(u model.Usage) {
+			if a.isTurnSuppressed(turnSeq) {
+				return
+			}
 			sp.OnUsage(u)
 			if u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0 {
 				needsTrailingNewline = false
@@ -768,24 +796,25 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		},
 	}
 
-	turnCtx, cancel := context.WithCancel(parentCtx)
-	var cancelBroadcastOnce sync.Once
-	cancelTurn := func() {
-		cancel()
-		if a.shareHost != nil {
-			cancelBroadcastOnce.Do(func() {
-				a.shareHost.BroadcastCancel("host")
-			})
-		}
-	}
 	signals.setCancel(cancelTurn)
 	a.engineOpMu.Lock()
 	res, turnErr := a.engine.RunTurn(turnCtx, req.Prompt, hooks)
 	a.engineOpMu.Unlock()
 	a.persistSessionUsage()
 	turnCancelled := turnCtx.Err() == context.Canceled
+	suppressed := a.isTurnSuppressed(turnSeq)
 	signals.clearCancel()
 	cancel()
+
+	if suppressed {
+		if needsTrailingNewline {
+			sp.OnTextDelta("\n")
+		}
+		if a.shareHost != nil {
+			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: i18n.T(a.lang, "cancelled")})
+		}
+		return
+	}
 
 	changes := tracker.changes(a.stderr)
 	if turnErr == nil || len(a.engine.Messages) > msgCount || len(changes) > 0 {
@@ -904,20 +933,30 @@ func (a *app) runRemoteClientTurn(prompt string) {
 		return
 	}
 
+	waitCtx, waitCancel := context.WithCancel(a.bgCtx)
+	defer waitCancel()
 	cancelActive := func() {
+		waitCancel()
 		cctx, ccancel := context.WithTimeout(context.Background(), 3*time.Second)
 		_ = a.shareClient.Cancel(cctx)
 		ccancel()
 	}
+	turnSeq, turnDone := a.beginActiveTurn(waitCancel)
+	defer a.endActiveTurn(turnSeq, turnDone)
 	a.signals.setCancel(cancelActive)
 	defer a.signals.clearCancel()
 
 	for a.shareClient != nil {
-		if a.signals.isTerminated() {
+		if a.signals.isTerminated() || a.isTurnSuppressed(turnSeq) {
 			return
 		}
 		select {
+		case <-waitCtx.Done():
+			return
 		case ev, ok := <-a.shareEvents:
+			if a.isTurnSuppressed(turnSeq) {
+				return
+			}
 			if !ok {
 				a.handleClientHostLost()
 				return
@@ -931,6 +970,9 @@ func (a *app) runRemoteClientTurn(prompt string) {
 				return
 			}
 		case err, ok := <-a.shareErrs:
+			if a.isTurnSuppressed(turnSeq) {
+				return
+			}
 			if !ok || err != nil {
 				a.handleClientHostLost()
 				return

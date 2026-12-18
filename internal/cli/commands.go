@@ -37,7 +37,7 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/language", Aliases: []string{"/lang"}, Description: i18n.T(a.lang, "cmd_language"), TakesArg: true},
 		{Name: "/mode", Description: i18n.T(a.lang, "cmd_mode"), TakesArg: true},
 		{Name: "/new", Description: i18n.T(a.lang, "cmd_new")},
-		{Name: "/sessions", Description: i18n.T(a.lang, "cmd_sessions")},
+		{Name: "/sessions", Description: i18n.T(a.lang, "cmd_sessions"), TakesArg: true},
 		{Name: "/resume", Description: i18n.T(a.lang, "cmd_resume"), TakesArg: true},
 		{Name: "/compact", Description: i18n.T(a.lang, "cmd_compact")},
 		{Name: "/diff", Description: i18n.T(a.lang, "cmd_diff")},
@@ -134,7 +134,11 @@ func (a *app) handleSlashCommand(line string) bool {
 	case "/new":
 		a.cmdNew()
 	case "/sessions":
-		a.cmdSessions()
+		if arg != "" {
+			a.cmdResume(arg)
+		} else {
+			a.cmdSessions()
+		}
 	case "/resume":
 		a.cmdResume(arg)
 	case "/compact":
@@ -1456,6 +1460,7 @@ func (a *app) cmdNew() {
 		fmt.Fprintf(a.stdout, "Failed to create session: %v\n", err)
 		return
 	}
+	a.cancelActiveTurnForSwitch()
 	a.leaveSessionSharing()
 	a.engine.SessionID = meta.ID
 	a.engine.StoreRevision = meta.Revision
@@ -1500,8 +1505,23 @@ func (a *app) cmdSessions() {
 
 func (a *app) cmdResume(arg string) {
 	var meta *store.SessionMeta
-	if strings.TrimSpace(arg) != "" {
-		m, err := a.store.Get(strings.TrimSpace(arg))
+	trimmed := strings.TrimSpace(arg)
+	if trimmed != "" {
+		m, err := a.store.Get(trimmed)
+		if err != nil {
+			// Allow unique short-prefix matching (e.g. first 8 chars of session ID).
+			if list, lerr := a.store.List(); lerr == nil {
+				var matches []string
+				for _, s := range list {
+					if strings.HasPrefix(s.ID, trimmed) {
+						matches = append(matches, s.ID)
+					}
+				}
+				if len(matches) == 1 {
+					m, err = a.store.Get(matches[0])
+				}
+			}
+		}
 		if err != nil {
 			fmt.Fprintf(a.stdout, "Failed to resume session %q: %v\n", arg, err)
 			return
@@ -1519,9 +1539,13 @@ func (a *app) cmdResume(arg string) {
 		}
 		items := make([]ui.SelectItem, 0, len(list))
 		for _, m := range list {
+			desc := fmt.Sprintf("%s · %s · %d msgs", m.Title, m.Model, m.MessageCount)
+			if m.ID == a.engine.SessionID && a.isTurnActive() {
+				desc = "● 运行中 · " + desc
+			}
 			items = append(items, ui.SelectItem{
 				Label:       m.ID,
-				Description: fmt.Sprintf("%s · %s · %d msgs", m.Title, m.Model, m.MessageCount),
+				Description: desc,
 				Value:       m.ID,
 				Selected:    m.ID == a.engine.SessionID,
 			})
@@ -1542,6 +1566,11 @@ func (a *app) cmdResume(arg string) {
 		meta = m
 	}
 
+	if meta.ID == a.engine.SessionID && a.isTurnActive() {
+		fmt.Fprintf(a.stdout, "Already in active session: %s\n", meta.ID)
+		return
+	}
+	a.cancelActiveTurnForSwitch()
 	a.leaveSessionSharing()
 	a.activeAgent = ""
 	a.preAgentEffort = ""
@@ -1591,7 +1620,8 @@ func (a *app) cmdResume(arg string) {
 		a.engine.SetModel(meta.Model)
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_resumed", meta.ID, len(msgs)))
-	renderSessionReplay(a.stdout, a.lang, msgs, a.term.Color())
+	color := a.term != nil && a.term.Color()
+	renderSessionReplay(a.stdout, a.lang, msgs, color)
 	if link != nil {
 		a.applyShareLink(link, false)
 	}
@@ -1599,6 +1629,8 @@ func (a *app) cmdResume(arg string) {
 
 func (a *app) cmdCompact() bool {
 	turnCtx, cancel := context.WithCancel(context.Background())
+	turnSeq, turnDone := a.beginActiveTurn(cancel)
+	defer a.endActiveTurn(turnSeq, turnDone)
 	a.signals.setCancel(cancel)
 	var before, after int
 	var err error
@@ -1635,6 +1667,9 @@ func (a *app) cmdCompact() bool {
 
 	if a.signals.isTerminated() {
 		return true
+	}
+	if a.isTurnSuppressed(turnSeq) {
+		return false
 	}
 	if cancelled {
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "cancelled"))

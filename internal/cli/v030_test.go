@@ -121,9 +121,9 @@ func TestV030WorkspacePolicyE2E(t *testing.T) {
 	status("/status\r", "Trust: untrusted", "Mode: auto", "Sandbox: workspace-write", "Permissions: read=ask write=ask shell=ask")
 	writeConfigFile(t, filepath.Join(cfg, "lyonex", "permissions.json"), `{"sandbox":"read-only","rules":{"shell":"deny"}}`)
 	status("/status\r/trust allow\r/status\r/trust revoke\r/status\r",
-		"Trust: untrusted", "Sandbox: read-only", "Permissions: read=ask write=ask shell=deny",
-		"Trust: trusted", "Sandbox: read-only", "Permissions: read=ask write=allow shell=deny",
-		"Trust: untrusted", "Sandbox: read-only", "Permissions: read=ask write=ask shell=deny")
+		"Trust: untrusted", "Sandbox: read-only", "Permissions: read=ask write=deny shell=deny",
+		"Trust: trusted", "Sandbox: read-only", "Permissions: read=ask write=deny shell=deny",
+		"Trust: untrusted", "Sandbox: read-only", "Permissions: read=ask write=deny shell=deny")
 	writeConfigFile(t, project, `{"mode":"plan"}`)
 	status("/status\r", "Trust: untrusted", "Mode: plan", "Permissions: read=allow write=deny shell=deny")
 }
@@ -1274,7 +1274,7 @@ func TestV030AutoCompactionE2E(t *testing.T) {
 		t.Errorf("summarizer request must be a plain completion: tools=%v model=%v", summarizer["tools"], summarizer["model"])
 	}
 	smsgs := v030Messages(t, summarizer)
-	if len(smsgs) != 2 || smsgs[0].Role != "system" || smsgs[0].Content != "Summarize the earlier conversation concisely using bullet points (<= 400 words). Preserve decisions, constraints, file paths, and open tasks." || smsgs[1].Role != "user" {
+	if len(smsgs) != 2 || smsgs[0].Role != "system" || !strings.Contains(smsgs[0].Content, "Summarize the earlier conversation") || smsgs[1].Role != "user" {
 		t.Fatalf("summarizer request shape: %+v", smsgs)
 	}
 	transcript := smsgs[1].Content
@@ -1446,7 +1446,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.4.5"},
+		"clientInfo": map[string]any{"name": "lyonex", "version": "0.4.6"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{

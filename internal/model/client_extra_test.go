@@ -445,7 +445,7 @@ func TestReasoningEffortWirePayload(t *testing.T) {
 			case !ok:
 				t.Errorf("%s body lacks %s, want %q", tc.api, key, tc.wantEffort)
 			case tc.api == "responses":
-				if want := map[string]any{"effort": tc.wantEffort}; !reflect.DeepEqual(got, want) {
+				if want := map[string]any{"effort": tc.wantEffort, "summary": "auto"}; !reflect.DeepEqual(got, want) {
 					t.Errorf("reasoning = %#v, want %#v", got, want)
 				}
 			case got != tc.wantEffort:
@@ -1432,12 +1432,15 @@ func TestMessageLyonElapsedMSJSON(t *testing.T) {
 func TestNewClientTransport(t *testing.T) {
 	isolateXDGDirs(t)
 	c := NewClient("", "", "", "en")
-	if c.HTTPClient.Timeout != 5*time.Minute {
-		t.Errorf("client timeout = %v, want 5m", c.HTTPClient.Timeout)
+	if c.HTTPClient.Timeout != 0 {
+		t.Errorf("client timeout = %v, want 0 (unbounded streaming body; bounded by ResponseHeaderTimeout)", c.HTTPClient.Timeout)
 	}
 	tr, ok := c.HTTPClient.Transport.(*http.Transport)
 	if !ok {
 		t.Fatalf("Transport = %T, want *http.Transport", c.HTTPClient.Transport)
+	}
+	if tr.ResponseHeaderTimeout != 120*time.Second {
+		t.Errorf("ResponseHeaderTimeout = %v, want 120s", tr.ResponseHeaderTimeout)
 	}
 	if tr.Proxy == nil || reflect.ValueOf(tr.Proxy).Pointer() != reflect.ValueOf(http.ProxyFromEnvironment).Pointer() {
 		t.Error("Proxy is not http.ProxyFromEnvironment")

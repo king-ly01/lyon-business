@@ -3,7 +3,9 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/king-ly01/lyonex/internal/model"
@@ -105,6 +107,7 @@ func NewDefaultRegistry() *Registry {
 	r.Register(&ManageTaskTool{})
 	r.Register(&WebFetchTool{})
 	r.Register(&WebSearchTool{})
+	r.Register(&BrowserTool{})
 	r.Register(&AskQuestionTool{})
 	r.Register(&UpdateTasksTool{})
 	r.Register(&ReadTasksTool{})
@@ -117,6 +120,22 @@ func NewDefaultRegistry() *Registry {
 
 func (r *Registry) Register(t Tool) {
 	r.tools[t.Name()] = t
+}
+
+// Close closes any registered tools that implement io.Closer (such as BrowserTool).
+func (r *Registry) Close() error {
+	if r == nil {
+		return nil
+	}
+	var errs []error
+	for _, t := range r.tools {
+		if c, ok := t.(io.Closer); ok {
+			if err := c.Close(); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (r *Registry) Get(name string) (Tool, bool) {

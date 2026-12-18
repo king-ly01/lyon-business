@@ -221,6 +221,9 @@ func (a *app) syncMCP(force bool) error {
 		a.mcpFingerprint = ""
 		a.mcpLoaded = false
 	}
+	if a.registry != nil {
+		_ = a.registry.Close()
+	}
 	a.registry = tools.NewDefaultRegistry()
 	mgr.RegisterTools(a.registry)
 	a.engine.Registry = a.registry
@@ -233,15 +236,20 @@ func (a *app) reloadMCP() error {
 
 func (a *app) cmdHooks(arg string) error {
 	if !strings.EqualFold(strings.TrimSpace(arg), "reload") {
-		pre, post := a.hooks.Rules()
+		all := a.hooks.AllRules()
 		show := func(event string, rules []hooks.LoadedRule) {
 			fmt.Fprintf(a.stdout, "%s (%d)\n", event, len(rules))
 			for _, r := range rules {
 				fmt.Fprintf(a.stdout, "  [%s] matcher=%q command=%q timeout_ms=%d disabled=%t\n", r.Scope, r.Matcher, r.Command, r.TimeoutMS, r.Disabled)
 			}
 		}
-		show("pre_tool", pre)
-		show("post_tool", post)
+		show(hooks.EventPreTool, all[hooks.EventPreTool])
+		show(hooks.EventPostTool, all[hooks.EventPostTool])
+		for _, ev := range []string{hooks.EventSessionStart, hooks.EventUserPromptSubmit, hooks.EventPreCompact, hooks.EventStop} {
+			if len(all[ev]) > 0 {
+				show(ev, all[ev])
+			}
+		}
 		if notice := a.untrustedProjectNotice(); notice != "" {
 			fmt.Fprintln(a.stdout, "Notice: "+notice)
 		}

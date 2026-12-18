@@ -24,8 +24,12 @@ const (
 	ScopeGlobal  = "global"
 	ScopeProject = "project"
 
-	EventPreTool  = "pre_tool"
-	EventPostTool = "post_tool"
+	EventPreTool          = "pre_tool"
+	EventPostTool         = "post_tool"
+	EventSessionStart     = "session_start"
+	EventUserPromptSubmit = "user_prompt_submit"
+	EventPreCompact       = "pre_compact"
+	EventStop             = "stop"
 
 	// Every hook gets these three variables. Inherited copies are dropped first.
 	EnvHookEvent = "LYONEX_HOOK_EVENT"
@@ -52,8 +56,12 @@ type HookRule struct {
 
 // HooksFile is the hooks.json document.
 type HooksFile struct {
-	PreTool  []HookRule `json:"pre_tool,omitempty"`
-	PostTool []HookRule `json:"post_tool,omitempty"`
+	PreTool          []HookRule `json:"pre_tool,omitempty"`
+	PostTool         []HookRule `json:"post_tool,omitempty"`
+	SessionStart     []HookRule `json:"session_start,omitempty"`
+	UserPromptSubmit []HookRule `json:"user_prompt_submit,omitempty"`
+	PreCompact       []HookRule `json:"pre_compact,omitempty"`
+	Stop             []HookRule `json:"stop,omitempty"`
 }
 
 // LoadedRule is a HookRule together with the scope and file it came from.
@@ -63,15 +71,28 @@ type LoadedRule struct {
 	SourcePath string `json:"source_path"`
 }
 
+type loadedRules struct {
+	preTool          []LoadedRule
+	postTool         []LoadedRule
+	sessionStart     []LoadedRule
+	userPromptSubmit []LoadedRule
+	preCompact       []LoadedRule
+	stop             []LoadedRule
+}
+
 // Manager holds the loaded rules. They are never edited in place; Load and
 // Reload build a new set and the mutex only guards the swap.
 type Manager struct {
-	mu             sync.RWMutex
-	preTool        []LoadedRule
-	postTool       []LoadedRule
-	workspace      string
-	trustCheck     func() bool
-	projectAllowed bool
+	mu               sync.RWMutex
+	preTool          []LoadedRule
+	postTool         []LoadedRule
+	sessionStart     []LoadedRule
+	userPromptSubmit []LoadedRule
+	preCompact       []LoadedRule
+	stop             []LoadedRule
+	workspace        string
+	trustCheck       func() bool
+	projectAllowed   bool
 }
 
 // HasProjectFile reports whether <workspace>/.lyonex/hooks.json exists as a non-directory file.
@@ -87,11 +108,16 @@ func HasProjectFile(workspace string) bool {
 func LoadGlobal(workspace string) (*Manager, error) {
 	m := &Manager{workspace: workspace}
 	if dir, err := config.ConfigDir(); err == nil && strings.TrimSpace(dir) != "" {
-		pre, post, err := loadFile(filepath.Join(dir, "hooks.json"), ScopeGlobal)
+		lr, err := loadFile(filepath.Join(dir, "hooks.json"), ScopeGlobal)
 		if err != nil {
 			return nil, err
 		}
-		m.preTool, m.postTool = pre, post
+		m.preTool = lr.preTool
+		m.postTool = lr.postTool
+		m.sessionStart = lr.sessionStart
+		m.userPromptSubmit = lr.userPromptSubmit
+		m.preCompact = lr.preCompact
+		m.stop = lr.stop
 	}
 	return m, nil
 }
@@ -110,12 +136,16 @@ func LoadWithTrust(workspace string, projectTrusted bool) (*Manager, error) {
 	}
 	m.projectAllowed = true
 	if workspace != "" {
-		pre, post, err := loadFile(filepath.Join(workspace, ".lyonex", "hooks.json"), ScopeProject)
+		lr, err := loadFile(filepath.Join(workspace, ".lyonex", "hooks.json"), ScopeProject)
 		if err != nil {
 			return nil, err
 		}
-		m.preTool = append(m.preTool, pre...)
-		m.postTool = append(m.postTool, post...)
+		m.preTool = append(m.preTool, lr.preTool...)
+		m.postTool = append(m.postTool, lr.postTool...)
+		m.sessionStart = append(m.sessionStart, lr.sessionStart...)
+		m.userPromptSubmit = append(m.userPromptSubmit, lr.userPromptSubmit...)
+		m.preCompact = append(m.preCompact, lr.preCompact...)
+		m.stop = append(m.stop, lr.stop...)
 	}
 	return m, nil
 }
@@ -143,7 +173,13 @@ func (m *Manager) ReloadWithTrust(workspace string, projectTrusted bool) error {
 		return err
 	}
 	m.mu.Lock()
-	m.preTool, m.postTool, m.workspace = next.preTool, next.postTool, next.workspace
+	m.preTool = next.preTool
+	m.postTool = next.postTool
+	m.sessionStart = next.sessionStart
+	m.userPromptSubmit = next.userPromptSubmit
+	m.preCompact = next.preCompact
+	m.stop = next.stop
+	m.workspace = next.workspace
 	m.projectAllowed = next.projectAllowed
 	m.mu.Unlock()
 	return nil
@@ -179,6 +215,23 @@ func (m *Manager) Rules() (pre, post []LoadedRule) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return append([]LoadedRule(nil), m.preTool...), append([]LoadedRule(nil), m.postTool...)
+}
+
+// AllRules returns copies of all loaded rules keyed by event name.
+func (m *Manager) AllRules() map[string][]LoadedRule {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return map[string][]LoadedRule{
+		EventPreTool:          append([]LoadedRule(nil), m.preTool...),
+		EventPostTool:         append([]LoadedRule(nil), m.postTool...),
+		EventSessionStart:     append([]LoadedRule(nil), m.sessionStart...),
+		EventUserPromptSubmit: append([]LoadedRule(nil), m.userPromptSubmit...),
+		EventPreCompact:       append([]LoadedRule(nil), m.preCompact...),
+		EventStop:             append([]LoadedRule(nil), m.stop...),
+	}
 }
 
 // SetWorkspace changes the default working directory without reloading rules.
@@ -270,15 +323,80 @@ func (m *Manager) RunPostTool(ctx context.Context, toolName string, args json.Ra
 	return results
 }
 
+// RunLifecycle runs matching lifecycle hooks (session_start, user_prompt_submit,
+// pre_compact, stop) in order. An empty matcher or "*" matches all invocations.
+// When blocking is true, the first failing hook stops execution and returns an error.
+func (m *Manager) RunLifecycle(ctx context.Context, eventName string, payload any, workspace string, blocking bool) ([]string, error) {
+	if m == nil {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rules, ws, allowProject := m.snapshotEvent(eventName, workspace)
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	var encodedPayload json.RawMessage
+	if payload != nil {
+		if raw, err := json.Marshal(payload); err == nil {
+			encodedPayload = raw
+		}
+	}
+	event := hookEvent{
+		Event:     eventName,
+		Arguments: json.RawMessage("null"),
+		Payload:   encodedPayload,
+		Workspace: ws,
+	}
+	var results []string
+	for _, rule := range rules {
+		if !rule.appliesToLifecycle(eventName) {
+			continue
+		}
+		out, err := runHook(ctx, rule, event, allowProject)
+		if err != nil {
+			herr := hookError(eventName, rule.HookRule, out, err)
+			if blocking {
+				return results, herr
+			}
+			results = append(results, herr.Error())
+			continue
+		}
+		if out != "" {
+			results = append(results, out)
+		}
+	}
+	return results, nil
+}
+
 // snapshot returns the rules of one phase and the directory to run them in.
 // The rule slices are immutable, so they are safe to use after the unlock.
 // An empty workspace uses the manager's current default.
 func (m *Manager) snapshot(post bool, workspace string) ([]LoadedRule, string, bool) {
+	if post {
+		return m.snapshotEvent(EventPostTool, workspace)
+	}
+	return m.snapshotEvent(EventPreTool, workspace)
+}
+
+func (m *Manager) snapshotEvent(eventName, workspace string) ([]LoadedRule, string, bool) {
 	m.mu.RLock()
 	allowed, check := m.projectAllowed, m.trustCheck
-	rules := m.preTool
-	if post {
+	var rules []LoadedRule
+	switch eventName {
+	case EventPreTool:
+		rules = m.preTool
+	case EventPostTool:
 		rules = m.postTool
+	case EventSessionStart:
+		rules = m.sessionStart
+	case EventUserPromptSubmit:
+		rules = m.userPromptSubmit
+	case EventPreCompact:
+		rules = m.preCompact
+	case EventStop:
+		rules = m.stop
 	}
 	if workspace == "" {
 		workspace = m.workspace
@@ -288,30 +406,53 @@ func (m *Manager) snapshot(post bool, workspace string) ([]LoadedRule, string, b
 }
 
 // loadFile reads one hooks.json. Only a missing file is tolerated.
-func loadFile(path, scope string) (pre, post []LoadedRule, err error) {
+func loadFile(path, scope string) (loadedRules, error) {
+	var lr loadedRules
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil, nil
+		return lr, nil
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("read %s: %w", path, err)
+		return lr, fmt.Errorf("read %s: %w", path, err)
 	}
 	var hf HooksFile
 	if err := json.Unmarshal(data, &hf); err != nil {
-		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+		return lr, fmt.Errorf("parse %s: %w", path, err)
 	}
-	for _, r := range hf.PreTool {
-		pre = append(pre, LoadedRule{HookRule: r, Scope: scope, SourcePath: path})
+	wrap := func(rules []HookRule) []LoadedRule {
+		if len(rules) == 0 {
+			return nil
+		}
+		out := make([]LoadedRule, 0, len(rules))
+		for _, r := range rules {
+			out = append(out, LoadedRule{HookRule: r, Scope: scope, SourcePath: path})
+		}
+		return out
 	}
-	for _, r := range hf.PostTool {
-		post = append(post, LoadedRule{HookRule: r, Scope: scope, SourcePath: path})
-	}
-	return pre, post, nil
+	lr.preTool = wrap(hf.PreTool)
+	lr.postTool = wrap(hf.PostTool)
+	lr.sessionStart = wrap(hf.SessionStart)
+	lr.userPromptSubmit = wrap(hf.UserPromptSubmit)
+	lr.preCompact = wrap(hf.PreCompact)
+	lr.stop = wrap(hf.Stop)
+	return lr, nil
 }
 
 // appliesTo reports whether the rule runs for toolName.
 func (r LoadedRule) appliesTo(toolName string) bool {
 	return !r.Disabled && strings.TrimSpace(r.Command) != "" && MatchTool(r.Matcher, toolName)
+}
+
+// appliesToLifecycle reports whether the rule runs for a lifecycle event.
+func (r LoadedRule) appliesToLifecycle(eventName string) bool {
+	if r.Disabled || strings.TrimSpace(r.Command) == "" {
+		return false
+	}
+	matcher := strings.TrimSpace(r.Matcher)
+	if matcher == "" || matcher == "*" {
+		return true
+	}
+	return MatchTool(matcher, eventName)
 }
 
 // MatchTool reports whether matcher selects toolName. An empty matcher or "*"
@@ -341,6 +482,7 @@ type hookEvent struct {
 	Event     string          `json:"event"`
 	Tool      string          `json:"tool"`
 	Arguments json.RawMessage `json:"arguments"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
 	Workspace string          `json:"workspace"`
 	Output    *string         `json:"output,omitempty"`
 	Error     *string         `json:"error,omitempty"`

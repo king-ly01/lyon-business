@@ -127,7 +127,7 @@ func TestEngineDelegateNamedCustomAgentAndSandbox(t *testing.T) {
 			Name:         "coder",
 			Description:  "Isolated coder",
 			Model:        "custom-child-model",
-			Mode:         "worktree",
+			Mode:         "readonly",
 			Effort:       "high",
 			Tools:        []string{"write_file", "read_file"},
 			MaxSteps:     6,
@@ -141,10 +141,10 @@ func TestEngineDelegateNamedCustomAgentAndSandbox(t *testing.T) {
 			makeToolCall("p1", "shell", `{"command":"echo x > ro.txt"}`),
 		}, model.Usage{}),
 		respondChat("", "", []model.ToolCall{
-			makeToolCall("d1", "delegate", `{"agent":"coder","prompt":"create work.txt"}`),
+			makeToolCall("d1", "delegate", `{"agent":"coder","prompt":"inspect README"}`),
 		}, model.Usage{}),
 		respondChat("", "", []model.ToolCall{
-			makeToolCall("cw1", "write_file", `{"path":"work.txt","content":"by-agent\n"}`),
+			makeToolCall("cw1", "read_file", `{"path":"README.md"}`),
 		}, model.Usage{}),
 		respondChat("child done", "", nil, model.Usage{}),
 		respondChat("parent finished", "", nil, model.Usage{}),

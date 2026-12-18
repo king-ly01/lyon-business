@@ -245,7 +245,7 @@ func TestV042SharingHostLockReadOnlyPeerAndForwardedOps(t *testing.T) {
 		chatEfforts = append(chatEfforts, body.ReasoningEffort)
 		mu.Unlock()
 		w.Header().Set("Content-Type", "text/event-stream")
-		if strings.Contains(string(raw), "Summarize the earlier conversation concisely") {
+		if strings.Contains(string(raw), "Summarize the earlier conversation") {
 			writeSSEStream(w, nil, []string{"compact summary"}, nil, nil)
 			return
 		}

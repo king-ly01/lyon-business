@@ -620,7 +620,7 @@ func ResolveActiveConnection(overrideBaseURL, overrideModel, overrideAPI string)
 		}
 	}
 
-	if p.BaseURL == "" {
+	if p.BaseURL == "" && strings.TrimSpace(overrideBaseURL) == "" {
 		if v := strings.TrimSpace(os.Getenv("LYONEX_BASE_URL")); v != "" {
 			p.BaseURL = v
 			if p.Provider == "" {
@@ -680,7 +680,14 @@ func ResolveActiveConnection(overrideBaseURL, overrideModel, overrideAPI string)
 	}
 
 	key := ""
-	if p.Name != "" {
+	if strings.TrimSpace(overrideBaseURL) != "" {
+		if k := strings.TrimSpace(os.Getenv("LYONEX_API_KEY")); k != "" {
+			key = k
+		} else if k := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); k != "" {
+			key = k
+		}
+	}
+	if key == "" && p.Name != "" {
 		key = ResolveAPIKey(p)
 	}
 	if key == "" {

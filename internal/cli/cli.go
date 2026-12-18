@@ -23,6 +23,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/config"
 	"github.com/king-ly01/lyonex/internal/hooks"
 	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyonex/internal/logging"
 	"github.com/king-ly01/lyonex/internal/mcp"
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
@@ -34,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.4.5"
+const Version = "0.4.6"
 
 var newModelClient = model.NewClient
 
@@ -49,6 +50,7 @@ type cliOptions struct {
 	AllowWrite   bool
 	AllowShell   bool
 	AllowWeb     bool
+	AllowMCP     bool
 	Auto         bool
 	Model        string
 	BaseURL      string
@@ -58,6 +60,8 @@ type cliOptions struct {
 	Continue     bool
 	ShowThinking bool
 	Workdir      string
+	OutputFormat string
+	JSONOutput   bool
 }
 
 type app struct {
@@ -115,8 +119,84 @@ type app struct {
 	clientPromptMu     sync.Mutex
 	clientPromptID     string
 	clientPromptCancel context.CancelFunc
+	activeTurnMu       sync.Mutex
+	activeTurnSeq      uint64
+	activeTurnDone     chan struct{}
+	activeTurnCancel   context.CancelFunc
+	activeTurnSkip     atomic.Uint64
 	// cacheWarned is only touched on the foreground goroutine.
 	cacheWarned bool
+}
+
+func (a *app) beginActiveTurn(cancel context.CancelFunc) (uint64, chan struct{}) {
+	if a == nil {
+		return 0, nil
+	}
+	a.activeTurnMu.Lock()
+	a.activeTurnSeq++
+	seq := a.activeTurnSeq
+	done := make(chan struct{})
+	a.activeTurnDone = done
+	a.activeTurnCancel = cancel
+	a.activeTurnMu.Unlock()
+	return seq, done
+}
+
+func (a *app) endActiveTurn(seq uint64, done chan struct{}) {
+	if a == nil || done == nil {
+		return
+	}
+	a.activeTurnMu.Lock()
+	if a.activeTurnSeq == seq {
+		a.activeTurnDone = nil
+		a.activeTurnCancel = nil
+	}
+	a.activeTurnMu.Unlock()
+	close(done)
+}
+
+func (a *app) isTurnActive() bool {
+	if a == nil {
+		return false
+	}
+	a.activeTurnMu.Lock()
+	active := a.activeTurnDone != nil
+	a.activeTurnMu.Unlock()
+	return active
+}
+
+func (a *app) isTurnSuppressed(seq uint64) bool {
+	if a == nil || seq == 0 {
+		return false
+	}
+	return a.activeTurnSkip.Load() == seq
+}
+
+// cancelActiveTurnForSwitch cancels any in-flight turn or compact operation,
+// suppresses its remaining output/state mutations, and waits for it to finish
+// before the caller switches sessions.
+func (a *app) cancelActiveTurnForSwitch() bool {
+	if a == nil {
+		return false
+	}
+	a.activeTurnMu.Lock()
+	seq := a.activeTurnSeq
+	done := a.activeTurnDone
+	cancel := a.activeTurnCancel
+	if done != nil {
+		a.activeTurnSkip.Store(seq)
+	}
+	a.activeTurnMu.Unlock()
+	if cancel != nil {
+		cancel()
+	} else if a.signals != nil {
+		a.signals.cancelActive()
+	}
+	if done != nil {
+		<-done
+		return true
+	}
+	return false
 }
 
 type turnSignalState struct {
@@ -219,6 +299,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 		AllowWrite: opts.AllowWrite || opts.Auto,
 		AllowShell: opts.AllowShell || opts.Auto,
 		AllowWeb:   opts.AllowWeb || opts.Auto,
+		AllowMCP:   opts.AllowMCP || opts.Auto,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: initialize permissions: %v\n", err)
@@ -314,7 +395,12 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 	if err := a.syncMCP(true); err != nil {
 		fmt.Fprintf(stderr, "warning: %v\n", err)
 	}
-	defer func() { _ = a.mcp.Close() }()
+	defer func() {
+		if a.registry != nil {
+			_ = a.registry.Close()
+		}
+		_ = a.mcp.Close()
+	}()
 	if opts.PromptSet {
 		return a.runHeadless(opts.Prompt)
 	}
@@ -338,7 +424,8 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "allow write tools without asking")
 	fs.BoolVar(&opts.AllowShell, "allow-shell", false, "allow shell tools without asking")
 	fs.BoolVar(&opts.AllowWeb, "allow-web", false, "allow web tools without asking")
-	fs.BoolVar(&opts.Auto, "auto", false, "auto-allow write, shell, and web tools")
+	fs.BoolVar(&opts.AllowMCP, "allow-mcp", false, "allow MCP tools without asking")
+	fs.BoolVar(&opts.Auto, "auto", false, "auto-allow write, shell, web, and MCP tools")
 	fs.StringVar(&opts.Model, "m", "", "model override")
 	fs.StringVar(&opts.Model, "model", "", "model override")
 	fs.StringVar(&opts.BaseURL, "base-url", "", "base URL override")
@@ -351,6 +438,8 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.BoolVar(&opts.ShowThinking, "show-thinking", false, "show full model thinking text")
 	fs.StringVar(&opts.Workdir, "C", "", "workspace directory")
 	fs.StringVar(&opts.Workdir, "workdir", "", "workspace directory")
+	fs.StringVar(&opts.OutputFormat, "output-format", "text", "headless output format (text, json, stream-json)")
+	fs.BoolVar(&opts.JSONOutput, "json", false, "alias for --output-format stream-json")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -415,7 +504,8 @@ Options:
       --allow-write     Allow write tools without asking
       --allow-shell     Allow shell tools without asking
       --allow-web       Allow web tools without asking
-      --auto            Auto-allow write, shell, and web tools
+      --allow-mcp       Allow MCP tools without asking
+      --auto            Auto-allow write, shell, web, and MCP tools
   -m, --model <id>      Override model ID
       --base-url <url>  Override provider base URL
       --api <mode>      Override API mode (chat or responses)
@@ -423,6 +513,7 @@ Options:
   -r, --resume <id>     Resume a session by ID or prefix
   -c, --continue        Continue the most recent session
       --show-thinking   Show full model thinking output
+      --output-format <text|json|stream-json>  Headless output format (--json alias)
   -C, --workdir <dir>   Set the workspace directory
 
 Interactive commands:
@@ -473,9 +564,12 @@ func resolveInitialSession(st *store.Store, workspace, modelName, resumeID strin
 		if err != nil {
 			return nil, false, fmt.Errorf("list sessions: %w", err)
 		}
-		if len(list) > 0 {
-			meta := list[0]
-			return &meta, true, nil
+		cleanWS := filepath.Clean(workspace)
+		for _, item := range list {
+			if strings.TrimSpace(item.WorkDir) != "" && filepath.Clean(item.WorkDir) == cleanWS {
+				meta := item
+				return &meta, true, nil
+			}
 		}
 	}
 	meta, err := st.Create(workspace, modelName, "")
@@ -486,6 +580,22 @@ func resolveInitialSession(st *store.Store, workspace, modelName, resumeID strin
 }
 
 func (a *app) runHeadless(prompt string) int {
+	startedAt := time.Now()
+	outFmt := strings.ToLower(strings.TrimSpace(a.opts.OutputFormat))
+	if a.opts.JSONOutput {
+		outFmt = "stream-json"
+	}
+	isJSON := outFmt == "json" || outFmt == "stream-json"
+	emitJSON := func(v map[string]any) {
+		v["ts_ms"] = time.Now().UnixMilli()
+		if a.engine != nil && strings.TrimSpace(a.engine.SessionID) != "" {
+			v["session"] = a.engine.SessionID
+		}
+		if raw, err := json.Marshal(v); err == nil {
+			_, _ = a.stdout.Write(append(raw, '\n'))
+		}
+	}
+	logging.Info("headless_start", "workspace", a.workspace, "model", a.profile.Model, "format", outFmt)
 	if sessionID := strings.TrimSpace(a.engine.SessionID); sessionID != "" {
 		releaseLock, err := sharing.AcquireHostLock(sessionID)
 		if err != nil {
@@ -515,6 +625,13 @@ func (a *app) runHeadless(prompt string) int {
 		return 1
 	}
 
+	if a.hooks != nil {
+		_, _ = a.hooks.RunLifecycle(context.Background(), hooks.EventSessionStart, map[string]any{
+			"session_id": a.engine.SessionID,
+			"mode":       "headless",
+		}, a.workspace, false)
+	}
+
 	if notice := a.untrustedProjectNotice(); notice != "" {
 		fmt.Fprintln(a.stderr, "warning: "+notice)
 	}
@@ -531,11 +648,47 @@ func (a *app) runHeadless(prompt string) int {
 
 	wroteText := false
 	endsWithNewline := true
+	var lastUsage model.Usage
+	var toolStartTimes sync.Map
+	if outFmt == "stream-json" {
+		emitJSON(map[string]any{
+			"type":      "session.started",
+			"model":     a.engine.CurrentModel(),
+			"workspace": a.workspace,
+		})
+	}
 	hooks := agent.Hooks{
-		OnThinkingDelta: sp.OnThinkingDelta,
-		OnThinkingDone:  sp.OnThinkingDone,
+		OnThinkingDelta: func(delta string) {
+			if outFmt == "stream-json" {
+				if delta != "" {
+					emitJSON(map[string]any{"type": "thinking", "text": delta})
+				}
+				return
+			}
+			if !isJSON {
+				sp.OnThinkingDelta(delta)
+			}
+		},
+		OnThinkingDone: func(totalChars int, elapsed time.Duration) {
+			if outFmt == "stream-json" {
+				emitJSON(map[string]any{"type": "thinking_done", "elapsed_ms": elapsed.Milliseconds(), "chars": totalChars})
+				return
+			}
+			if !isJSON {
+				sp.OnThinkingDone(totalChars, elapsed)
+			}
+		},
 		OnTextDelta: func(delta string) {
 			if delta == "" {
+				return
+			}
+			if outFmt == "stream-json" {
+				emitJSON(map[string]any{"type": "delta", "text": delta})
+				wroteText = true
+				return
+			}
+			if isJSON {
+				wroteText = true
 				return
 			}
 			_, _ = io.WriteString(a.stdout, delta)
@@ -543,14 +696,52 @@ func (a *app) runHeadless(prompt string) int {
 			endsWithNewline = strings.HasSuffix(delta, "\n")
 		},
 		OnToolStart: func(name string, args json.RawMessage) {
-			sp.OnToolStart(name, string(args))
-		},
-		OnToolEnd: sp.OnToolEnd,
-		OnUsage: func(u model.Usage) {
-			if u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0 {
-				_, _ = io.WriteString(a.stderr, "\n")
+			toolStartTimes.Store(name, time.Now())
+			if outFmt == "stream-json" {
+				var parsed any
+				_ = json.Unmarshal(args, &parsed)
+				emitJSON(map[string]any{"type": "tool_call", "name": name, "args": parsed})
+				return
 			}
-			sp.OnUsage(u)
+			if !isJSON {
+				sp.OnToolStart(name, string(args))
+			}
+		},
+		OnToolEnd: func(name string, output string, toolErr error) {
+			var elapsedMS int64
+			if v, ok := toolStartTimes.LoadAndDelete(name); ok {
+				elapsedMS = time.Since(v.(time.Time)).Milliseconds()
+			}
+			if outFmt == "stream-json" {
+				ev := map[string]any{
+					"type":       "tool_result",
+					"name":       name,
+					"ok":         toolErr == nil,
+					"elapsed_ms": elapsedMS,
+					"output":     agent.TrimHeadTail(output, 4096),
+				}
+				if toolErr != nil {
+					ev["error"] = toolErr.Error()
+				}
+				emitJSON(ev)
+				return
+			}
+			if !isJSON {
+				sp.OnToolEnd(name, output, toolErr)
+			}
+		},
+		OnUsage: func(u model.Usage) {
+			lastUsage = u
+			if outFmt == "stream-json" {
+				emitJSON(map[string]any{"type": "usage", "usage": u})
+				return
+			}
+			if !isJSON {
+				if u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0 {
+					_, _ = io.WriteString(a.stderr, "\n")
+				}
+				sp.OnUsage(u)
+			}
 		},
 	}
 
@@ -559,8 +750,23 @@ func (a *app) runHeadless(prompt string) int {
 
 	res, err := a.engine.RunTurn(runCtx, prompt, hooks)
 	a.persistSessionUsage()
+	elapsedMS := time.Since(startedAt).Milliseconds()
 	if err != nil {
-		sp.Clear()
+		if !isJSON {
+			sp.Clear()
+		}
+		logging.Error("headless_failed", "session", a.engine.SessionID, "elapsed_ms", elapsedMS, "error", err.Error())
+		if isJSON {
+			emitJSON(map[string]any{
+				"type":       "error",
+				"ok":         false,
+				"model":      a.engine.CurrentModel(),
+				"elapsed_ms": elapsedMS,
+				"usage":      lastUsage,
+				"message":    err.Error(),
+			})
+			return 1
+		}
 		var quotaErr *model.QuotaError
 		if errors.As(err, &quotaErr) {
 			fmt.Fprintln(a.stderr, quotaErr.Error())
@@ -568,6 +774,22 @@ func (a *app) runHeadless(prompt string) int {
 		}
 		fmt.Fprintln(a.stderr, err.Error())
 		return 1
+	}
+	logging.Info("headless_completed", "session", a.engine.SessionID, "elapsed_ms", elapsedMS, "tokens", lastUsage.TotalTokens)
+	if isJSON {
+		finalText := ""
+		if res != nil {
+			finalText = res.Response
+		}
+		emitJSON(map[string]any{
+			"type":       "result",
+			"ok":         true,
+			"model":      a.engine.CurrentModel(),
+			"elapsed_ms": elapsedMS,
+			"usage":      lastUsage,
+			"text":       finalText,
+		})
+		return 0
 	}
 	if !wroteText && res != nil && strings.TrimSpace(res.Response) != "" {
 		_, _ = io.WriteString(a.stdout, res.Response)
@@ -645,6 +867,12 @@ func (a *app) runInteractive() int {
 	a.engine.ReadOnlyHistory = link.Mode == sharing.ModeClient
 	if len(recovered) > 0 {
 		fmt.Fprintf(a.stderr, "Recovered %d interrupted tool WAL record(s) into session %s.\n", len(recovered), a.engine.SessionID)
+	}
+	if a.hooks != nil {
+		_, _ = a.hooks.RunLifecycle(sessionCtx, hooks.EventSessionStart, map[string]any{
+			"session_id": a.engine.SessionID,
+			"mode":       "interactive",
+		}, a.workspace, false)
 	}
 
 	fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))

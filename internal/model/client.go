@@ -83,7 +83,7 @@ func NewClient(baseURL, apiKey, api, lang string) *Client {
 		APIKey:         strings.TrimSpace(apiKey),
 		API:            strings.ToLower(strings.TrimSpace(api)),
 		Lang:           i18n.NormalizeLang(lang),
-		HTTPClient:     &http.Client{Timeout: 5 * time.Minute, Transport: newTransport()},
+		HTTPClient:     &http.Client{Transport: newTransport()},
 		MaxRetries:     DefaultMaxRetries,
 		RetryBaseDelay: 500 * time.Millisecond,
 	}
@@ -111,6 +111,7 @@ func newTransport() *http.Transport {
 		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 120 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 }
@@ -663,7 +664,7 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 		if m.ToolCallID != "" {
 			wm["tool_call_id"] = m.ToolCallID
 		}
-		if m.Name != "" {
+		if m.Name != "" && m.Role != "tool" {
 			wm["name"] = m.Name
 		}
 		wireMsgs = append(wireMsgs, wm)
@@ -1001,6 +1002,7 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 	bodyMap := map[string]any{
 		"model":  req.Model,
 		"input":  inputItems,
+		"store":  false,
 		"stream": true,
 	}
 	if instructions.Len() > 0 {
@@ -1010,7 +1012,7 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 		bodyMap["tools"] = respTools
 	}
 	if effort := req.reasoningEffort(); effort != "" {
-		bodyMap["reasoning"] = map[string]any{"effort": effort}
+		bodyMap["reasoning"] = map[string]any{"effort": effort, "summary": "auto"}
 	}
 	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
 		bodyMap["prompt_cache_key"] = "lyonex:" + sessionID
