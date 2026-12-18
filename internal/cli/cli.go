@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.6.1"
+const Version = "0.6.2"
 
 var newModelClient = model.NewClient
 
@@ -648,7 +648,12 @@ func (a *app) runHeadless(prompt string) int {
 
 	wroteText := false
 	endsWithNewline := true
-	var lastUsage model.Usage
+	beforeUsage := a.engine.SnapshotUsage()
+	if a.engine.Perms != nil && a.engine.Registry != nil {
+		if d, _ := a.engine.Perms.Evaluate(permissions.CapShell); d != permissions.Allow {
+			a.engine.Registry = a.engine.Registry.CloneWithout("shell", "background_run")
+		}
+	}
 	var toolStartTimes sync.Map
 	if outFmt == "stream-json" {
 		emitJSON(map[string]any{
@@ -738,7 +743,7 @@ func (a *app) runHeadless(prompt string) int {
 			}
 		},
 		OnUsage: func(u model.Usage) {
-			lastUsage = u
+
 			if outFmt == "stream-json" {
 				emitJSON(map[string]any{"type": "usage", "usage": u})
 				return
@@ -756,6 +761,12 @@ func (a *app) runHeadless(prompt string) int {
 	defer stop()
 
 	res, err := a.engine.RunTurn(runCtx, prompt, hooks)
+	turnUsage := a.engine.SnapshotUsage()
+	turnUsage.PromptTokens -= beforeUsage.PromptTokens
+	turnUsage.CachedTokens -= beforeUsage.CachedTokens
+	turnUsage.CompletionTokens -= beforeUsage.CompletionTokens
+	turnUsage.ReasoningTokens -= beforeUsage.ReasoningTokens
+	turnUsage.TotalTokens -= beforeUsage.TotalTokens
 	a.persistSessionUsage()
 	elapsedMS := time.Since(startedAt).Milliseconds()
 	if err != nil {
@@ -769,7 +780,7 @@ func (a *app) runHeadless(prompt string) int {
 				"ok":         false,
 				"model":      a.engine.CurrentModel(),
 				"elapsed_ms": elapsedMS,
-				"usage":      lastUsage,
+				"usage":      turnUsage,
 				"message":    err.Error(),
 			})
 			return 1
@@ -782,7 +793,7 @@ func (a *app) runHeadless(prompt string) int {
 		fmt.Fprintln(a.stderr, err.Error())
 		return 1
 	}
-	logging.Info("headless_completed", "session", a.engine.SessionID, "elapsed_ms", elapsedMS, "tokens", lastUsage.TotalTokens)
+	logging.Info("headless_completed", "session", a.engine.SessionID, "elapsed_ms", elapsedMS, "tokens", turnUsage.TotalTokens)
 	if isJSON {
 		finalText := ""
 		if res != nil {
@@ -793,7 +804,7 @@ func (a *app) runHeadless(prompt string) int {
 			"ok":         true,
 			"model":      a.engine.CurrentModel(),
 			"elapsed_ms": elapsedMS,
-			"usage":      lastUsage,
+			"usage":      turnUsage,
 			"text":       finalText,
 		})
 		return 0
