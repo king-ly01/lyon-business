@@ -207,29 +207,39 @@ func readHTTPResponse(resp *http.Response, id int64) (json.RawMessage, error) {
 
 var errResponseTooLarge = errors.New("MCP response exceeds 16 MiB")
 
-func scanSSELines(data []byte, atEOF bool) (int, []byte, error) {
-	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+func scanSSELines() bufio.SplitFunc {
+	// Scanner retains the unfinished line across reads, even when its buffer grows.
+	offset := 0
+	return func(data []byte, atEOF bool) (int, []byte, error) {
+		i := bytes.IndexAny(data[offset:], "\r\n")
+		if i < 0 {
+			if atEOF && len(data) > 0 {
+				offset = 0
+				return len(data), data, nil
+			}
+			offset = len(data)
+			return 0, nil, nil
+		}
+		i += offset
 		n := i + 1
 		if data[i] == '\r' {
 			if n == len(data) && !atEOF {
+				offset = i // Recheck the CR in case the next read starts with LF.
 				return 0, nil, nil
 			}
 			if n < len(data) && data[n] == '\n' {
 				n++
 			}
 		}
+		offset = 0
 		return n, data[:i], nil
 	}
-	if atEOF && len(data) > 0 {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
 }
 
 func readSSE(body *io.LimitedReader, id int64) (json.RawMessage, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), maxHTTPResponse+1)
-	scanner.Split(scanSSELines)
+	scanner.Split(scanSSELines())
 	var data bytes.Buffer
 	var eventType string
 	var hasData bool

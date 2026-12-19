@@ -472,6 +472,38 @@ func TestHTTPResponseFraming(t *testing.T) {
 	}
 }
 
+func TestSSELineChunkBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name, input string
+		want        []string
+	}{
+		{"mixed endings", "long first line\r\nb\rc\n\r\nlast", []string{"long first line", "b", "c", "", "last"}},
+		{"CR at EOF", "first\rsecond\r", []string{"first", "second"}},
+		{"empty lines", "\r\r\n\n", []string{"", "", ""}},
+		{"unterminated", "no newline", []string{"no newline"}},
+		{"empty", "", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for cut := 0; cut <= len(tc.input); cut++ {
+				r := io.MultiReader(strings.NewReader(tc.input[:cut]), strings.NewReader(tc.input[cut:]))
+				scanner := bufio.NewScanner(r)
+				scanner.Buffer(make([]byte, 4), 64)
+				scanner.Split(scanSSELines())
+				var got []string
+				for scanner.Scan() {
+					got = append(got, scanner.Text())
+				}
+				if err := scanner.Err(); err != nil {
+					t.Fatalf("split at %d: %v", cut, err)
+				}
+				if !reflect.DeepEqual(got, tc.want) {
+					t.Fatalf("split at %d: got %q, want %q", cut, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
 func TestSSESplitCRLF(t *testing.T) {
 	r := io.MultiReader(strings.NewReader("data: {\r"), strings.NewReader("\ndata: \"id\":1,\"result\":42}\r\n\r\n"))
 	got, err := readSSE(&io.LimitedReader{R: r, N: maxHTTPResponse + 1}, 1)
@@ -571,8 +603,8 @@ func TestClientHTTPSessionAndHeaders(t *testing.T) {
 			if err := json.Unmarshal(reqs[0].msg.Params, &init); err != nil {
 				t.Fatalf("parse initialize params: %v", err)
 			}
-			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyonex" || init.ClientInfo.Version != "0.10.0" {
-				t.Errorf("initialize params = %+v, want protocolVersion, lyonex and version 0.10.0", init)
+			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyonex" || init.ClientInfo.Version != "0.10.1" {
+				t.Errorf("initialize params = %+v, want protocolVersion, lyonex and version 0.10.1", init)
 			}
 		})
 	}

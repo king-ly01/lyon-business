@@ -1,8 +1,8 @@
 # Lyonex
 
-Lyonex 0.10.0 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
+Lyonex 0.10.1 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
 
-**Usage in Lyonex 0.10.0**
+**Usage in Lyonex 0.10.1**
 
 - Run `lyonex --resume ID -p "continue"` to resume a specific session or `lyonex --continue -p "continue"` to resume the most recently updated one. After an interruption, check which file changes and external actions already took effect to avoid repeating them.
 - `--max-read-calls 0` removes the exploration call limit. It grants no additional permissions.
