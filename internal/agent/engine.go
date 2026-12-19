@@ -229,7 +229,7 @@ Finish immediately on green: the instant all requirements are met and tests exit
 			b.WriteString(snap)
 			b.WriteString("\n")
 		}
-		for _, name := range []string{"AGENTS.md", "LYONEX.md"} {
+		for _, name := range []string{"LYON.md", "AGENTS.md", "LYONEX.md"} {
 			content, ok := readBoundedPromptFile(filepath.Join(workspace, name))
 			if !ok {
 				continue
@@ -499,10 +499,13 @@ func (e *Engine) buildRequestMessages() []model.Message {
 	e.usageMu.Lock()
 	systemPrompt := e.sessionSysPrompt
 	if systemPrompt == "" || e.sessionSysKey != sysKey {
-		if e.Store != nil && e.SessionID != "" {
+		coldInit := systemPrompt == ""
+		if coldInit && e.Store != nil && e.SessionID != "" {
 			if saved := e.Store.LoadSystemPrompt(e.SessionID); saved != "" {
 				systemPrompt = saved
 			}
+		} else if !coldInit {
+			systemPrompt = ""
 		}
 		if systemPrompt == "" {
 			systemPrompt = BuildSystemPrompt(e.Workspace, e.Lang, e.Skills)
