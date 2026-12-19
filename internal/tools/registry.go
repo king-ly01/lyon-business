@@ -96,6 +96,7 @@ func NewRegistry() *Registry {
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.Register(&ReadFileTool{})
+	r.Register(&ViewImageTool{})
 	r.Register(&WriteFileTool{})
 	r.Register(&EditFileTool{})
 	r.Register(&ApplyPatchTool{})

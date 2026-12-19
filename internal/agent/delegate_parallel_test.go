@@ -1640,8 +1640,8 @@ func TestEngineDelegatePermissionCeiling(t *testing.T) {
 		wantResults := map[string]string{
 			"w1": i18n.T("en", "plan_mode_blocked", "write_file"),
 			"s1": i18n.T("en", "plan_mode_blocked", "shell"),
-			"m1": policyDenial,
-			"f1": policyDenial,
+			"m1": i18n.T("en", "plan_mode_blocked", "mcp_probe"),
+			"f1": i18n.T("en", "plan_mode_blocked", "web_fetch"),
 		}
 		for id, want := range wantResults {
 			if got := results[id]; got != want {

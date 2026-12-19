@@ -1,13 +1,17 @@
 # Lyonex
 
-Lyonex 0.10.1 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
+Lyonex 0.11.0 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
 
-**Usage in Lyonex 0.10.1**
+**Usage in Lyonex 0.11.0**
 
 - Run `lyonex --resume ID -p "continue"` to resume a specific session or `lyonex --continue -p "continue"` to resume the most recently updated one. After an interruption, check which file changes and external actions already took effect to avoid repeating them.
-- `--max-read-calls 0` removes the exploration call limit. It grants no additional permissions.
-- Run `lyonex --list-models --probe` to check availability. Probe requests may incur charges. Lyonex caches results for 24 hours.
-- With `-p`, use `--fallback-model a,b` to try model IDs `a` then `b` on the same endpoint.
+- `--max-read-calls 0` blocks all exploration reads. It does not allow unlimited reads. Omit the flag to use the default limit.
+- `--yolo` is an alias for `--auto`: it pre-approves write, shell, web and MCP tools for this process only. Neither flag changes the sandbox.
+- When `plan` mode is active, even with `--plan --yolo`, Lyonex denies `write`, `shell`, `mcp` and `web`. MCP tools can write data, so plan mode blocks all MCP calls. Only `read` follows its usual `allow`, `ask` or `deny` rule. Plan mode does not change the `sandbox` setting.
+- `lyonex --runtime-info --output-format json` shows the local version, model, protocol, shell executor, sandbox, mode and effective permissions. It does not start a session, contact a provider, look up keys or print URLs. If only an API key selects the provider, specify `--model` explicitly.
+- Run `lyonex --list-models --probe` to check availability. Add `--vision` to test **vision instead**: Lyonex generates a random eight-square PNG in memory, sends no workspace images, and checks the model's answer against the colors. `ok` means an exact match; `mismatch` means the answer was wrong, not necessarily that image input is unsupported. Use `--output-format json` for machine-readable results. Probes may incur charges. Availability and vision results are cached separately for 24 hours (`model-probes.json` and `model-vision-probes.json`).
+- `--quality fast|standard|thorough` defaults to `standard`; `--verify auto|game|visual|e2e|code` defaults to `auto`. `--vision-model ID` and `--review-model ID` select model IDs on the current endpoint, not separate profiles or URLs.
+- With `-p`, use `--fallback-model a,b` to try model IDs `a` then `b` on the same endpoint. If you omit `--vision-model` and the primary model has a cached vision result of `mismatch`, Lyonex automatically uses the first fallback with a cached `ok` for visual review. Both results must be current and match the same profile, endpoint and API protocol. Lyonex runs no additional probes.
 - `LYON_MAX_THINK_SECS` limits thinking time to 120 seconds by default. Set it to `0` to disable the limit.
 - `LYON_MCP_TOOL_TIMEOUT` sets a global timeout in seconds and overrides each MCP server’s `tool_timeout_secs`. If neither is set, media tools default to 300 seconds and other tools to 120 seconds.
 - In `profiles.json`, set `env` for environment variables and `tmpdir` for the temporary directory, globally or per profile.
@@ -59,6 +63,9 @@ lyonex
 # Headless single-shot mode
 lyonex -p "Inspect go.mod and summarize dependencies" --auto
 
+# Choose verification and helper models on the same endpoint
+lyonex -p "Check the game menu" --quality thorough --verify game --vision-model vendor/vision --review-model vendor/reviewer
+
 # Start in read-only plan mode or custom Landlock sandbox
 lyonex --plan
 lyonex --sandbox read-only
@@ -67,6 +74,12 @@ lyonex --sandbox read-only
 lyonex --version
 lyonex --help
 ```
+
+### Game verification
+
+For `--verify game`, test both entry points with real game assets, not placeholders. Exercise the controls from each entry point and inspect the original screenshots of the menu and gameplay. Logs, DOM checks and screenshot paths alone are not enough for `PASS`.
+
+The optional [visual MCP server](extras/visual-mcp/README.md) can help you interact with the game and inspect screenshots. MCP itself does not grant `PASS`.
 
 ### Environment Variables (Optional)
 

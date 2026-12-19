@@ -129,7 +129,7 @@ func TestPrecedenceAndPlanMode(t *testing.T) {
 		t.Errorf("project should override global: got %s, want deny", d)
 	}
 
-	// Plan mode blocks write and shell even if CLI allowed write
+	// Plan mode blocks writes even if the CLI allowed them.
 	m4, err := NewManager(wsTmp, CLIOverrides{Plan: true, AllowWrite: true})
 	if err != nil {
 		t.Fatalf("NewManager plan: %v", err)
@@ -139,6 +139,57 @@ func TestPrecedenceAndPlanMode(t *testing.T) {
 	}
 	if d, blocked := m4.Evaluate(CapRead); d != Allow || blocked {
 		t.Errorf("plan mode read = (%s, %v), want (allow, false)", d, blocked)
+	}
+}
+
+func TestPlanModeOverridesYolo(t *testing.T) {
+	isolateConfig(t)
+	m, err := NewManager(t.TempDir(), CLIOverrides{
+		Plan:       true,
+		AllowWrite: true,
+		AllowShell: true,
+		AllowWeb:   true,
+		AllowMCP:   true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.EffectiveSandbox(); got != sandbox.ModeWorkspaceWrite {
+		t.Errorf("plan sandbox = %s, want workspace-write", got)
+	}
+	nonRead := []Capability{CapWrite, CapShell, CapMCP, CapWeb}
+	summary := m.EffectiveSummary()
+	for _, cap := range nonRead {
+		if got := m.EffectiveRule(cap); got != Allow {
+			t.Errorf("underlying rule for %s = %s, want allow", cap, got)
+		}
+		if got, blocked := m.Evaluate(cap); got != Deny || !blocked {
+			t.Errorf("plan Evaluate(%s) = (%s, %v), want (deny, true)", cap, got, blocked)
+		}
+		if summary[cap] != Deny {
+			t.Errorf("plan summary[%s] = %s, want deny", cap, summary[cap])
+		}
+	}
+	for _, rule := range []Decision{Allow, Ask, Deny} {
+		if err := m.SetRule(ScopeSession, CapRead, rule); err != nil {
+			t.Fatal(err)
+		}
+		if got, blocked := m.Evaluate(CapRead); got != rule || blocked {
+			t.Errorf("plan Evaluate(read) = (%s, %v), want (%s, false)", got, blocked, rule)
+		}
+	}
+
+	m.SetSessionMode(ModeAuto)
+	for _, cap := range nonRead {
+		if got, blocked := m.Evaluate(cap); got != Allow || blocked {
+			t.Errorf("auto Evaluate(%s) = (%s, %v), want (allow, false)", cap, got, blocked)
+		}
+	}
+	if err := m.SetSandbox(ScopeSession, sandbox.ModeReadOnly); err != nil {
+		t.Fatal(err)
+	}
+	if got, blocked := m.Evaluate(CapWrite); got != Deny || blocked {
+		t.Errorf("read-only sandbox Evaluate(write) = (%s, %v), want (deny, false)", got, blocked)
 	}
 }
 
@@ -1475,9 +1526,9 @@ func TestCloneForDelegatePlanChildStaysUnderParent(t *testing.T) {
 		t.Errorf("clone sandbox = %s, want the parent's session sandbox", got)
 	}
 	// The parent's decisions are carried as rules, including the project read deny
-	// and the session mcp deny, and plan mode is what caps write and shell.
+	// and the session mcp deny. Plan mode independently blocks every non-read capability.
 	wantRules := map[Capability]Decision{CapRead: Deny, CapWrite: Allow, CapShell: Allow, CapWeb: Deny, CapMCP: Deny}
-	wantBlocked := map[Capability]bool{CapWrite: true, CapShell: true}
+	wantBlocked := map[Capability]bool{CapWrite: true, CapShell: true, CapWeb: true, CapMCP: true}
 	for _, cap := range AllCapabilities {
 		if got := child.EffectiveRule(cap); got != wantRules[cap] {
 			t.Errorf("clone rule %s = %s, want the parent's %s", cap, got, wantRules[cap])

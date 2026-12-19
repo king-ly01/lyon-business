@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -60,7 +61,7 @@ type BrowserTool struct {
 func (t *BrowserTool) Name() string                       { return "browser" }
 func (t *BrowserTool) Capability() permissions.Capability { return permissions.CapWeb }
 func (t *BrowserTool) Description() string {
-	return "Control a headless Chromium browser over CDP. Actions: navigate, text, click, type, eval, screenshot."
+	return "Control a headless Chromium browser over CDP. Actions: navigate, text, click, type, eval, assets (loaded production resource URLs), screenshot (save PNG, then use view_image)."
 }
 func (t *BrowserTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
@@ -68,7 +69,7 @@ func (t *BrowserTool) Parameters() json.RawMessage {
 		"properties": {
 			"action": {
 				"type": "string",
-				"enum": ["navigate", "text", "click", "type", "eval", "screenshot"],
+				"enum": ["navigate", "text", "click", "type", "eval", "assets", "screenshot"],
 				"description": "Browser action to perform."
 			},
 			"url": {"type": "string", "description": "HTTP or HTTPS URL for navigate."},
@@ -108,7 +109,7 @@ func (t *BrowserTool) Execute(ctx context.Context, raw json.RawMessage, env *Env
 		if err != nil {
 			return "", err
 		}
-	case "text":
+	case "text", "assets":
 		// selector is optional
 	case "click":
 		if strings.TrimSpace(args.Selector) == "" {
@@ -161,6 +162,11 @@ func (t *BrowserTool) Execute(ctx context.Context, raw json.RawMessage, env *Env
 		return t.execTypeLocked(ctx, args.Selector, args.Text)
 	case "eval":
 		return t.execEvalLocked(ctx, args.JS)
+	case "assets":
+		// Only observed, successfully loaded resources. Omit query strings.
+		return t.execEvalLocked(ctx, `performance.getEntriesByType('resource')
+			.filter(r => r.decodedBodySize > 0 && (!r.responseStatus || r.responseStatus < 400) && /^https?:/.test(r.name))
+			.map(r => new URL(r.name).pathname).slice(-200)`)
 	case "screenshot":
 		return t.execScreenshotLocked(ctx, screenshotPath)
 	default:
@@ -692,7 +698,7 @@ func (t *BrowserTool) execScreenshotLocked(ctx context.Context, safePath string)
 	if err := os.WriteFile(safePath, pngBytes, 0o644); err != nil {
 		return "", fmt.Errorf("write screenshot: %w", err)
 	}
-	return fmt.Sprintf("Saved screenshot to %s (%d bytes)", safePath, len(pngBytes)), nil
+	return fmt.Sprintf("Saved screenshot to %s (%d bytes) sha256=%x", safePath, len(pngBytes), sha256.Sum256([]byte(resp.Data))), nil
 }
 
 // validateBrowserURL enforces http/https scheme and SSRF protection unless

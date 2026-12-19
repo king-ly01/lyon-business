@@ -1878,8 +1878,8 @@ func TestAskQuestionTool(t *testing.T) {
 func TestDefaultRegistry(t *testing.T) {
 	reg := NewDefaultRegistry()
 	names := reg.Names()
-	if len(names) != 20 {
-		t.Fatalf("expected 20 built-in tools, got %d: %v", len(names), names)
+	if len(names) != 21 {
+		t.Fatalf("expected 21 built-in tools, got %d: %v", len(names), names)
 	}
 	defs := reg.ToolDefs()
 	if len(defs) != len(names) {

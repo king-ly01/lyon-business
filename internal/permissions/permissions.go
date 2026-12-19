@@ -394,10 +394,8 @@ func (m *Manager) Evaluate(cap Capability) (Decision, bool) {
 }
 
 func (m *Manager) evaluateRLocked(cap Capability) (Decision, bool) {
-	if m.effectiveModeRLocked() == ModePlan {
-		if cap == CapWrite || cap == CapShell {
-			return Deny, true
-		}
+	if m.effectiveModeRLocked() == ModePlan && cap != CapRead {
+		return Deny, true
 	}
 	if cap == CapWrite && m.effectiveSandboxRLocked() == sandbox.ModeReadOnly {
 		return Deny, false

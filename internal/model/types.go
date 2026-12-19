@@ -71,7 +71,7 @@ type StreamEvent struct {
 }
 
 type ChatRequest struct {
-	probe           bool
+	probeTokens     int
 	Model           string
 	Messages        []Message
 	Tools           []ToolDef

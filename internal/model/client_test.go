@@ -190,6 +190,23 @@ func TestRetryTransientAndQuotaNoRetry(t *testing.T) {
 	}
 }
 
+func TestInsufficientParametersDoesNotSwitchModel(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error":{"code":"invalid_request_error","message":"insufficient parameters: quota_id"}}`)
+	}))
+	defer srv.Close()
+	client := NewClient(srv.URL, "", "chat", "en")
+	client.ConfigureFallback("primary", []string{"other"}, func(string, string) { t.Error("unexpected fallback") }, func() { t.Error("unexpected quota advice") })
+	_, err := client.StreamChat(context.Background(), ChatRequest{Model: "primary"}, nil)
+	var api *APIError
+	if !errors.As(err, &api) || api.StatusCode != 400 || hits.Load() != 1 {
+		t.Fatalf("err=%v hits=%d", err, hits.Load())
+	}
+}
+
 func TestFallbackEligibility(t *testing.T) {
 	for _, tc := range []struct {
 		status  int

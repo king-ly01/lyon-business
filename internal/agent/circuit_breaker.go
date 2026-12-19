@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyonex/internal/tools"
 )
 
 // Circuit breaker thresholds for repeated identical failures and consecutive
@@ -53,9 +54,11 @@ func (e *CircuitBreakerError) Unwrap() error {
 }
 
 type toolCallOutcome struct {
-	name   string
-	sig    string
-	failed bool
+	name    string
+	sig     string
+	failed  bool
+	blocked bool
+	images  []tools.ImageAttachment
 }
 
 func toolFailureSignature(name string, rawArgs json.RawMessage) string {

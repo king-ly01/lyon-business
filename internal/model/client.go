@@ -720,8 +720,8 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 			"include_usage": true,
 		},
 	}
-	if req.probe {
-		bodyMap["max_tokens"] = 1
+	if req.probeTokens > 0 {
+		bodyMap["max_tokens"] = req.probeTokens
 	}
 	if len(req.Tools) > 0 {
 		bodyMap["tools"] = req.Tools
@@ -1058,8 +1058,8 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 		"store":  false,
 		"stream": true,
 	}
-	if req.probe {
-		bodyMap["max_output_tokens"] = 16
+	if req.probeTokens > 0 {
+		bodyMap["max_output_tokens"] = max(16, req.probeTokens)
 	}
 	if instructions.Len() > 0 {
 		bodyMap["instructions"] = instructions.String()
@@ -1270,6 +1270,6 @@ func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), lang string, p
 }
 
 func (c *Client) Probe(ctx context.Context, id string) error {
-	_, err := c.streamOnce(ctx, ChatRequest{Model: id, Messages: []Message{{Role: "user", Content: "Reply OK"}}, probe: true}, nil, nil)
+	_, err := c.streamOnce(ctx, ChatRequest{Model: id, Messages: []Message{{Role: "user", Content: "Reply OK"}}, probeTokens: 1}, nil, nil)
 	return err
 }

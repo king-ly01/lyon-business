@@ -49,8 +49,9 @@ func (s *profileSettings) merge(env map[string]string, tmpDir, ws, home string) 
 
 type tempKey struct{ workspace, session, base string }
 type ownedTemp struct {
-	path string
-	dir  *os.File
+	path   string
+	dir    *os.File
+	forget func()
 }
 
 func (t ownedTemp) intact() bool {
@@ -94,7 +95,9 @@ func (tm *TaskManager) sessionTemp(key tempKey) (string, error) {
 	if tm.temps == nil {
 		tm.temps = make(map[tempKey]ownedTemp)
 	}
-	tm.temps[key] = ownedTemp{path, dir}
+	t := ownedTemp{path: path, dir: dir}
+	t.forget = trackSessionTemp(key, t)
+	tm.temps[key] = t
 	return path, nil
 }
 
@@ -106,6 +109,9 @@ func (tm *TaskManager) cleanupTemps() {
 		_ = t.dir.Close()
 		if owned {
 			_ = os.RemoveAll(t.path)
+		}
+		if t.forget != nil {
+			t.forget()
 		}
 		delete(tm.temps, key)
 	}

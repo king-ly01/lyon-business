@@ -15,7 +15,7 @@ import (
 
 type activity struct {
 	read, write, check, cleanup bool
-	exec                        bool
+	exec, acceptance            bool
 	paths                       []string
 	readFiles                   []string // separate inputs for mixed shell commands
 	reverse, forward            [32]byte
@@ -52,9 +52,15 @@ func classify(tc model.ToolCall) activity {
 	_ = json.Unmarshal(normalizeToolArgs(tc.Function.Arguments), &in)
 	var a activity
 	switch tc.Function.Name {
-	case "read_file", "list_dir", "find_files", "grep_search", "web_fetch", "web_search", "browser", "load_skill", "recall_memory", "read_tasks":
+	case "browser", "view_image":
+		a.read, a.acceptance = true, true
+		a.exec = tc.Function.Name == "browser" && strings.EqualFold(strings.TrimSpace(in.Action), "screenshot")
+	case "read_file":
 		a.read = true
-	case "delegate":
+		a.acceptance = imagePath.MatchString(in.Path)
+	case "list_dir", "find_files", "grep_search", "web_fetch", "web_search", "load_skill", "recall_memory", "read_tasks":
+		a.read = true
+	case "delegate", "task":
 		a.read, a.exec = true, true
 	case "remember":
 		a.exec = true
@@ -73,7 +79,9 @@ func classify(tc model.ToolCall) activity {
 		a.cleanup = in.Action == "kill"
 		a.exec = true
 	case "shell", "background_run":
-		return classifyShell(in.Command, 0)
+		a = classifyShell(in.Command, 0)
+		a.acceptance = tc.Function.Name == "shell" && runtimeRunner.MatchString(strings.TrimSpace(in.Command))
+		return a
 	}
 	if in.Path != "" {
 		a.paths = append(a.paths, filepath.Clean(in.Path))
@@ -87,6 +95,7 @@ type readStamp struct {
 	paths  []string
 }
 type turnLedger struct {
+	acceptance                                  *acceptance
 	limit, reads, writes                        int
 	readLimit                                   *int
 	planOnly                                    bool
@@ -122,6 +131,14 @@ func (l *turnLedger) block(a activity, used, reads int) string {
 	}
 	if a.read && l.readLimit != nil && *l.readLimit >= 0 && reads >= *l.readLimit {
 		return "Read budget exhausted. Use existing context; do not bypass via shell or delegation."
+	}
+	if l.acceptance != nil {
+		if a.acceptance || a.check && !a.read || a.cleanup && !a.read {
+			return ""
+		}
+		if l.limit >= 6 && used >= l.limit-l.acceptance.reserve(l.limit) && (!a.write || l.writes > 0 && len(l.acceptance.failures) == 0) {
+			return "Remaining calls reserved for acceptance checks, screenshots and cleanup."
+		}
 	}
 	if l.enforce {
 		if used >= l.limit-2 && (a.read || !(a.write || a.check || a.cleanup)) {
@@ -214,6 +231,9 @@ func (l *turnLedger) guidance(used int) string {
 	if used > 0 && l.reads+l.writes > 0 {
 		fmt.Fprintf(&b, "\nTurn ledger: %d/%d tools; reads %d %q; writes %d %q; verified %t.", used, l.limit, l.reads, truncateUTF8Bytes(strings.Join(l.readPaths, ", "), 512), l.writes, truncateUTF8Bytes(strings.Join(l.changed, ", "), 512), l.verified)
 	}
+	if l.acceptance != nil && used > 0 {
+		fmt.Fprintf(&b, "\nAcceptance reserve: %d calls. Remaining evidence: %s.", l.acceptance.reserve(l.limit), strings.Join(l.acceptance.gaps(), ", "))
+	}
 	if l.enforce {
 		if !l.halfWarned && used*2 >= l.limit && l.writes == 0 {
 			l.halfWarned = true
@@ -221,7 +241,7 @@ func (l *turnLedger) guidance(used int) string {
 		}
 		if !l.verifyWarned && used*5 >= 4*l.limit && !l.verified {
 			l.verifyWarned = true
-			l.hints = append(l.hints, "20% or less remains without verification. Run affected tests now; reserve final two calls for edits/tests/cleanup.")
+			l.hints = append(l.hints, "20% or less remains without verification. Run affected tests and acceptance checks now.")
 		}
 	}
 	if used >= l.limit-2 && l.enforce {

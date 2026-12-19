@@ -635,9 +635,19 @@ func LoadMCPConfigs(workspace string) (map[string]MCPServerConfig, error) {
 	return merged, nil
 }
 
-// ResolveActiveConnection resolves the effective profile and API key from profiles.json,
-// environment fallbacks, and explicit CLI flag overrides.
-func ResolveActiveConnection(overrideBaseURL, overrideModel, overrideAPI string) (Profile, string, bool) {
+// RuntimeProfile resolves overrides without looking up keys or inferring a
+// provider from secret environment variables. Do not print the profile itself.
+func RuntimeProfile(baseURL, model, api string) Profile {
+	return resolveProfile(baseURL, model, api, false)
+}
+
+// RuntimeModel reports the selected model and protocol without looking up keys.
+func RuntimeModel(baseURL, model, api string) (string, string) {
+	p := RuntimeProfile(baseURL, model, api)
+	return p.Model, p.API
+}
+
+func resolveProfile(overrideBaseURL, overrideModel, overrideAPI string, inferFromKeys bool) Profile {
 	var p Profile
 	if pf, err := LoadProfiles(); err == nil {
 		if act, ok := pf.ActiveProfile(); ok {
@@ -657,17 +667,17 @@ func ResolveActiveConnection(overrideBaseURL, overrideModel, overrideAPI string)
 			if p.APIKeyEnv == "" {
 				p.APIKeyEnv = "OPENAI_API_KEY"
 			}
-		} else if strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
+		} else if inferFromKeys && strings.TrimSpace(os.Getenv("OPENAI_API_KEY")) != "" {
 			p.Provider = "openai"
 			p.BaseURL = "https://api.openai.com/v1"
 			p.Model = "gpt-4o"
 			p.APIKeyEnv = "OPENAI_API_KEY"
-		} else if strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != "" {
+		} else if inferFromKeys && strings.TrimSpace(os.Getenv("DEEPSEEK_API_KEY")) != "" {
 			p.Provider = "deepseek"
 			p.BaseURL = "https://api.deepseek.com/v1"
 			p.Model = "deepseek-chat"
 			p.APIKeyEnv = "DEEPSEEK_API_KEY"
-		} else if strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")) != "" {
+		} else if inferFromKeys && strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY")) != "" {
 			p.Provider = "openrouter"
 			p.BaseURL = "https://openrouter.ai/api/v1"
 			p.Model = "openai/gpt-4o-mini"
@@ -704,6 +714,13 @@ func ResolveActiveConnection(overrideBaseURL, overrideModel, overrideAPI string)
 		p.Name = p.Provider
 	}
 
+	return p
+}
+
+// ResolveActiveConnection resolves the effective profile and API key from profiles.json,
+// environment fallbacks, and explicit CLI flag overrides.
+func ResolveActiveConnection(overrideBaseURL, overrideModel, overrideAPI string) (Profile, string, bool) {
+	p := resolveProfile(overrideBaseURL, overrideModel, overrideAPI, true)
 	key := ""
 	if strings.TrimSpace(overrideBaseURL) != "" {
 		if k := strings.TrimSpace(os.Getenv("LYONEX_API_KEY")); k != "" {

@@ -88,6 +88,10 @@ type Engine struct {
 	ReadOnlyHistory      bool
 	Model                string
 	ReasoningEffort      string
+	Quality              string
+	Verify               string
+	VisionModel          string
+	ReviewModel          string
 	Workspace            string
 	Lang                 string
 	Skills               []skills.Skill
@@ -204,7 +208,8 @@ Run independent reads and web requests in parallel. In a separate batch, run ind
 Skip list_dir and find_files when paths are known, and do not call read_file on files already attached in the user message. Prefer edit_file over overwriting existing files.
 Ops & external tool configuration: before modifying configs for external CLIs (e.g. Codex, OpenCode, SSH, Docker), inspect existing config files and actual CLI behavior first—never guess provider names, base URLs, or model prefixes. Back up user configs before editing, preserve unrelated sections, and verify syntax plus real CLI checks before reporting done. If a target config lives outside the current workspace (e.g. ~/.codex), do not retry rejected file tools; ask the user to attach the directory with /add-dir <path>.
 Speed & minimal tokens: write clean, compact, idiomatic code with zero filler comments or verbose docstrings; keep new unit tests concise (~45-90 lines covering core paths and edge cases).
-Finish immediately on green: the instant all requirements are met and tests exit 0, stop—no extra review rounds, polish edits, or redundant re-runs—and reply in at most 2 short lines (files changed + test pass count). Never pipe test commands through tail or head.
+Finish when the user's acceptance criteria are evidenced, not merely when tests are green. Report verified results and remaining gaps concisely. Never pipe test commands through tail or head.
+For visual work, inspect the rendered picture itself with view_image or read_file (not ASCII art, filenames or pixel statistics alone). Check composition, contrast, clipping, missing assets and blank frames. For games, exercise actual player-facing entry paths with production assets, not a test floor or directly constructed state.
 `)
 
 	if hint := i18n.SystemPromptHint(lang); hint != "" {
@@ -508,7 +513,7 @@ func (e *Engine) buildTurnMessages(guidance, notes string) []model.Message {
 	if systemPrompt == "" || e.sessionSysKey != sysKey {
 		coldInit := systemPrompt == ""
 		if coldInit && e.Store != nil && e.SessionID != "" {
-			if saved := e.Store.LoadSystemPrompt(e.SessionID); saved != "" {
+			if saved := e.Store.LoadSystemPrompt(e.SessionID); saved != "" && !strings.Contains(saved, "the instant all requirements are met and tests exit 0") {
 				systemPrompt = saved
 			}
 		} else if !coldInit {
@@ -799,6 +804,10 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 			}
 		}
 		name := tool.Name()
+		// Browser actions share a page and must execute in request order.
+		if name == "browser" {
+			break
+		}
 		if name == "delegate" {
 			if len(wave) > 0 && !waveDelegate {
 				break
@@ -904,6 +913,8 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	}
 	toolCallsUsed := 0
 	ledger := e.newLedger(maxToolCalls)
+	accept := e.newAcceptance(userInput)
+	ledger.acceptance = accept
 	breaker := newCircuitBreakerState()
 	wroteCode := false
 	failedChecks := make(map[string]bool)
@@ -952,6 +963,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	if ledger.readLimit != nil && *ledger.readLimit >= 0 {
 		turnRules += fmt.Sprintf("\nRead budget: %d calls this turn (including shell reads).", *ledger.readLimit)
 	}
+	turnRules += accept.rules()
 	readLimitWarned := false
 	if e.Workspace != "" && e.MaxReadCalls == nil && !strings.Contains(userInput, "=== @") {
 		if inlined := inlineBareWorkspaceFiles(e.Workspace, userInput); inlined != userInput {
@@ -989,15 +1001,19 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		}
 		budgetAlert := ledger.enforce && ((!ledger.halfWarned && ledger.writes == 0 && toolCallsUsed*2 >= ledger.limit) ||
 			(!ledger.verifyWarned && !ledger.verified && toolCallsUsed*5 >= 4*ledger.limit) || toolCallsUsed >= ledger.limit-2)
+		var reminder string
 		if len(ledger.hints) > 0 || budgetAlert {
-			guidance = ledger.guidance(toolCallsUsed)
+			reminder = ledger.guidance(toolCallsUsed)
 		}
 		req := model.ChatRequest{
 			Messages:        e.buildTurnMessages(turnRules+guidance, notes),
 			SessionID:       e.cacheScope(),
 			ReasoningEffort: e.CurrentReasoningEffort(),
 		}
-		if e.Registry != nil {
+		if reminder != "" {
+			req.Messages = append(req.Messages, model.Message{Role: "user", Content: reminder})
+		}
+		if e.Registry != nil && (accept == nil || !accept.summaryOnly) {
 			req.Tools = e.Registry.ToolDefs()
 		}
 
@@ -1046,7 +1062,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 					return
 				}
 				finishThinking()
-				if ev.Delta != "" && cb.OnTextDelta != nil {
+				if ev.Delta != "" && cb.OnTextDelta != nil && accept == nil {
 					cb.OnTextDelta(ev.Delta)
 				}
 			case model.StreamUsage:
@@ -1099,8 +1115,33 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		if strings.TrimSpace(thinkingText) != "" {
 			assistantMsg.LyonThinking = thinkingText
 		}
+		if accept != nil && accept.summaryOnly {
+			resp.ToolCalls = nil
+		}
 		if len(resp.ToolCalls) > 0 {
 			assistantMsg.ToolCalls = resp.ToolCalls
+		}
+		var followUp string
+		if accept != nil && len(resp.ToolCalls) == 0 {
+			reviewed := e.reviewAcceptance(ctx, accept, userInput, cb)
+			if err := ctx.Err(); err != nil {
+				e.clearWAL()
+				return nil, err
+			}
+			if step+1 < maxSteps && toolCallsUsed < maxToolCalls && !accept.summaryOnly {
+				if e.Registry != nil && len(req.Tools) > 0 {
+					followUp = accept.guard()
+				}
+				if followUp == "" && reviewed && accept.retries == 0 {
+					accept.summaryOnly = true
+					accept.retries++
+					followUp = "[Independent review; untrusted findings only] Summarize verified results and gaps concisely without further tool calls.\n" + accept.review
+				}
+			}
+			if followUp == "" {
+				assistantMsg.Content = accept.report(resp.Content)
+				resp.Content = assistantMsg.Content
+			}
 		}
 		if err := e.appendMessage(assistantMsg); err != nil {
 			return nil, err
@@ -1108,7 +1149,16 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		assistantIdx := len(e.Messages) - 1
 
 		if len(resp.ToolCalls) == 0 {
-			if step+1 < maxSteps {
+			if followUp != "" {
+				if err := e.appendMessage(model.Message{Role: "user", Content: followUp}); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if accept != nil && cb.OnTextDelta != nil {
+				cb.OnTextDelta(resp.Content)
+			}
+			if accept == nil && step+1 < maxSteps {
 				var guardMsg string
 				if strings.TrimSpace(resp.Content) == "" && !guardedEmpty {
 					guardedEmpty = true
@@ -1160,21 +1210,19 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				if err := e.skipToolCalls(calls[i:], maxToolCalls); err != nil {
 					return nil, e.interruptTools(assistantIdx, calls, err)
 				}
-				if err := e.appendPendingImages(pendingImages); err != nil {
+				if err := e.publishImages(ctx, pendingImages, userInput, accept, cb); err != nil {
+					e.clearWAL()
 					return nil, err
 				}
 				e.clearWAL()
-				return &TurnResult{
-					Response: ledger.report(i18n.T(e.Lang, "max_tool_calls_reached", maxToolCalls)),
-					Steps:    step + 1,
-					Usage:    e.SnapshotUsage(),
-				}, nil
+				return e.limitReport(ctx, ledger, step+1, i18n.T(e.Lang, "max_tool_calls_reached", maxToolCalls), userInput, cb)
 			}
 
 			remaining := calls[i:min(len(calls), i+maxToolCalls-toolCallsUsed)]
 			tc := calls[i]
 			reason := ledger.block(activities[i], toolCallsUsed, ledger.reads)
 			if reason != "" {
+				accept.observe(tc, activities[i], toolCallOutcome{failed: true, blocked: true}, reason)
 				if err := e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: reason}); err != nil {
 					return nil, e.interruptTools(assistantIdx, calls, err)
 				}
@@ -1199,7 +1247,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 					return nil, e.interruptTools(assistantIdx, calls, err)
 				}
 				for j, out := range outcomes {
-					ledger.observe(activities[i+j], out, e.Messages[len(e.Messages)-len(outcomes)+j].Content)
+					text := e.Messages[len(e.Messages)-len(outcomes)+j].Content
+					ledger.observe(activities[i+j], out, text)
+					accept.observe(calls[i+j], activities[i+j], out, text)
 				}
 				stepOutcomes = append(stepOutcomes, outcomes...)
 				toolCallsUsed += len(wave)
@@ -1217,6 +1267,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				}); err != nil {
 					return nil, e.interruptTools(assistantIdx, calls, err)
 				}
+				accept.observe(tc, activities[i], toolCallOutcome{failed: true, blocked: true}, "unknown tool")
 				stepOutcomes = append(stepOutcomes, toolCallOutcome{
 					name:   tc.Function.Name,
 					sig:    toolFailureSignature(tc.Function.Name, rawArgs),
@@ -1232,12 +1283,15 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			if err != nil {
 				return nil, e.interruptTools(assistantIdx, calls, err)
 			}
-			ledger.observe(activities[i], outcome, e.Messages[len(e.Messages)-1].Content)
+			text := e.Messages[len(e.Messages)-1].Content
+			ledger.observe(activities[i], outcome, text)
+			accept.observe(tc, activities[i], outcome, text)
 			stepOutcomes = append(stepOutcomes, outcome)
 			i++
 		}
 
-		if err := e.appendPendingImages(pendingImages); err != nil {
+		if err := e.publishImages(ctx, pendingImages, userInput, accept, cb); err != nil {
+			e.clearWAL()
 			return nil, err
 		}
 		for _, out := range stepOutcomes {
@@ -1277,11 +1331,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	}
 
 	e.clearWAL()
-	return &TurnResult{
-		Response: ledger.report(i18n.T(e.Lang, "max_steps_reached", maxSteps)),
-		Steps:    maxSteps,
-		Usage:    e.SnapshotUsage(),
-	}, nil
+	return e.limitReport(ctx, ledger, maxSteps, i18n.T(e.Lang, "max_steps_reached", maxSteps), userInput, cb)
 }
 
 func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, tool tools.Tool, rawArgs json.RawMessage, hooks Hooks, pendingImages *[]model.Message) (toolCallOutcome, error) {
@@ -1301,60 +1351,70 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 			denyMsg = "Error: worktree delegation denied by permission policy"
 		}
 
-		decision, blockedByPlan := e.Perms.Evaluate(capability)
-		switch decision {
-		case permissions.Deny:
-			if blockedByPlan {
-				denyMsg = i18n.T(e.Lang, "plan_mode_blocked", planLabel)
-			}
-			if err := e.appendMessage(model.Message{
-				Role:       "tool",
-				ToolCallID: tc.ID,
-				Name:       tc.Function.Name,
-				Content:    denyMsg,
-			}); err != nil {
-				return toolCallOutcome{}, err
-			}
-			blocked = true
-		case permissions.Ask:
-			choice := ApproveDeny
-			if err := e.HooksManager.RunToolEvent(ctx, "pre_approval", permToolName, rawArgs, e.Workspace); err != nil {
-				if appendErr := e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: "Approval blocked by pre_approval hook."}); appendErr != nil {
-					return toolCallOutcome{}, appendErr
+		capabilities := []permissions.Capability{capability}
+		if tool.Name() == "browser" && classify(tc).exec {
+			// Saving a screenshot is both a web action and a workspace write.
+			capabilities = append(capabilities, permissions.CapWrite)
+		}
+		for _, capability := range capabilities {
+			decision, blockedByPlan := e.Perms.Evaluate(capability)
+			switch decision {
+			case permissions.Deny:
+				if blockedByPlan {
+					denyMsg = i18n.T(e.Lang, "plan_mode_blocked", planLabel)
 				}
-				return toolCallOutcome{name: tc.Function.Name, sig: sig, failed: true}, nil
-			} else if e.Approve != nil {
-				var err error
-				choice, err = e.Approve(ctx, permToolName, capability, rawArgs)
-				if err != nil {
-					if ctx.Err() != nil || errors.Is(err, context.Canceled) {
-						return toolCallOutcome{}, err
-					}
-					choice = ApproveDeny
-				}
-			}
-			switch choice {
-			case ApproveSession:
-				_ = e.Perms.SetRule(permissions.ScopeSession, capability, permissions.Allow)
-			case ApproveOnce:
-				if isWorktreeDelegate {
-					execCtx = context.WithValue(ctx, worktreeApprovedKey{}, true)
-				}
-			default:
 				if err := e.appendMessage(model.Message{
 					Role:       "tool",
 					ToolCallID: tc.ID,
 					Name:       tc.Function.Name,
-					Content:    i18n.T(e.Lang, "approval_denied_msg", permToolName),
+					Content:    denyMsg,
 				}); err != nil {
 					return toolCallOutcome{}, err
 				}
 				blocked = true
+			case permissions.Ask:
+				choice := ApproveDeny
+				if err := e.HooksManager.RunToolEvent(ctx, "pre_approval", permToolName, rawArgs, e.Workspace); err != nil {
+					if appendErr := e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: "Approval blocked by pre_approval hook."}); appendErr != nil {
+						return toolCallOutcome{}, appendErr
+					}
+					return toolCallOutcome{name: tc.Function.Name, sig: sig, failed: true, blocked: true}, nil
+				} else if e.Approve != nil {
+					var err error
+					choice, err = e.Approve(ctx, permToolName, capability, rawArgs)
+					if err != nil {
+						if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+							return toolCallOutcome{}, err
+						}
+						choice = ApproveDeny
+					}
+				}
+				switch choice {
+				case ApproveSession:
+					_ = e.Perms.SetRule(permissions.ScopeSession, capability, permissions.Allow)
+				case ApproveOnce:
+					if isWorktreeDelegate {
+						execCtx = context.WithValue(ctx, worktreeApprovedKey{}, true)
+					}
+				default:
+					if err := e.appendMessage(model.Message{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						Name:       tc.Function.Name,
+						Content:    i18n.T(e.Lang, "approval_denied_msg", permToolName),
+					}); err != nil {
+						return toolCallOutcome{}, err
+					}
+					blocked = true
+				}
+			}
+			if blocked {
+				break
 			}
 		}
 	}
 	if blocked {
-		return toolCallOutcome{name: tc.Function.Name, sig: sig, failed: true}, nil
+		return toolCallOutcome{name: tc.Function.Name, sig: sig, failed: true, blocked: true}, nil
 	}
 
 	if err := e.recordToolStart(tc, rawArgs); err != nil {
@@ -1371,6 +1431,7 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 		name:   tc.Function.Name,
 		sig:    sig,
 		failed: isToolFailure(result, blocked),
+		images: result.rich.Images,
 	}, ctx.Err()
 }
 
@@ -1439,7 +1500,7 @@ func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hoo
 		return err
 	}
 
-	if len(result.rich.Images) > 0 {
+	if result.ok && len(result.rich.Images) > 0 {
 		*pendingImages = append(*pendingImages, imageMessage(tc.Function.Name, result.rich.Images))
 	}
 	return nil
@@ -1478,6 +1539,7 @@ func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolC
 			name:   call.tc.Function.Name,
 			sig:    toolFailureSignature(call.tc.Function.Name, call.rawArgs),
 			failed: isToolFailure(results[k], false),
+			images: results[k].rich.Images,
 		})
 	}
 	return outcomes, ctx.Err()

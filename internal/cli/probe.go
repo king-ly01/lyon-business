@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,12 +27,20 @@ type listedModel struct {
 	Model   string `json:"model"`
 	BaseURL string `json:"base_url"`
 	Status  string `json:"status,omitempty"`
+	Vision  string `json:"vision,omitempty"`
 	Cached  bool   `json:"cached,omitempty"`
 	profile config.Profile
 }
 
+func (m listedModel) probeAPI() string {
+	if m.profile.API != "" {
+		return m.profile.API
+	}
+	return cmp.Or(strings.TrimSpace(os.Getenv("LYONEX_API")), "chat")
+}
+
 func (m listedModel) key() string {
-	return strings.Join([]string{m.Profile, m.BaseURL, m.profile.API, m.Model}, "\x00")
+	return strings.Join([]string{m.Profile, m.BaseURL, m.probeAPI(), m.Model}, "\x00")
 }
 
 func configuredModels(profiles []config.Profile) []listedModel {
@@ -49,7 +58,7 @@ func configuredModels(profiles []config.Profile) []listedModel {
 				continue
 			}
 			seen[id] = true
-			rows = append(rows, listedModel{Profile: p.Name, Model: id, BaseURL: p.BaseURL, profile: p})
+			rows = append(rows, listedModel{Profile: p.Name, Model: id, BaseURL: config.CanonicalModelEndpoint(p.BaseURL), profile: p})
 		}
 	}
 	return rows
@@ -63,7 +72,7 @@ func printModels(opts cliOptions, out, stderr io.Writer) int {
 	}
 	rows := configuredModels(cfg.Profiles)
 	if opts.Probe {
-		probeModels(rows, stderr)
+		probeModels(rows, opts.Vision, stderr)
 	}
 	if opts.JSONOutput || opts.OutputFormat == "json" || opts.OutputFormat == "stream-json" {
 		if err := json.NewEncoder(out).Encode(rows); err != nil {
@@ -82,7 +91,11 @@ func printModels(opts cliOptions, out, stderr io.Writer) int {
 		}
 		fmt.Fprintf(out, "%s\t(%s)\t%s", m.Model, name, m.BaseURL)
 		if opts.Probe {
-			fmt.Fprintf(out, "\t%s", m.Status)
+			if opts.Vision {
+				fmt.Fprintf(out, "\tvision=%s", m.Vision)
+			} else {
+				fmt.Fprintf(out, "\t%s", m.Status)
+			}
 			if m.Cached {
 				fmt.Fprint(out, " (cached)")
 			}
@@ -105,15 +118,19 @@ func readProbes(path string) map[string]probeResult {
 	}
 	return cache
 }
-func probePath() string {
+func probePath(vision bool) string {
 	dir, err := config.ConfigDir()
 	if err != nil {
 		return ""
 	}
+	if vision {
+		return filepath.Join(dir, "model-vision-probes.json")
+	}
 	return filepath.Join(dir, "model-probes.json")
 }
-func probeModels(rows []listedModel, stderr io.Writer) {
-	path := probePath()
+
+func probeModels(rows []listedModel, vision bool, stderr io.Writer) {
+	path := probePath(vision)
 	cache := readProbes(path)
 	jobs := make(chan *listedModel)
 	var wg sync.WaitGroup
@@ -122,7 +139,7 @@ func probeModels(rows []listedModel, stderr io.Writer) {
 		go func() {
 			defer wg.Done()
 			for row := range jobs {
-				row.Status = probeOne(*row)
+				row.Status = probeOne(*row, vision)
 			}
 		}()
 	}
@@ -139,6 +156,11 @@ func probeModels(rows []listedModel, stderr io.Writer) {
 	}
 	close(jobs)
 	wg.Wait()
+	if vision {
+		for i := range rows {
+			rows[i].Vision = rows[i].Status
+		}
+	}
 	if !dirty || path == "" {
 		return
 	}
@@ -159,11 +181,26 @@ func probeModels(rows []listedModel, stderr io.Writer) {
 		fmt.Fprintf(stderr, "warning: cache model probes: %v\n", err)
 	}
 }
-func probeOne(row listedModel) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+
+func probeOne(row listedModel, vision bool) string {
+	timeout := 8 * time.Second
+	if vision {
+		timeout = 20 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	row.profile.API = row.probeAPI()
 	client := (&app{lang: "en"}).clientFor(row.profile).CloneWithMaxRetries(0)
-	err := client.Probe(ctx, row.Model)
+	var err error
+	if vision {
+		var matched bool
+		matched, err = client.ProbeVision(ctx, row.Model)
+		if err == nil && !matched {
+			return "mismatch"
+		}
+	} else {
+		err = client.Probe(ctx, row.Model)
+	}
 	if err == nil {
 		return "ok"
 	}
@@ -182,7 +219,7 @@ func probeOne(row listedModel) string {
 }
 func suggestAlternative(w io.Writer, p config.Profile, fallback []string) {
 	p.Fallback = fallback
-	cache := readProbes(probePath())
+	cache := readProbes(probePath(false))
 	candidate := ""
 	for _, row := range configuredModels([]config.Profile{p}) {
 		if row.Model == p.Model {

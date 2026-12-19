@@ -1,0 +1,177 @@
+package agent
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"strings"
+	"testing"
+
+	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyonex/internal/tools"
+)
+
+func acceptanceFrame(t *testing.T, level byte) tools.ImageAttachment {
+	t.Helper()
+	src := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := range 64 {
+		for x := range 64 {
+			src.SetRGBA(x, y, color.RGBA{R: byte(x) * level, A: 255})
+		}
+	}
+	var b bytes.Buffer
+	if err := png.Encode(&b, src); err != nil {
+		t.Fatal(err)
+	}
+	return tools.ImageAttachment{MIMEType: "image/png", Base64Data: base64.StdEncoding.EncodeToString(b.Bytes())}
+}
+
+func TestAcceptanceEvidence(t *testing.T) {
+	e := &Engine{}
+	if e.newAcceptance("rename helper") != nil || e.newAcceptance("解释游戏原理") != nil {
+		t.Fatal("unrelated turn activated")
+	}
+	a := e.newAcceptance("修游戏关卡")
+	require := func(status string) {
+		t.Helper()
+		if a.verdict() != status {
+			t.Fatalf("want %s: %s", status, a.checklist())
+		}
+	}
+	observe := func(name, args, text string, out toolCallOutcome) {
+		t.Helper()
+		tc := makeToolCall("1", name, args)
+		a.observe(tc, classify(tc), out, text)
+	}
+	require("UNVERIFIED")
+	observe("write_file", `{"path":"game.js"}`, "ok", toolCallOutcome{})
+	require("IMPLEMENTED")
+	const test = `{"command":"npm test"}`
+	observe("shell", test, "denied", toolCallOutcome{blocked: true, failed: true})
+	require("BLOCKED")
+	observe("shell", test, "exit code 1", toolCallOutcome{failed: true})
+	require("FAILED")
+	observe("shell", test, "green", toolCallOutcome{})
+	require("PARTIAL")
+	shot := func(id string, level byte) {
+		observe("browser", `{"action":"navigate","url":"http://app/"}`, "ok", toolCallOutcome{})
+		observe("browser", fmt.Sprintf(`{"action":"click","selector":"#%s"}`, id), "found=true", toolCallOutcome{})
+		observe("browser", `{"action":"assets"}`, `["/assets/world.glb"]`, toolCallOutcome{})
+		observe("browser", fmt.Sprintf(`{"action":"screenshot","path":"%s.png"}`, id), "saved", toolCallOutcome{})
+		observe("view_image", fmt.Sprintf(`{"path":"%s.png"}`, id), "ok", toolCallOutcome{images: []tools.ImageAttachment{acceptanceFrame(t, level)}})
+	}
+	shot("test-floor", 3)
+	shot("direct-spawn", 2)
+	shot("new", 1)
+	shot("continue", 1)
+	require("PARTIAL")
+	shot("continue", 0)
+	require("FAILED")
+	shot("continue", 2)
+	require("PASS")
+	observe("edit_file", `{"path":"game.js"}`, "changed", toolCallOutcome{})
+	require("IMPLEMENTED")
+}
+
+func TestAcceptanceGuardsAndPrefix(t *testing.T) {
+	isolateAgentTest(t)
+	finish := respondChat("PASS", "", nil, model.Usage{})
+	calls := func(id, name, args string) fakeResponseFunc {
+		return respondChat("", "", []model.ToolCall{makeToolCall(id, name, args)}, model.Usage{})
+	}
+	for _, progress := range []bool{false, true} {
+		responses := []fakeResponseFunc{finish, finish}
+		if progress {
+			responses = []fakeResponseFunc{finish, calls("1", "write_file", `{"path":"game.js","content":"ok"}`), finish, calls("2", "shell", `{"command":"npm test"}`), finish}
+		}
+		fs := newFakeServer(t, responses...)
+		e := &Engine{Client: fs.client(), Model: "main", Workspace: t.TempDir(), Registry: tools.NewRegistry()}
+		e.Registry.Register(&tools.WriteFileTool{})
+		e.Registry.Register(waveProbe{name: "shell", capability: permissions.CapShell, run: func(json.RawMessage) tools.RichOutput { return tools.RichOutput{Text: "ok"} }})
+		var stream strings.Builder
+		res, err := e.RunTurn(context.Background(), "build a game", Hooks{OnTextDelta: func(s string) { stream.WriteString(s) }})
+		if err != nil || fs.callCount() != len(responses) || strings.Contains(res.Response, "PASS") || stream.String() != res.Response || e.Messages[len(e.Messages)-1].Content != res.Response {
+			t.Fatalf("%+v %v", res, err)
+		}
+		system := func(i int) string {
+			return decodeRequest(t, fs.requestBody(i))["messages"].([]any)[0].(map[string]any)["content"].(string)
+		}
+		for i := 1; i < fs.callCount(); i++ {
+			if system(i) != system(0) {
+				t.Fatal("unstable prefix")
+			}
+		}
+	}
+}
+
+func TestAcceptanceModeSelection(t *testing.T) {
+	for _, tc := range []struct{ verify, prompt, want string }{
+		{"code", "fix game unit tests", "code"},
+		{"code", "fix frontend tests", "code"},
+		{"e2e", "test game controls", "e2e"},
+		{"e2e", "test landing page", "e2e"},
+		{"visual", "review game sprites", "visual"},
+		{"game", "explain the UI", "game"},
+		{"auto", "fix game unit tests", "game"},
+		{"auto", "review game sprites", "game"},
+		{"auto", "test landing page with Playwright", "visual"},
+		{"auto", "test login with Playwright", "e2e"},
+		{"auto", "fix unit tests", "code"},
+	} {
+		a := (&Engine{Verify: tc.verify, ReviewModel: "reviewer"}).newAcceptance(tc.prompt)
+		if a == nil || a.mode != tc.want {
+			t.Errorf("%+v: got %+v", tc, a)
+		}
+	}
+}
+
+func TestAcceptanceModes(t *testing.T) {
+	for _, tc := range []struct{ mode, quality, cmd, output, want string }{
+		{"code", "fast", "go test ./...", "ok", "PASS"},
+		{"code", "standard", "go test ./... || true", "ok", "UNVERIFIED"},
+		{"game", "fast", "go test ./...", "ok", "PARTIAL"},
+		{"visual", "standard", "npm run build", "ok", "PARTIAL"},
+		{"e2e", "standard", "npm test", "ok", "PARTIAL"},
+		{"e2e", "thorough", "npx playwright test", "3 passed", "PASS"},
+		{"e2e", "thorough", "npx playwright test", "3 failed", "FAILED"},
+	} {
+		a := (&Engine{Verify: tc.mode, Quality: tc.quality}).newAcceptance("verify")
+		call := makeToolCall("1", "shell", fmt.Sprintf(`{"command":%q}`, tc.cmd))
+		a.observe(call, classify(call), toolCallOutcome{}, tc.output)
+		if got := a.verdict(); got != tc.want {
+			t.Errorf("%+v: %s", tc, a.checklist())
+		}
+	}
+}
+
+func TestAcceptanceReadCeiling(t *testing.T) {
+	isolateAgentTest(t)
+	zero := 0
+	fs := newFakeServer(t, respondChat("", "", []model.ToolCall{makeToolCall("1", "view_image", `{"path":"image.png"}`)}, model.Usage{}), respondChat("PASS", "", nil, model.Usage{}))
+	e := &Engine{Client: fs.client(), Model: "main", Workspace: t.TempDir(), Registry: tools.NewDefaultRegistry(), MaxReadCalls: &zero, Verify: "visual"}
+	res, err := e.RunTurn(context.Background(), "verify", Hooks{OnToolStart: func(string, json.RawMessage) { t.Fatal("read bypassed") }})
+	if err != nil || !strings.HasPrefix(res.Response, "Acceptance: BLOCKED") || fs.callCount() != 2 {
+		t.Fatalf("%+v %v", res, err)
+	}
+}
+
+func TestAcceptanceReservation(t *testing.T) {
+	e := &Engine{Registry: tools.NewDefaultRegistry()}
+	l := e.newLedger(40)
+	l.acceptance = e.newAcceptance("实现游戏")
+	view := classify(makeToolCall("1", "view_image", `{"path":"shot.png"}`))
+	if l.block(activity{read: true}, 30, 0) == "" || l.block(view, 39, 0) != "" {
+		t.Fatal("missing reservation")
+	}
+	zero := 0
+	l.readLimit = &zero
+	if l.block(view, 39, 0) == "" {
+		t.Fatal("read limit bypassed")
+	}
+}

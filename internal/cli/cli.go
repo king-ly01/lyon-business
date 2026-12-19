@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.10.1"
+const Version = "0.11.0"
 
 var newModelClient = model.NewClient
 
@@ -66,8 +66,14 @@ type cliOptions struct {
 	JSONOutput   bool
 	MaxSteps     int
 	MaxToolCalls int
+	RuntimeInfo  bool
 	ListModels   bool
 	Probe        bool
+	Vision       bool
+	Quality      string
+	Verify       string
+	VisionModel  string
+	ReviewModel  string
 	Fallback     []string
 	MaxReadCalls *int
 }
@@ -222,6 +228,10 @@ func (a *app) parkActiveTurnForSwitch() bool {
 			Approve:          oldEng.Approve,
 			Model:            oldEng.CurrentModel(),
 			ReasoningEffort:  oldEng.CurrentReasoningEffort(),
+			Quality:          oldEng.Quality,
+			Verify:           oldEng.Verify,
+			VisionModel:      oldEng.VisionModel,
+			ReviewModel:      oldEng.ReviewModel,
 			Workspace:        oldEng.Workspace,
 			Lang:             oldEng.Lang,
 			Skills:           oldEng.Skills,
@@ -371,20 +381,10 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 	if done {
 		return code
 	}
-	telemetry.SpawnDailyPing(Version)
-
 	workspace, err := resolveWorkspace(opts.Workdir)
 	if err != nil {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
-	}
-
-	lang := config.LoadLanguage()
-	profile, apiKey, configured := config.ResolveActiveConnection(opts.BaseURL, opts.Model, opts.API)
-
-	var client *model.Client
-	if configured {
-		client = newModelClient(profile.BaseURL, apiKey, profile.API, lang)
 	}
 
 	perms, err := permissions.NewManager(workspace, permissions.CLIOverrides{
@@ -398,6 +398,18 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintf(stderr, "error: initialize permissions: %v\n", err)
 		return 1
+	}
+
+	if opts.RuntimeInfo {
+		return printRuntimeInfo(opts, perms, stdout, stderr)
+	}
+
+	telemetry.SpawnDailyPing(Version)
+	lang := config.LoadLanguage()
+	profile, apiKey, configured := config.ResolveActiveConnection(opts.BaseURL, opts.Model, opts.API)
+	var client *model.Client
+	if configured {
+		client = newModelClient(profile.BaseURL, apiKey, profile.API, lang)
 	}
 
 	st, err := store.Open()
@@ -457,6 +469,10 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 		StoreRevision:   meta.Revision,
 		Model:           modelName,
 		ReasoningEffort: opts.Effort,
+		Quality:         opts.Quality,
+		Verify:          opts.Verify,
+		VisionModel:     opts.VisionModel,
+		ReviewModel:     opts.ReviewModel,
 		Workspace:       workspace,
 		Lang:            lang,
 		Skills:          loadedSkills,
@@ -521,7 +537,8 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.BoolVar(&opts.AllowShell, "allow-shell", false, "allow shell tools without asking")
 	fs.BoolVar(&opts.AllowWeb, "allow-web", false, "allow web tools without asking")
 	fs.BoolVar(&opts.AllowMCP, "allow-mcp", false, "allow MCP tools without asking")
-	fs.BoolVar(&opts.Auto, "auto", false, "auto-allow write, shell, web, and MCP tools")
+	fs.BoolVar(&opts.Auto, "auto", false, "auto-allow write, shell, web, and MCP tools for this process only; does not disable the sandbox")
+	fs.BoolVar(&opts.Auto, "yolo", false, "alias for --auto")
 	fs.StringVar(&opts.Model, "m", "", "model override")
 	fs.StringVar(&opts.Model, "model", "", "model override")
 	fs.StringVar(&opts.BaseURL, "base-url", "", "base URL override")
@@ -538,7 +555,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.BoolVar(&opts.JSONOutput, "json", false, "alias for --output-format stream-json")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "override max agent steps per turn (up to 512)")
 	fs.IntVar(&opts.MaxToolCalls, "max-tool-calls", 0, "override max tool calls per turn (up to 2000)")
-	fs.Func("max-read-calls", "limit exploration calls (0 disables)", func(raw string) error {
+	fs.Func("max-read-calls", "limit exploration reads (0 blocks all; omit for the default limit)", func(raw string) error {
 		n, err := strconv.Atoi(raw)
 		if err != nil || n < 0 {
 			return errors.New("must be a non-negative integer")
@@ -547,6 +564,12 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		return nil
 	})
 	fs.Func("fallback-model", "ordered comma-separated fallback model IDs", func(raw string) error { opts.Fallback = strings.Split(raw, ","); return nil })
+	fs.BoolVar(&opts.RuntimeInfo, "runtime-info", false, "print local runtime settings and exit")
+	fs.StringVar(&opts.Quality, "quality", "standard", "quality (fast, standard, thorough)")
+	fs.StringVar(&opts.Verify, "verify", "auto", "verification (auto, game, visual, e2e, code)")
+	fs.StringVar(&opts.VisionModel, "vision-model", "", "vision model ID on the current endpoint")
+	fs.StringVar(&opts.ReviewModel, "review-model", "", "review model ID on the current endpoint")
+	fs.BoolVar(&opts.Vision, "vision", false, "probe vision with a random image")
 	fs.BoolVar(&opts.Probe, "probe", false, "test listed models")
 	fs.BoolVar(&opts.ListModels, "list-models", false, "list configured and cached models non-interactively and exit")
 
@@ -595,6 +618,36 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		fmt.Fprintln(stderr, "--max-steps must be 0..512 and --max-tool-calls 0..2000")
 		return opts, 2, true
 	}
+	opts.Quality = strings.ToLower(strings.TrimSpace(opts.Quality))
+	switch opts.Quality {
+	case "fast", "standard", "thorough":
+	default:
+		fmt.Fprintln(stderr, "--quality must be fast, standard or thorough")
+		return opts, 2, true
+	}
+	opts.Verify = strings.ToLower(strings.TrimSpace(opts.Verify))
+	switch opts.Verify {
+	case "auto", "game", "visual", "e2e", "code":
+	default:
+		fmt.Fprintln(stderr, "--verify must be auto, game, visual, e2e or code")
+		return opts, 2, true
+	}
+	opts.VisionModel = strings.TrimSpace(opts.VisionModel)
+	opts.ReviewModel = strings.TrimSpace(opts.ReviewModel)
+	for _, id := range []string{opts.VisionModel, opts.ReviewModel} {
+		if strings.Contains(id, "://") || strings.ContainsAny(id, "?#,\r\n\t ") {
+			fmt.Fprintln(stderr, "--vision-model and --review-model require a single model ID on the current endpoint")
+			return opts, 2, true
+		}
+	}
+	if opts.RuntimeInfo && (opts.ListModels || opts.PromptSet) {
+		fmt.Fprintln(stderr, "--runtime-info cannot be combined with --list-models or --prompt")
+		return opts, 2, true
+	}
+	if opts.Vision && !(opts.Probe && opts.ListModels) {
+		fmt.Fprintln(stderr, "--vision requires --list-models --probe")
+		return opts, 2, true
+	}
 	if opts.Probe && !opts.ListModels {
 		fmt.Fprintln(stderr, "--probe requires --list-models")
 		return opts, 2, true
@@ -625,13 +678,19 @@ Options:
       --allow-shell     Allow shell tools without asking
       --allow-web       Allow web tools without asking
       --allow-mcp       Allow MCP tools without asking
-      --auto            Auto-allow write, shell, web, and MCP tools
+      --auto, --yolo    Auto-allow write, shell, web, and MCP for this process only.
+                        Does not disable the sandbox or override --plan.
   -m, --model <id>      Override model ID
       --fallback-model a,b  Try alternatives in order for -p
-      --list-models [--probe] [--json]  List models; probe with a small request (24h cache)
+      --runtime-info [--output-format json]  Show local runtime settings without connecting
+      --list-models [--probe [--vision]] [--json]  Test availability or a random image (separate 24h caches; charges may apply)
+      --quality <fast|standard|thorough>  Set quality (default standard)
+      --verify <auto|game|visual|e2e|code>  Select verification (default auto)
+      --vision-model <id>  Vision model on the current endpoint
+      --review-model <id>  Review model on the current endpoint
       --max-steps <n>   Limit steps per turn (1..512)
       --max-tool-calls <n>  Limit tool calls per turn (1..2000)
-      --max-read-calls <n>  Limit exploration calls (0 disables)
+      --max-read-calls <n>  Limit exploration reads (0 blocks all; omit for the default limit)
       --base-url <url>  Override provider base URL
       --api <mode>      Override API mode (chat or responses)
       --effort <none|low|medium|high>  Set reasoning effort
@@ -702,6 +761,23 @@ func resolveInitialSession(st *store.Store, workspace, modelName, resumeID strin
 		return nil, false, fmt.Errorf("create session: %w", err)
 	}
 	return meta, false, nil
+}
+
+func cachedVisionFallback(profile config.Profile, primary string, fallback []string) string {
+	if len(fallback) == 0 {
+		return ""
+	}
+	cache := readProbes(probePath(true))
+	if cachedVisionStatus(cache, profile, primary) != "mismatch" {
+		return ""
+	}
+	for _, id := range fallback {
+		id = strings.TrimSpace(id)
+		if cachedVisionStatus(cache, profile, id) == "ok" {
+			return id
+		}
+	}
+	return ""
 }
 
 func (a *app) runHeadless(prompt string) int {
@@ -889,8 +965,12 @@ func (a *app) runHeadless(prompt string) int {
 	if a.opts.Fallback != nil {
 		fallback = a.opts.Fallback
 	}
+	primary := a.engine.CurrentModel()
+	if a.engine.VisionModel == "" {
+		a.engine.VisionModel = cachedVisionFallback(a.profile, primary, fallback)
+	}
 	client := a.engine.CurrentClient()
-	client.ConfigureFallback(a.engine.CurrentModel(), fallback, func(from, to string) {
+	client.ConfigureFallback(primary, fallback, func(from, to string) {
 		a.engine.SetModel(to)
 		fmt.Fprintf(a.stderr, "Fallback: %s -> %s (session %s)\n", from, to, a.engine.SessionID)
 	}, func() { suggestAlternative(a.stderr, a.profile, fallback) })

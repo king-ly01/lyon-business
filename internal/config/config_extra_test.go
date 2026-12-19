@@ -352,6 +352,21 @@ func TestActiveProfileReturnsCopy(t *testing.T) {
 	}
 }
 
+func TestRuntimeModelWithoutKeyInference(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("LYONEX_BASE_URL", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("OPENAI_API_KEY", "fake")
+	t.Setenv("LYONEX_MODEL", "env-model")
+	t.Setenv("LYONEX_API", "responses")
+	if model, api := RuntimeModel("", "", ""); model != "env-model" || api != "responses" {
+		t.Fatalf("model=%q api=%q", model, api)
+	}
+	if model, api := RuntimeModel("", "override", "chat"); model != "override" || api != "chat" {
+		t.Fatalf("model=%q api=%q", model, api)
+	}
+}
+
 func TestResolveActiveConnection(t *testing.T) {
 	t.Run("UnconfiguredWhenNoProfileEnvOrOverrides", func(t *testing.T) {
 		isolateConfigEnv(t)

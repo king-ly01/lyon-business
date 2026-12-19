@@ -37,11 +37,16 @@ func limited(err error) bool {
 	if !errors.As(err, &api) {
 		return false
 	}
+	// A validation error is not a capacity signal, even if a gateway wraps
+	// it in a transient status or mentions a quota parameter.
+	text := strings.ToLower(api.Code + " " + api.Message)
+	if strings.Contains(text, "insufficient parameters") || strings.Contains(text, "insufficient_parameters") {
+		return false
+	}
 	switch api.StatusCode {
 	case 429, 503, 402:
 		return true
 	}
-	text := strings.ToLower(api.Code + " " + api.Message)
 	for _, token := range []string{"quota", "rate_limit", "rate limit", "credit balance", "限额", "配额", "额度已用尽"} {
 		if strings.Contains(text, token) {
 			return true
