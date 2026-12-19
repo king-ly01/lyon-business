@@ -431,7 +431,43 @@ var (
 func (t *mcpTool) Name() string                       { return t.name }
 func (t *mcpTool) Description() string                { return t.description }
 func (t *mcpTool) Capability() permissions.Capability { return permissions.CapMCP }
-func (t *mcpTool) Parameters() json.RawMessage        { return t.schema }
+func sanitizeToolSchema(raw json.RawMessage) json.RawMessage {
+	var obj map[string]any
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
+		obj = map[string]any{}
+	}
+	obj["type"] = "object"
+	for _, forbidden := range []string{"oneOf", "anyOf", "allOf", "enum", "const", "not"} {
+		delete(obj, forbidden)
+	}
+	props, ok := obj["properties"].(map[string]any)
+	if !ok || props == nil {
+		props = map[string]any{}
+		obj["properties"] = props
+	}
+	if reqRaw, ok := obj["required"].([]any); ok {
+		var filtered []string
+		for _, item := range reqRaw {
+			if k, ok := item.(string); ok {
+				if _, exists := props[k]; exists {
+					filtered = append(filtered, k)
+				}
+			}
+		}
+		if len(filtered) == 0 {
+			delete(obj, "required")
+		} else {
+			obj["required"] = filtered
+		}
+	}
+	out, err := json.Marshal(obj)
+	if err != nil {
+		return json.RawMessage(`{"type":"object","properties":{}}`)
+	}
+	return json.RawMessage(out)
+}
+
+func (t *mcpTool) Parameters() json.RawMessage { return sanitizeToolSchema(t.schema) }
 
 func (t *mcpTool) ExecuteRich(ctx context.Context, args json.RawMessage, env *tools.Env) (tools.RichOutput, error) {
 	out, isErr, err := t.client.CallTool(ctx, t.origName, args)
