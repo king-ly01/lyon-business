@@ -165,7 +165,7 @@ func (t *BrowserTool) Execute(ctx context.Context, raw json.RawMessage, env *Env
 	case "assets":
 		// Only observed, successfully loaded resources. Omit query strings.
 		return t.execEvalLocked(ctx, `performance.getEntriesByType('resource')
-			.filter(r => r.decodedBodySize > 0 && (!r.responseStatus || r.responseStatus < 400) && /^https?:/.test(r.name))
+			.filter(r => r.responseStatus >= 200 && r.responseStatus < 300 && r.decodedBodySize > 0 && /^https?:/.test(r.name))
 			.map(r => new URL(r.name).pathname).slice(-200)`)
 	case "screenshot":
 		return t.execScreenshotLocked(ctx, screenshotPath)
@@ -588,14 +588,40 @@ func (t *BrowserTool) execTextLocked(ctx context.Context, selector string) (stri
 
 func (t *BrowserTool) execClickLocked(ctx context.Context, selector string) (string, error) {
 	selJSON, _ := json.Marshal(strings.TrimSpace(selector))
-	expr := fmt.Sprintf(`(() => { const el = document.querySelector(%s); if (!el) return false; el.click(); return true; })()`, selJSON)
+	expr := fmt.Sprintf(`(() => {
+		const el = document.querySelector(%s);
+		if (!el || el.matches(':disabled, [disabled]') || el.closest('[hidden], [inert], [aria-disabled="true" i]')) return null;
+		el.scrollIntoView({behavior: 'instant', block: 'center', inline: 'center'});
+		if (!el.checkVisibility({checkOpacity: true, checkVisibilityCSS: true, contentVisibilityAuto: true}) ||
+			getComputedStyle(el).pointerEvents === 'none') return null;
+		const rect = el.getBoundingClientRect();
+		const left = Math.max(0, rect.left), right = Math.min(innerWidth, rect.right);
+		const top = Math.max(0, rect.top), bottom = Math.min(innerHeight, rect.bottom);
+		if (right <= left || bottom <= top) return null;
+		const x = (left + right) / 2, y = (top + bottom) / 2;
+		const hit = document.elementFromPoint(x, y);
+		return hit && el.contains(hit) ? {x, y} : null;
+	})()`, selJSON)
 	val, err := t.evalValueLocked(ctx, expr)
 	if err != nil {
 		return "", err
 	}
-	var found bool
-	_ = json.Unmarshal(val, &found)
-	return fmt.Sprintf("click %s: found=%t", selector, found), nil
+	var point *struct{ X, Y float64 }
+	if err := json.Unmarshal(val, &point); err != nil {
+		return "", fmt.Errorf("parse click target: %w", err)
+	}
+	if point == nil {
+		return fmt.Sprintf("click %s: found=false", selector), nil
+	}
+	for _, kind := range []string{"mousePressed", "mouseReleased"} {
+		_, err := t.cdpCall(ctx, "Input.dispatchMouseEvent", map[string]any{
+			"type": kind, "x": point.X, "y": point.Y, "button": "left", "clickCount": 1,
+		})
+		if err != nil {
+			return "", fmt.Errorf("Input.dispatchMouseEvent %s: %w", kind, err)
+		}
+	}
+	return fmt.Sprintf("click %s: found=true", selector), nil
 }
 
 func (t *BrowserTool) execTypeLocked(ctx context.Context, selector, text string) (string, error) {

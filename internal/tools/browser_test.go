@@ -228,6 +228,22 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 	t.Setenv("LYONEX_BROWSER_ALLOW_LOCALHOST", "1")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/sprite.svg":
+			w.Header().Set("Content-Type", "image/svg+xml")
+			_, _ = io.WriteString(w, `<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4"/></svg>`)
+			return
+		case "/choices.png":
+			http.Error(w, "multiple choices", http.StatusMultipleChoices)
+			return
+		case "/empty.png":
+			w.WriteHeader(http.StatusOK)
+			return
+		case "/":
+		default:
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, `<!doctype html>
 <html>
@@ -235,7 +251,13 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 <body>
   <h1 id="heading">Hello Lyonex</h1>
   <input id="box" type="text" value="" />
-  <button id="btn" onclick="document.getElementById('status').textContent = 'clicked:' + document.getElementById('box').value">Go</button>
+  <img src="/sprite.svg?v=1"><img src="/empty.png"><img src="/missing.png"><img src="/choices.png">
+  <button id="hidden" style="display:none">Hidden</button>
+  <button id="disabled" disabled>Disabled</button>
+  <button id="transparent" style="opacity:0">Transparent</button>
+  <div style="position:relative"><button id="covered">Covered</button><div style="position:absolute;inset:0"></div></div>
+  <div style="height:200vh"></div>
+  <button id="btn" onclick="document.getElementById('status').textContent = event.isTrusted + ':' + document.getElementById('box').value"><span>Go</span></button>
   <div id="status">idle</div>
 </body>
 </html>`)
@@ -275,14 +297,22 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 		t.Fatalf("expected type found=true, got: %q", typeOut)
 	}
 
+	if assets := run(map[string]any{"action": "assets"}); assets != `["/sprite.svg"]` {
+		t.Fatalf("unexpected loaded assets: %s", assets)
+	}
+	for _, sel := range []string{"#missing", "#hidden", "#disabled", "#transparent", "#covered"} {
+		if got := run(map[string]any{"action": "click", "selector": sel}); got != "click "+sel+": found=false" {
+			t.Errorf("expected rejected click on %s, got %q", sel, got)
+		}
+	}
 	clickOut := run(map[string]any{"action": "click", "selector": "#btn"})
-	if !strings.Contains(clickOut, "found=true") {
+	if clickOut != "click #btn: found=true" {
 		t.Fatalf("expected click found=true, got: %q", clickOut)
 	}
 
 	evalOut := run(map[string]any{"action": "eval", "js": "document.getElementById('status').textContent"})
-	if evalOut != `"clicked:wave4"` {
-		t.Fatalf("expected eval output '\"clicked:wave4\"', got: %q", evalOut)
+	if evalOut != `"true:wave4"` {
+		t.Fatalf("expected trusted click with typed value, got: %q", evalOut)
 	}
 
 	shotOut := run(map[string]any{"action": "screenshot", "path": "out/page.png"})

@@ -18,7 +18,7 @@ var (
 	runtimeRunner = regexp.MustCompile(`(?i)^(?:(?:npx|pnpm exec|yarn|bunx) )?(?:playwright test|cypress run)\b|^(?:npm|yarn|pnpm|bun) (?:run )?(?:test:)?e2e\b|^(?:(?:node|python3?|godot[34]?|unity|love)\s+|\./)[\w./-]*(?:playtest|e2e|smoke|playwright|acceptance)[\w./-]*(?:\s|$)`)
 	synthetic     = regexp.MustCompile(`(?i)test[-_ /]?(floor|ground|scene|level|map|platform|room|arena)|fixture|mock|sandbox|placeholder|dummy|synthetic|direct[-_ ]?(spawn|construct|init|load)|new\s+\w*(game|scene|player)\s*\(|测试地面|测试场景|直接构造|占位`)
 	e2ePassed     = regexp.MustCompile(`(?i)\b([1-9][0-9]* (?:tests? )?passed|all specs passed|e2e (ok|passed)|pass:)\b`)
-	inputAction   = regexp.MustCompile(`(?i)^(?:click|tap|press|key|controller|touch|mouse|keyboard|gamepad|input)\b`)
+	shotDigest    = regexp.MustCompile(`(?:^|\s)sha256=([0-9a-f]{64})$`)
 	resource      = regexp.MustCompile(`(?i)\.(png|jpe?g|webp|gif|svg|avif|ktx2?|glb|gltf|obj|fbx|atlas|tmx|tres|pck|data|wasm|woff2?|css)$`)
 	blockedResult = regexp.MustCompile(`(?i)permission denied|denied by permission|blocked by|not allowed|command not found|executable file not found|no usable browser|sandboxed shell did not start|read budget exhausted|connection refused`)
 	failedResult  = regexp.MustCompile(`(?im)^exit code [1-9]|^FAIL(?:\s|$)|[1-9]\d* (?:tests? )?failed\b|^error:|found=false|no tests (?:found|ran)`)
@@ -88,9 +88,8 @@ func (a *acceptance) observe(tc model.ToolCall, act activity, out toolCallOutcom
 			return
 		}
 		a.checked = true
-		if runner && strings.TrimSpace(text) != "" && text != "(no output, exit code 0)" {
-			a.runtimeEvidence(text)
-			a.e2e = a.e2e || len(a.captures) > 0 || e2ePassed.MatchString(text)
+		if runner && e2ePassed.MatchString(text) {
+			a.e2e = true
 		}
 		a.log("ok: " + label + " — " + truncateUTF8Bytes(text, 120))
 	}
@@ -134,14 +133,22 @@ func (a *acceptance) observe(tc model.ToolCall, act activity, out toolCallOutcom
 			// Arbitrary JS may have replaced the scene; require a fresh entry.
 			a.page, a.route, a.asset = "", "", ""
 		case "screenshot":
+			in.Path = strings.TrimSpace(in.Path)
 			if in.Path == "" {
 				in.Path = "screenshot.png"
 			}
 			p := filepath.Clean(in.Path)
+			if old, ok := a.captures[p]; ok && a.frames[old.route] == old.digest {
+				delete(a.frames, old.route)
+			}
 			delete(a.captures, p)
 			if a.route != "" && a.asset != "" && !synthetic.MatchString(p) {
-				_, digest, _ := strings.Cut(text, " sha256=")
-				a.captures[p] = capture{route: a.route, asset: a.asset, digest: strings.TrimSpace(digest)}
+				match := shotDigest.FindStringSubmatch(strings.TrimSpace(text))
+				if match == nil {
+					a.log("missing or invalid screenshot digest: " + p)
+					break
+				}
+				a.captures[p] = capture{route: a.route, asset: a.asset, digest: match[1]}
 				a.page, a.route, a.asset = "", "", ""
 				a.log("captured: " + p)
 			}
@@ -160,7 +167,8 @@ func (a *acceptance) observe(tc model.ToolCall, act activity, out toolCallOutcom
 		}
 		img := out.images[0]
 		digest := fmt.Sprintf("%x", sha256.Sum256([]byte(img.Base64Data)))
-		if c.digest != "" && digest != c.digest {
+		if digest != c.digest {
+			delete(a.frames, c.route)
 			a.failures[key] = "screenshot changed after capture: " + path
 			return
 		}
@@ -191,17 +199,4 @@ func (a *acceptance) validAsset(p string) bool {
 		}
 	}
 	return true
-}
-
-// Native and browser automation runners can emit one record per exercised
-// route. A trace is not enough: the corresponding frame must still be read.
-func (a *acceptance) runtimeEvidence(text string) {
-	for _, line := range strings.Split(text, "\n") {
-		var trace struct{ Entry, Action, Asset, Screenshot string }
-		if json.Unmarshal([]byte(line), &trace) != nil || strings.TrimSpace(trace.Entry) == "" || !inputAction.MatchString(trace.Action) || !a.validAsset(trace.Asset) || !imagePath.MatchString(trace.Screenshot) || synthetic.MatchString(line) {
-			continue
-		}
-		a.captures[filepath.Clean(trace.Screenshot)] = capture{route: strings.TrimSpace(trace.Entry), asset: trace.Asset}
-		a.log("runtime: " + line)
-	}
 }

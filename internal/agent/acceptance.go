@@ -98,7 +98,7 @@ func (a *acceptance) rules() string {
 	case "e2e":
 		s += " Run a real end-to-end test (Playwright/Cypress) or navigate, interact and inspect resulting browser state."
 	default:
-		s += ` Exercise at least two distinct real player/user entry paths (e.g. New Game and Continue). For each: browser navigate to the actual app, click the real entry control, use browser assets to confirm loaded production resources, browser screenshot to a unique PNG and view_image on that exact path. Inspect nonblank rendered content, not just dimensions. No fixtures, test floor, direct construction, injected state or synthetic screenshots. A passing build or unit tests cannot replace runtime evidence. For native apps use a foreground playtest/e2e runner driving real inputs; emit one observed JSON line per route with entry, action (click/press/tap), asset (loaded production path), screenshot (saved PNG path), then inspect each full screenshot. Never print invented evidence.`
+		s += ` Exercise at least two distinct real player/user entry paths (e.g. New Game and Continue). For each: browser navigate to the actual app, click the real entry control, use browser assets to confirm loaded production resources, browser screenshot to a unique PNG and view_image on that exact path. Inspect nonblank rendered content, not just dimensions. No fixtures, test floor, direct construction, injected state or synthetic screenshots. Only browser screenshots whose digest matches the inspected full image count. Build results, tests and shell output cannot replace this evidence. If browser verification is unavailable, report the gap.`
 	}
 	if a.quality == "thorough" && a.mode != "code" {
 		s += " Also run affected automated regression tests and check edge cases."

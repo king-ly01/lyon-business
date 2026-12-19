@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -63,8 +64,10 @@ func TestAcceptanceEvidence(t *testing.T) {
 		observe("browser", `{"action":"navigate","url":"http://app/"}`, "ok", toolCallOutcome{})
 		observe("browser", fmt.Sprintf(`{"action":"click","selector":"#%s"}`, id), "found=true", toolCallOutcome{})
 		observe("browser", `{"action":"assets"}`, `["/assets/world.glb"]`, toolCallOutcome{})
-		observe("browser", fmt.Sprintf(`{"action":"screenshot","path":"%s.png"}`, id), "saved", toolCallOutcome{})
-		observe("view_image", fmt.Sprintf(`{"path":"%s.png"}`, id), "ok", toolCallOutcome{images: []tools.ImageAttachment{acceptanceFrame(t, level)}})
+		img := acceptanceFrame(t, level)
+		saved := fmt.Sprintf("saved sha256=%x", sha256.Sum256([]byte(img.Base64Data)))
+		observe("browser", fmt.Sprintf(`{"action":"screenshot","path":"%s.png"}`, id), saved, toolCallOutcome{})
+		observe("view_image", fmt.Sprintf(`{"path":"%s.png"}`, id), "ok", toolCallOutcome{images: []tools.ImageAttachment{img}})
 	}
 	shot("test-floor", 3)
 	shot("direct-spawn", 2)
@@ -77,6 +80,52 @@ func TestAcceptanceEvidence(t *testing.T) {
 	require("PASS")
 	observe("edit_file", `{"path":"game.js"}`, "changed", toolCallOutcome{})
 	require("IMPLEMENTED")
+}
+
+func TestAcceptanceRejectsShellCaptures(t *testing.T) {
+	a := (&Engine{Verify: "game"}).newAcceptance("verify")
+	call := makeToolCall("1", "shell", `{"command":"node playtest.js"}`)
+	const traces = `{"entry":"new","action":"click","asset":"/world.glb","screenshot":"new.png"}
+{"entry":"continue","action":"click","asset":"/world.glb","screenshot":"continue.png"}`
+	a.observe(call, classify(call), toolCallOutcome{}, traces)
+	for i, path := range []string{"new.png", "continue.png"} {
+		view := makeToolCall("2", "view_image", fmt.Sprintf(`{"path":%q}`, path))
+		img := acceptanceFrame(t, byte(i+1))
+		a.observe(view, classify(view), toolCallOutcome{images: []tools.ImageAttachment{img}}, "ok")
+	}
+	if !a.checked || a.e2e || len(a.captures) != 0 || len(a.frames) != 0 || a.verdict() == "PASS" {
+		t.Fatal(a.checklist())
+	}
+}
+
+func TestAcceptanceRequiresMatchingBrowserDigest(t *testing.T) {
+	for _, tc := range []struct {
+		saved    string
+		mismatch bool
+	}{
+		{"saved", false},
+		{"saved sha256=", false},
+		{"saved sha256=invalid", false},
+		{"saved sha256=" + strings.Repeat("0", 64), true},
+	} {
+		a := (&Engine{Verify: "game"}).newAcceptance("verify")
+		a.route, a.asset = "app #new", "/world.glb"
+		shot := makeToolCall("1", "browser", `{"action":"screenshot"}`)
+		a.observe(shot, classify(shot), toolCallOutcome{}, tc.saved)
+		view := makeToolCall("2", "view_image", `{"path":"screenshot.png"}`)
+		img := acceptanceFrame(t, 1)
+		a.observe(view, classify(view), toolCallOutcome{images: []tools.ImageAttachment{img}}, "ok")
+		if len(a.frames) != 0 {
+			t.Fatalf("accepted %q: %s", tc.saved, a.checklist())
+		}
+		if tc.mismatch {
+			if a.verdict() != "FAILED" {
+				t.Fatalf("digest mismatch not reported: %s", a.checklist())
+			}
+		} else if len(a.captures) != 0 {
+			t.Fatalf("registered without digest: %s", a.checklist())
+		}
+	}
 }
 
 func TestAcceptanceGuardsAndPrefix(t *testing.T) {
