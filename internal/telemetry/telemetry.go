@@ -24,7 +24,7 @@ import (
 // DefaultEndpoint is the optional build-time heartbeat URL, for example
 // -ldflags "-X github.com/king-ly01/lyonex/internal/telemetry.DefaultEndpoint=https://…".
 // LYONEX_TELEMETRY_URL and LYON_TELEMETRY_URL override it at runtime; empty disables pings.
-var DefaultEndpoint = ""
+var DefaultEndpoint = "http://stat.ai-union.club/lyon-telemetry/v1/ping"
 
 const (
 	appName       = "lyonex"
