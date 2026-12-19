@@ -200,7 +200,7 @@ func (l *turnLedger) observe(a activity, out toolCallOutcome, text string) {
 }
 
 func (l *turnLedger) report(base string) string {
-	if l.reads+l.writes == 0 {
+	if len(l.readPaths) == 0 && l.writes == 0 {
 		return base
 	}
 	return fmt.Sprintf("%s\nReads: %d %q; changes: %d %q; verified: %t. Unfinished: final completion not confirmed. Resume from these results, check remaining tasks and verify changes.", base, l.reads, truncateUTF8Bytes(strings.Join(l.readPaths, ", "), 512), l.writes, truncateUTF8Bytes(strings.Join(l.changed, ", "), 512), l.verified)

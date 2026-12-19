@@ -88,6 +88,34 @@ func TestShellLedgerBudget(t *testing.T) {
 	}
 }
 
+func TestLedgerReport(t *testing.T) {
+	const base = "stop"
+	e := &Engine{}
+	l := e.newLedger(40)
+	for range 2 {
+		l.observe(activity{read: true}, toolCallOutcome{sig: "extension"}, "ok")
+	}
+	if got := l.report(base); got != base {
+		t.Errorf("pathless reads: got %q, want %q", got, base)
+	}
+
+	read := activity{read: true, paths: []string{"a.go"}}
+	l.observe(read, toolCallOutcome{failed: true}, "")
+	if got := l.report(base); got != base {
+		t.Errorf("failed read: got %q, want %q", got, base)
+	}
+	l.observe(read, toolCallOutcome{}, "content")
+	if got := l.report(base); !strings.Contains(got, `Reads: 4 "a.go"; changes: 0`) {
+		t.Errorf("successful read: %q", got)
+	}
+
+	l = e.newLedger(40)
+	l.observe(activity{write: true}, toolCallOutcome{}, "")
+	if got := l.report(base); !strings.Contains(got, "changes: 1") {
+		t.Errorf("pathless write: %q", got)
+	}
+}
+
 func TestLedgerStateAndReservations(t *testing.T) {
 	e := &Engine{Registry: tools.NewRegistry()}
 	e.Registry.Register(&tools.WriteFileTool{})
