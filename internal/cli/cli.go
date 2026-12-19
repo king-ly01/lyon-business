@@ -31,11 +31,12 @@ import (
 	"github.com/king-ly01/lyonex/internal/sharing"
 	"github.com/king-ly01/lyonex/internal/skills"
 	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyonex/internal/telemetry"
 	"github.com/king-ly01/lyonex/internal/tools"
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.9.0"
+const Version = "0.9.1"
 
 var newModelClient = model.NewClient
 
@@ -362,6 +363,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 	if done {
 		return code
 	}
+	telemetry.SpawnDailyPing(Version)
 
 	workspace, err := resolveWorkspace(opts.Workdir)
 	if err != nil {
