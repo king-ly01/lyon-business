@@ -143,7 +143,7 @@ func TestHybridDAGAgentApprovalAndTimeout(t *testing.T) {
 		t.Fatalf("unexpected r1: %+v", r1.Nodes)
 	}
 
-	if _, err := ApproveNode(dir, "hyb-1", "gate"); err != nil {
+	if _, err := ApproveNode(dir, "hyb-1", "gate", work); err != nil {
 		t.Fatalf("ApproveNode: %v", err)
 	}
 	r2, err := ExecuteOrResumeWithRunner(dir, "hyb-1", spec, work, sandbox.ModeOff, runner)
@@ -166,5 +166,40 @@ func TestHybridDAGAgentApprovalAndTimeout(t *testing.T) {
 	}
 	if rt.Nodes["slow"].Status != StatusFailed || !strings.Contains(rt.Nodes["slow"].Output, "timed out") {
 		t.Fatalf("expected timeout failure, got %+v", rt.Nodes["slow"])
+	}
+}
+
+func TestWorkflowRefusesCrossWorkspaceAndDrainsLargeOutput(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "runs")
+	wsA := t.TempDir()
+	wsB := t.TempDir()
+	spec := Spec{
+		Name: "ws-bound",
+		Nodes: []Node{
+			{ID: "gate", Kind: KindApproval, Description: "gate"},
+		},
+	}
+	if _, err := ExecuteOrResume(dir, "ws-1", spec, wsA, sandbox.ModeOff); err != nil {
+		t.Fatalf("r1: %v", err)
+	}
+	if _, err := ApproveNode(dir, "ws-1", "gate", wsB); err == nil {
+		t.Fatal("expected cross-workspace approve error")
+	}
+	if _, err := ExecuteOrResume(dir, "ws-1", spec, wsB, sandbox.ModeOff); err == nil {
+		t.Fatal("expected cross-workspace resume error")
+	}
+
+	bigSpec := Spec{
+		Name: "big-out",
+		Nodes: []Node{
+			{ID: "flood", Kind: KindShell, Command: `python3 -c 'print("A"*160000)'`, TimeoutSecs: 5},
+		},
+	}
+	r2, err := ExecuteOrResume(dir, "big-1", bigSpec, wsA, sandbox.ModeOff)
+	if err != nil {
+		t.Fatalf("big output run failed: %v", err)
+	}
+	if r2.Nodes["flood"].Status != StatusCompleted || !strings.HasSuffix(r2.Nodes["flood"].Output, "...[truncated]") {
+		t.Fatalf("unexpected big output node: %+v", r2.Nodes["flood"])
 	}
 }

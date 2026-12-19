@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/king-ly01/lyonex/internal/osport"
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
 
@@ -89,6 +90,39 @@ type RunState struct {
 }
 
 type AgentRunner func(node Node, renderedPrompt string) (string, error)
+
+type limitedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if rem := b.max - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			b.buf.Write(p[:rem])
+		} else {
+			b.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func canonicalWS(p string) string {
+	clean := filepath.Clean(strings.TrimSpace(p))
+	if real, err := filepath.EvalSymlinks(clean); err == nil {
+		return real
+	}
+	return clean
+}
 
 func WorkflowsRoot() string {
 	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
@@ -241,10 +275,14 @@ func ListRuns(dir string) []RunState {
 	return runs
 }
 
-func ApproveNode(dir, runID, nodeID string) (RunState, error) {
+func ApproveNode(dir, runID, nodeID, expectedCwd string) (RunState, error) {
 	st, err := LoadRun(dir, runID)
 	if err != nil {
 		return RunState{}, err
+	}
+	wantWS := canonicalWS(expectedCwd)
+	if st.Workspace != "" && canonicalWS(st.Workspace) != wantWS {
+		return RunState{}, fmt.Errorf("workflow %q belongs to workspace %q; refusing cross-workspace approve from %q", runID, st.Workspace, wantWS)
 	}
 	entry, ok := st.Nodes[nodeID]
 	if !ok {
@@ -309,7 +347,7 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 		state = RunState{
 			RunID:       runID,
 			Name:        spec.Name,
-			Workspace:   cwd,
+			Workspace:   canonicalWS(cwd),
 			SandboxMode: parsedMode,
 			Spec:        spec,
 			Nodes:       map[string]NodeRunState{},
@@ -325,8 +363,11 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 		effectiveMode = sandbox.Stricter(parsedMode, state.SandboxMode)
 	}
 	state.SandboxMode = effectiveMode
+	wantWS := canonicalWS(cwd)
 	if state.Workspace == "" {
-		state.Workspace = cwd
+		state.Workspace = wantWS
+	} else if canonicalWS(state.Workspace) != wantWS {
+		return RunState{}, fmt.Errorf("workflow %q belongs to workspace %q; refusing cross-workspace resume from %q", runID, state.Workspace, wantWS)
 	}
 
 	var mu sync.Mutex
@@ -427,9 +468,9 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 						}
 						cmd.Env = env
 
-						var outBuf bytes.Buffer
-						cmd.Stdout = &outBuf
-						cmd.Stderr = &outBuf
+						outBuf := &limitedBuffer{max: maxNodeOutputBytes + 1024}
+						cmd.Stdout = outBuf
+						cmd.Stderr = outBuf
 						if startErr := cmd.Start(); startErr != nil {
 							st = NodeRunState{
 								Status:    StatusFailed,
@@ -457,8 +498,14 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 									}
 								}
 							case <-ctx.Done():
-								_ = cmd.Process.Kill()
-								<-waitCh
+								if cmd.Process != nil {
+									_ = osport.Kill(cmd.Process.Pid)
+									_ = cmd.Process.Kill()
+								}
+								select {
+								case <-waitCh:
+								case <-time.After(500 * time.Millisecond):
+								}
 								st = NodeRunState{
 									Status:    StatusFailed,
 									Output:    fmt.Sprintf("workflow node timed out after %ds", timeoutSecs),

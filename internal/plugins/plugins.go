@@ -374,9 +374,25 @@ func RemovePlugin(root, name string) (bool, error) {
 		return false, nil
 	}
 	delete(lf.Plugins, safe)
-	_ = os.RemoveAll(filepath.Join(root, safe))
+	dest := filepath.Join(root, safe)
+	backup := filepath.Join(root, fmt.Sprintf(".removing-%s-%d", safe, time.Now().UnixNano()))
+	_, statErr := os.Stat(dest)
+	moved := statErr == nil
+	if moved {
+		if err := os.Rename(dest, backup); err != nil {
+			return false, err
+		}
+	}
 	if err := SaveLockfile(root, lf); err != nil {
+		if moved {
+			_ = os.Rename(backup, dest)
+		}
 		return false, err
+	}
+	if moved {
+		if err := os.RemoveAll(backup); err != nil {
+			return true, err
+		}
 	}
 	return true, nil
 }

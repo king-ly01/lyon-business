@@ -119,6 +119,21 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 			if err != nil {
 				return "", fmt.Errorf("delete file %q: %w", op.relPath, err)
 			}
+			if len(op.hunks) > 0 {
+				var expectedLines []string
+				for _, h := range op.hunks {
+					for _, hl := range h.lines {
+						if hl.prefix == '-' || hl.prefix == ' ' {
+							expectedLines = append(expectedLines, hl.text)
+						}
+					}
+				}
+				actualNorm := strings.TrimSuffix(strings.ReplaceAll(string(orig), "\r\n", "\n"), "\n")
+				expectedNorm := strings.Join(expectedLines, "\n")
+				if actualNorm != expectedNorm {
+					return "", fmt.Errorf("delete file %q: content mismatch (file was modified locally)", op.relPath)
+				}
+			}
 			pc.hadOriginal = true
 			pc.origContent = orig
 			pc.origPerm = perm
@@ -327,7 +342,7 @@ func parseUnifiedPatch(patch string) ([]filePatchOp, error) {
 			}
 			ops = append(ops, filePatchOp{kind: opAdd, relPath: newPath, addLines: addLines})
 		case newPath == "/dev/null" && oldPath != "/dev/null":
-			ops = append(ops, filePatchOp{kind: opDelete, relPath: oldPath})
+			ops = append(ops, filePatchOp{kind: opDelete, relPath: oldPath, hunks: hunks})
 		default:
 			ops = append(ops, filePatchOp{kind: opUpdate, relPath: newPath, hunks: hunks})
 		}

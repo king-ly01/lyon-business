@@ -1649,6 +1649,7 @@ func (a *app) cmdResume(arg string) {
 	a.engine.StoreRevision = rev
 	a.engine.ReadOnlyHistory = link != nil && link.Mode == sharing.ModeClient
 	a.undoStack, a.redoStack = nil, nil
+	a.engine.Todos = tools.NewTodoStore()
 	if a.perms != nil {
 		a.perms.SetSessionID(meta.ID)
 	}

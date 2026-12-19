@@ -735,7 +735,7 @@ func (a *app) cmdWorkflow(arg string) error {
 		if len(ap) < 2 {
 			return errors.New("usage: /workflow approve <run_id> <node_id>")
 		}
-		approved, err := workflow.ApproveNode(dir, ap[0], ap[1])
+		approved, err := workflow.ApproveNode(dir, ap[0], ap[1], a.workspace)
 		if err != nil {
 			return err
 		}
