@@ -571,8 +571,8 @@ func TestClientHTTPSessionAndHeaders(t *testing.T) {
 			if err := json.Unmarshal(reqs[0].msg.Params, &init); err != nil {
 				t.Fatalf("parse initialize params: %v", err)
 			}
-			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyonex" || init.ClientInfo.Version != "0.8.5" {
-				t.Errorf("initialize params = %+v, want protocolVersion, lyonex and version 0.8.5", init)
+			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyonex" || init.ClientInfo.Version != "0.9.0" {
+				t.Errorf("initialize params = %+v, want protocolVersion, lyonex and version 0.9.0", init)
 			}
 		})
 	}

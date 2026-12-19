@@ -35,7 +35,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.8.5"
+const Version = "0.9.0"
 
 var newModelClient = model.NewClient
 
@@ -62,6 +62,9 @@ type cliOptions struct {
 	Workdir      string
 	OutputFormat string
 	JSONOutput   bool
+	MaxSteps     int
+	MaxToolCalls int
+	ListModels   bool
 }
 
 type app struct {
@@ -521,6 +524,9 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.StringVar(&opts.Workdir, "workdir", "", "workspace directory")
 	fs.StringVar(&opts.OutputFormat, "output-format", "text", "headless output format (text, json, stream-json)")
 	fs.BoolVar(&opts.JSONOutput, "json", false, "alias for --output-format stream-json")
+	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "override max agent steps per turn (up to 512)")
+	fs.IntVar(&opts.MaxToolCalls, "max-tool-calls", 0, "override max tool calls per turn (up to 2000)")
+	fs.BoolVar(&opts.ListModels, "list-models", false, "list configured and cached models non-interactively and exit")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -561,6 +567,26 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	}
 	if opts.Version {
 		fmt.Fprintf(stdout, "Lyonex %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
+		return opts, 0, true
+	}
+	if opts.ListModels {
+		cfg, _ := config.LoadProfiles()
+		cache, _ := config.LoadModelCache()
+		if cfg == nil || len(cfg.Profiles) == 0 {
+			fmt.Fprintln(stdout, "(no configured profiles; run /connect to add a provider)")
+			return opts, 0, true
+		}
+		for _, prof := range cfg.Profiles {
+			name := prof.Name
+			fmt.Fprintf(stdout, "%s\t(%s)\t%s\n", prof.Model, name, prof.BaseURL)
+			if cache != nil {
+				for _, m := range cache.ModelsForEndpoint(prof.BaseURL) {
+					if m.ID != prof.Model {
+						fmt.Fprintf(stdout, "%s\t(%s/%s)\t%s\n", m.ID, name, m.ID, prof.BaseURL)
+					}
+				}
+			}
+		}
 		return opts, 0, true
 	}
 	if opts.Help {

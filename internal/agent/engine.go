@@ -877,12 +877,18 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	}
 
 	maxSteps := MaxSteps
-	if e.MaxStepOverride > 0 && e.MaxStepOverride < maxSteps {
+	if e.MaxStepOverride > 0 {
 		maxSteps = e.MaxStepOverride
+		if maxSteps > 512 {
+			maxSteps = 512
+		}
 	}
 	maxToolCalls := MaxTurnToolCalls
-	if e.MaxToolCallsOverride > 0 && e.MaxToolCallsOverride < maxToolCalls {
+	if e.MaxToolCallsOverride > 0 {
 		maxToolCalls = e.MaxToolCallsOverride
+		if maxToolCalls > 2000 {
+			maxToolCalls = 2000
+		}
 	}
 	toolCallsUsed := 0
 	breaker := newCircuitBreakerState()
@@ -891,6 +897,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	guardedEmpty := false
 	guardedShellFail := false
 	guardedPendingTasks := false
+	guardedNarratedShell := false
 
 	if e.HooksManager != nil {
 		if _, err := e.HooksManager.RunLifecycle(ctx, hooks.EventUserPromptSubmit, map[string]any{
@@ -1059,6 +1066,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				} else if wroteCode && len(failedChecks) > 0 && !guardedShellFail {
 					guardedShellFail = true
 					guardMsg = "Your last shell verification failed after modifying code. Fix the issue and re-run verification before finishing, or clearly report an external blocker."
+				} else if toolCallsUsed == 0 && !guardedNarratedShell && (strings.Contains(resp.Content, "```shell") || strings.Contains(resp.Content, "```bash") || strings.Contains(resp.Content, "```sh\n")) {
+					guardedNarratedShell = true
+					guardMsg = "You wrote shell commands as markdown text instead of invoking tool calls. Do NOT print code blocks of commands you intend to run—invoke the actual tools now and complete the task."
 				}
 				if guardMsg == "" && !guardedPendingTasks {
 					for _, item := range e.Todos.List() {
