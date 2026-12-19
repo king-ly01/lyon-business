@@ -1,6 +1,12 @@
 # Lyonex
 
-Lyonex 0.6.2 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
+Lyonex 0.10.0 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
+
+**Upcoming usage (Rust Lyon 0.24 port)**
+
+- Set the read-call budget with `lyonex --max-read-calls 0` and the MCP tool timeout with `LYON_MCP_TOOL_TIMEOUT`.
+- Run `lyonex --list-models --probe` to check model availability. Use `--fallback-model <model>` to select a backup model.
+- After an interruption, verify which file changes and external actions already took effect before running `lyonex --continue` to avoid repeating them.
 
 Shell isolation: Linux uses Landlock, macOS uses sandbox-exec when available. On Windows, restricted shell commands are refused; native file operations remain available. Chromium requires its normal browser sandbox. New hook events: pre_approval (can veto, never grant), tool_error (metadata only). Use grep_search with symbol=true for declarations and references or web_search with site:domain keywords for scoped results.
 
