@@ -22,6 +22,13 @@ func Open(path string) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(fd), path), nil
 }
-func Group(cmd *exec.Cmd)            { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
-func Kill(pid int) error             { return syscall.Kill(-pid, syscall.SIGKILL) }
-func Shell(command string) *exec.Cmd { return exec.Command("/bin/sh", "-c", command) }
+func Group(cmd *exec.Cmd) { cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} }
+func Kill(pid int) error  { return syscall.Kill(-pid, syscall.SIGKILL) }
+func Shell(command string) *exec.Cmd {
+	for _, path := range []string{"/bin/bash", "/usr/bin/bash"} {
+		if _, err := exec.LookPath(path); err == nil {
+			return exec.Command(path, "--noprofile", "--norc", "-c", "umask 022; set -o pipefail; "+command)
+		}
+	}
+	return exec.Command("/bin/sh", "-c", "umask 022; "+command)
+}

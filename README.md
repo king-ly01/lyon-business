@@ -2,11 +2,16 @@
 
 Lyonex 0.10.0 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
 
-**Upcoming usage (Rust Lyon 0.24 port)**
+**Usage in Lyonex 0.10.0**
 
-- Set the read-call budget with `lyonex --max-read-calls 0` and the MCP tool timeout with `LYON_MCP_TOOL_TIMEOUT`.
-- Run `lyonex --list-models --probe` to check model availability. Use `--fallback-model <model>` to select a backup model.
-- After an interruption, verify which file changes and external actions already took effect before running `lyonex --continue` to avoid repeating them.
+- Run `lyonex --resume ID -p "continue"` to resume a specific session or `lyonex --continue -p "continue"` to resume the most recently updated one. After an interruption, check which file changes and external actions already took effect to avoid repeating them.
+- `--max-read-calls 0` removes the exploration call limit. It grants no additional permissions.
+- Run `lyonex --list-models --probe` to check availability. Probe requests may incur charges. Lyonex caches results for 24 hours.
+- With `-p`, use `--fallback-model a,b` to try model IDs `a` then `b` on the same endpoint.
+- `LYON_MAX_THINK_SECS` limits thinking time to 120 seconds by default. Set it to `0` to disable the limit.
+- `LYON_MCP_TOOL_TIMEOUT` sets a global timeout in seconds and overrides each MCP server’s `tool_timeout_secs`. If neither is set, media tools default to 300 seconds and other tools to 120 seconds.
+- In `profiles.json`, set `env` for environment variables and `tmpdir` for the temporary directory, globally or per profile.
+- Lyonex stores workspace notes in `.lyonex/notes.md`. Set `LYON_NO_NOTES=1` to disable them.
 
 Shell isolation: Linux uses Landlock, macOS uses sandbox-exec when available. On Windows, restricted shell commands are refused; native file operations remain available. Chromium requires its normal browser sandbox. New hook events: pre_approval (can veto, never grant), tool_error (metadata only). Use grep_search with symbol=true for declarations and references or web_search with site:domain keywords for scoped results.
 

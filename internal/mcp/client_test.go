@@ -674,3 +674,24 @@ func TestClientConcurrentHTTPStreams(t *testing.T) {
 		t.Errorf("unexpected request IDs: %v", seen)
 	}
 }
+
+func TestToolTimeoutPrecedence(t *testing.T) {
+	t.Setenv("LYON_MCP_TOOL_TIMEOUT", "")
+	c := &Client{}
+	for _, name := range []string{"make_IMAGE", "video", "audio", "render", "generate"} {
+		if c.toolTimeout(name) != 300*time.Second {
+			t.Error(name)
+		}
+	}
+	if c.toolTimeout("lookup") != 120*time.Second {
+		t.Fatal("default")
+	}
+	c.toolTimeoutSecs = 7
+	if c.toolTimeout("video") != 7*time.Second {
+		t.Fatal("server")
+	}
+	t.Setenv("LYON_MCP_TOOL_TIMEOUT", "11")
+	if c.toolTimeout("video") != 11*time.Second {
+		t.Fatal("global")
+	}
+}

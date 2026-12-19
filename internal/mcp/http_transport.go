@@ -65,7 +65,7 @@ func newHTTPTransportWithOptions(cfg config.MCPServerConfig, opts StartOptions) 
 		rt = dt.Clone()
 	}
 	h := &httpTransport{
-		client:  http.Client{Transport: rt, Timeout: 5 * time.Minute},
+		client:  http.Client{Transport: rt},
 		url:     u.String(),
 		headers: make(http.Header),
 	}
@@ -106,9 +106,7 @@ func (h *httpTransport) request(ctx context.Context, method string, params any) 
 	return h.post(ctx, method, params, true)
 }
 
-func (h *httpTransport) notify(method string, params any) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+func (h *httpTransport) notify(ctx context.Context, method string, params any) error {
 	_, err := h.post(ctx, method, params, false)
 	return err
 }

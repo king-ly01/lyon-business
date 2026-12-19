@@ -164,6 +164,18 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 	if err != nil {
 		return RichOutput{}, fmt.Errorf("build sandbox shell: %w", err)
 	}
+	var tm *TaskManager
+	var session string
+	if env != nil {
+		tm, session = env.Tasks, env.SessionID
+	}
+	if tm == nil {
+		tm = NewTaskManager()
+		defer tm.cleanupTemps()
+	}
+	if err := tm.configureShell(cmd, session, mode); err != nil {
+		return RichOutput{}, err
+	}
 	cmd.WaitDelay = shellWaitDelay
 
 	outBuf := newBoundedBuffer(maxShellOutputBytes)
@@ -266,6 +278,7 @@ type TaskManager struct {
 	mu        sync.Mutex
 	nextID    int
 	sessionID string
+	temps     map[tempKey]ownedTemp
 	// active counts tasks in TaskRunning. Lock order is always tm.mu before bt.mu, so
 	// a slot is reserved before spawn and released exactly once when a task leaves
 	// TaskRunning, whichever of Kill or wait gets there first.
@@ -329,6 +342,9 @@ func (tm *TaskManager) StartWithSession(workDir, sessionID, command string, mode
 	}
 	cmd, err := sandbox.BuildShellCommand(mode, workDir, command)
 	if err != nil {
+		return nil, err
+	}
+	if err := tm.configureShell(cmd, sessionID, mode); err != nil {
 		return nil, err
 	}
 	cmd.WaitDelay = shellWaitDelay
@@ -507,6 +523,7 @@ func (tm *TaskManager) Kill(id string) error {
 }
 
 func (tm *TaskManager) KillAll() {
+	defer tm.cleanupTemps()
 	for _, s := range tm.List() {
 		if s.Status == TaskRunning {
 			_ = tm.Kill(s.ID)

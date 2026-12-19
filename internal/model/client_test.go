@@ -189,3 +189,15 @@ func TestRetryTransientAndQuotaNoRetry(t *testing.T) {
 		t.Errorf("quota error advice should mention /models, got %q", qErr.Error())
 	}
 }
+
+func TestFallbackEligibility(t *testing.T) {
+	for _, tc := range []struct {
+		status  int
+		message string
+		want    bool
+	}{{400, "invalid parameter", false}, {400, "quota exceeded", true}, {429, "", true}, {503, "", true}, {401, "", false}} {
+		if limited(&APIError{StatusCode: tc.status, Message: tc.message}) != tc.want {
+			t.Errorf("%+v", tc)
+		}
+	}
+}

@@ -22,8 +22,8 @@ import (
 )
 
 const (
-	maxReadBytes = 256 * 1024
-	maxReadLines = 800
+	maxReadBytes     = 256 * 1024
+	outlineThreshold = 400
 )
 
 // --- read_file ---
@@ -68,13 +68,14 @@ var _ RichTool = (*ReadFileTool)(nil)
 func (t *ReadFileTool) Name() string                       { return "read_file" }
 func (t *ReadFileTool) Capability() permissions.Capability { return permissions.CapRead }
 func (t *ReadFileTool) Description() string {
-	return "Read a workspace file, or a file inside the global skill directories. Text files always include 1-indexed line numbers, even when start_line and end_line are omitted. Local images (.png, .jpg, .jpeg, .webp, .gif, up to 4 MiB) are returned directly as multimodal visual input."
+	return "Read a workspace file, or a file inside the global skill directories. Text files always include 1-indexed line numbers, even when start_line and end_line are omitted. Over 400 lines: defaults to an outline (first 60 lines and up to 200 declarations). Use full=true or a line range. Local images (.png, .jpg, .jpeg, .webp, .gif, up to 4 MiB) are returned directly as multimodal visual input."
 }
 func (t *ReadFileTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
 			"path": {"type": "string", "description": "File path relative to the workspace, or a file inside the global skill directories."},
+			"full": {"type":"boolean"},
 			"start_line": {"type": "integer", "description": "1-indexed start line (inclusive)."},
 			"end_line": {"type": "integer", "description": "1-indexed end line (inclusive)."}
 		},
@@ -88,6 +89,7 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 	}
 	var args struct {
 		Path      string `json:"path"`
+		Full      bool   `json:"full"`
 		StartLine int    `json:"start_line"`
 		EndLine   int    `json:"end_line"`
 	}
@@ -125,9 +127,9 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
 
-	var out strings.Builder
-	lineNum := 0
-	shown := 0
+	outline := !args.Full && args.StartLine == 0 && end == 0
+	var out, head, declarations strings.Builder
+	lineNum, shown, nDecl := 0, 0, 0
 	truncated := false
 	for scanner.Scan() {
 		lineNum++
@@ -137,18 +139,35 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 		if end > 0 && lineNum > end {
 			break
 		}
-		if shown >= maxReadLines || out.Len() >= maxReadBytes {
+		if outline {
+			if lineNum <= 60 {
+				fmt.Fprintf(&head, "%d: %s\n", lineNum, clipLine(scanner.Text(), 1024))
+			} else if nDecl < 200 && outlineDecl.Match(scanner.Bytes()) {
+				fmt.Fprintf(&declarations, "%d: %s\n", lineNum, clipLine(scanner.Text(), 768))
+				nDecl++
+			}
+			if lineNum > outlineThreshold {
+				continue
+			}
+		}
+		if truncated || out.Len()+len(scanner.Bytes())+12 > maxReadBytes {
 			truncated = true
+			if outline {
+				continue
+			}
 			break
 		}
 		fmt.Fprintf(&out, "%d: %s\n", lineNum, scanner.Text())
 		shown++
 	}
+	if outline && lineNum > outlineThreshold && scanner.Err() == nil {
+		return RichOutput{Text: fmt.Sprintf("Outline: %d lines (use full=true or start_line/end_line)\nFirst 60 lines:\n%sDeclarations and headings:\n%s", lineNum, head.String(), declarations.String())}, nil
+	}
 	if err := scanner.Err(); err != nil {
 		return RichOutput{}, err
 	}
 	if truncated {
-		fmt.Fprintf(&out, "... (truncated at line %d; pass start_line/end_line to read more)\n", lineNum)
+		fmt.Fprintf(&out, "... (truncated at line %d; pass start_line/end_line to read more)\n", start+shown)
 	}
 	if shown == 0 {
 		return RichOutput{Text: "(empty or out of range)"}, nil
@@ -315,13 +334,14 @@ type EditFileTool struct{}
 func (t *EditFileTool) Name() string                       { return "edit_file" }
 func (t *EditFileTool) Capability() permissions.Capability { return permissions.CapWrite }
 func (t *EditFileTool) Description() string {
-	return "Edit an existing file using exact text replacement (single target/replacement or edits array)."
+	return "Replace a unique target or apply edits in order (unique whitespace fallback). Alternatively replace whole lines start_line through end_line inclusive, optionally verifying target. Do not combine a range with edits."
 }
 func (t *EditFileTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
 			"path": {"type": "string", "description": "File path relative to workspace."},
+			"start_line":{"type":"integer","minimum":1}, "end_line":{"type":"integer","minimum":1},
 			"target": {"type": "string", "description": "Exact text to replace."},
 			"replacement": {"type": "string", "description": "Replacement text."},
 			"edits": {
@@ -348,21 +368,29 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	}
 	var args struct {
 		Path        string     `json:"path"`
-		Target      string     `json:"target"`
-		Replacement string     `json:"replacement"`
+		Target      *string    `json:"target"`
+		Replacement *string    `json:"replacement"`
+		Start       *int       `json:"start_line"`
+		End         *int       `json:"end_line"`
 		Edits       []editPair `json:"edits"`
 	}
 	if err := decodeArgs(raw, &args); err != nil {
 		return "", err
 	}
 	edits := args.Edits
-	if len(edits) == 0 {
-		if args.Target == "" {
-			return "", errors.New("either target or edits must be provided")
+	if args.Start != nil || args.End != nil {
+		if args.Start == nil || *args.Start < 1 || edits != nil || args.Replacement == nil {
+			return "", errors.New("line range requires positive start_line and replacement, without edits")
 		}
-		edits = []editPair{{Target: args.Target, Replacement: args.Replacement}}
+		if args.End == nil {
+			args.End = args.Start
+		}
+	} else if len(edits) == 0 {
+		if args.Target == nil || args.Replacement == nil {
+			return "", errors.New("target and replacement or edits required")
+		}
+		edits = []editPair{{*args.Target, *args.Replacement}}
 	}
-
 	p, err := ResolveSafePath(env.Workspace, args.Path)
 	if err != nil {
 		return "", err
@@ -383,39 +411,40 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	}
 
 	content := string(origBytes)
-	// Validate all targets exist (exact or unique indentation-normalized match) before applying any edit
-	resolvedTargets := make([]string, len(edits))
-	resolvedReplacements := make([]string, len(edits))
+	count := len(edits)
+	note := ""
+	if args.Start != nil {
+		content, err = replaceLines(content, *args.Start, *args.End, args.Target, *args.Replacement)
+		if err != nil {
+			return "", err
+		}
+		count = 1
+	}
 	for i, e := range edits {
 		if e.Target == "" {
 			return "", fmt.Errorf("edit[%d]: empty target", i)
 		}
-		if strings.Contains(content, e.Target) {
-			resolvedTargets[i] = e.Target
-			resolvedReplacements[i] = e.Replacement
-			continue
+		pos := strings.Index(content, e.Target)
+		target, replacement := e.Target, e.Replacement
+		if pos >= 0 {
+			if strings.Contains(content[pos+1:], target) {
+				return "", fmt.Errorf("edit[%d]: ambiguous target; %s", i, nearestLineHint(content, target))
+			}
+		} else {
+			var ok bool
+			pos, target, ok = fuzzyBlock(content, target)
+			if !ok {
+				return "", fmt.Errorf("edit[%d]: target not found in %s or ambiguous; %s", i, args.Path, nearestLineHint(content, e.Target))
+			}
+			replacement = reindentReplacement(target, e.Target, replacement)
+			note = " (whitespace-normalized match)"
 		}
-		if matched, ok := fuzzyIndentMatch(content, e.Target); ok {
-			resolvedTargets[i] = matched
-			resolvedReplacements[i] = reindentReplacement(matched, e.Target, e.Replacement)
-			continue
-		}
-		if hint := nearestLineHint(content, e.Target); hint != "" {
-			return "", fmt.Errorf("edit[%d]: target not found in %s; %s", i, args.Path, hint)
-		}
-		return "", fmt.Errorf("edit[%d]: target not found in %s", i, args.Path)
+		content = content[:pos] + replacement + content[pos+len(target):]
 	}
-	totalReplacements := 0
-	for i := range edits {
-		count := strings.Count(content, resolvedTargets[i])
-		content = strings.ReplaceAll(content, resolvedTargets[i], resolvedReplacements[i])
-		totalReplacements += count
-	}
-
 	if err := AtomicWriteFile(p, []byte(content), info.Mode().Perm()); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("applied %d edit(s) (%d replacement(s)) to %s", len(edits), totalReplacements, args.Path), nil
+	return fmt.Sprintf("applied %d edit(s) (%d replacement(s)) to %s", count, count, args.Path) + note, nil
 }
 
 // --- list_dir ---
@@ -609,8 +638,13 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	}
 
 	var out strings.Builder
+	if args.Symbol {
+		out.WriteString("Declarations:\n")
+	}
 	hits := 0
-	const maxHits = 100
+	const maxHits = 200
+	counts := map[string]int{}
+	shown, clipped := 0, 0
 
 	searchFile := func(fullPath string) {
 		f, err := OpenReadNoFollow(fullPath)
@@ -624,7 +658,7 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		}
 		rel, _ := filepath.Rel(env.Workspace, fullPath)
 		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024+1)
 		lineNum := 0
 		for scanner.Scan() {
 			lineNum++
@@ -641,18 +675,21 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 				matched = strings.Contains(line, needle)
 			}
 			if matched {
+				hits++
+				counts[rel]++
+				if shown >= maxHits || len(counts) > 50 {
+					continue
+				}
 				dst := &out
 				if args.Symbol && !decl.MatchString(line) {
 					dst = &refs
-					if refs.Len() >= 8192 {
-						continue
-					}
 				}
-				fmt.Fprintf(dst, "%s:%d: %s\n", rel, lineNum, line)
-				hits++
-				if hits >= maxHits {
-					return
+				short := clipLine(line, 300)
+				if short != line {
+					clipped++
 				}
+				fmt.Fprintf(dst, "%s:%d: %s\n", rel, lineNum, short)
+				shown++
 			}
 		}
 	}
@@ -665,7 +702,7 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		searchFile(root)
 	} else {
 		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, werr error) error {
-			if ctx.Err() != nil || hits >= maxHits {
+			if ctx.Err() != nil {
 				return filepath.SkipAll
 			}
 			if werr != nil || d.Type()&os.ModeSymlink != 0 {
@@ -684,55 +721,29 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	}
 
 	if args.Symbol && hits > 0 {
-		return "Declarations:\n" + out.String() + "References:\n" + refs.String(), nil
+		out.WriteString("References:\n" + refs.String())
 	}
 	if hits == 0 {
 		return "(no matches)", nil
 	}
-	if hits >= maxHits {
-		fmt.Fprintf(&out, "... (capped at %d matches)\n", maxHits)
+	if hits > shown || clipped > 0 {
+		files := make([]string, 0, len(counts))
+		for f := range counts {
+			files = append(files, f)
+		}
+		sort.Slice(files, func(i, j int) bool {
+			a, b := files[i], files[j]
+			if counts[a] == counts[b] {
+				return a < b
+			}
+			return counts[a] > counts[b]
+		})
+		fmt.Fprintf(&out, "... truncated: %d matches in %d files; shown %d, omitted %d, clipped %d lines. Top 20 files:\n", hits, len(files), shown, hits-shown, clipped)
+		for _, f := range files[:min(len(files), 20)] {
+			fmt.Fprintf(&out, "%s: %d\n", f, counts[f])
+		}
 	}
 	return out.String(), nil
-}
-
-// fuzzyIndentMatch finds a unique line-aligned block in content whose trimmed lines
-// match target's trimmed lines. Returns ("", false) if 0 or >1 matches exist.
-func fuzzyIndentMatch(content, target string) (string, bool) {
-	tLines := strings.Split(target, "\n")
-	nonEmpty := false
-	for _, l := range tLines {
-		if strings.TrimSpace(l) != "" {
-			nonEmpty = true
-			break
-		}
-	}
-	if !nonEmpty {
-		return "", false
-	}
-	cLines := strings.Split(content, "\n")
-	if len(tLines) > len(cLines) {
-		return "", false
-	}
-	matchStart := -1
-	for i := 0; i <= len(cLines)-len(tLines); i++ {
-		ok := true
-		for j, tl := range tLines {
-			if strings.TrimSpace(cLines[i+j]) != strings.TrimSpace(tl) {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			if matchStart != -1 {
-				return "", false // ambiguous
-			}
-			matchStart = i
-		}
-	}
-	if matchStart == -1 {
-		return "", false
-	}
-	return strings.Join(cLines[matchStart:matchStart+len(tLines)], "\n"), true
 }
 
 func leadingIndent(line string) string {
@@ -768,49 +779,4 @@ func reindentReplacement(matched, target, replacement string) string {
 		}
 	}
 	return strings.Join(rLines, "\n")
-}
-
-func nearestLineHint(content, target string) string {
-	firstLine := target
-	if idx := strings.IndexByte(firstLine, '\n'); idx >= 0 {
-		firstLine = firstLine[:idx]
-	}
-	needle := strings.TrimSpace(firstLine)
-	if needle == "" {
-		return ""
-	}
-	tokens := strings.Fields(needle)
-	bestScore, bestLineNo := 0, 0
-	bestLine := ""
-	for i, line := range strings.Split(content, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		score := 0
-		switch {
-		case trimmed == needle:
-			score = 1000
-		case strings.Contains(trimmed, needle) || strings.Contains(needle, trimmed):
-			score = 500
-		default:
-			for _, tok := range tokens {
-				if len(tok) >= 3 && strings.Contains(trimmed, tok) {
-					score += 10
-				}
-			}
-		}
-		if score > bestScore {
-			bestScore = score
-			bestLineNo = i + 1
-			bestLine = line
-		}
-	}
-	if bestScore == 0 {
-		return ""
-	}
-	if len(bestLine) > 100 {
-		bestLine = bestLine[:100]
-	}
-	return fmt.Sprintf("nearest line L%d: %q (check exact indentation/whitespace or read_file around line %d)", bestLineNo, bestLine, bestLineNo)
 }

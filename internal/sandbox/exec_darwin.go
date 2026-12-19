@@ -12,7 +12,7 @@ const seatbelt = "/usr/bin/sandbox-exec"
 
 func DetectABI() (int, error) { _, err := os.Stat(seatbelt); return 0, err }
 func Supported() bool         { _, err := DetectABI(); return err == nil }
-func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {
 		return nil, err
@@ -33,7 +33,7 @@ func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 		if mode == ModeWorkspaceWrite {
 			profile += `(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp"))`
 		}
-		cmd = exec.Command(seatbelt, "-D", "ROOT="+root, "-p", profile, "/bin/sh", "-c", command)
+		cmd = exec.Command(seatbelt, append([]string{"-D", "ROOT=" + root, "-p", profile}, cmd.Args...)...)
 	}
 	cmd.Dir = workspace
 	osport.Group(cmd)

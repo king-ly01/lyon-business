@@ -1,0 +1,206 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/model"
+)
+
+type probeResult struct {
+	Status  string    `json:"status,omitempty"`
+	Checked time.Time `json:"checked_at"`
+}
+
+type listedModel struct {
+	Profile string `json:"profile"`
+	Model   string `json:"model"`
+	BaseURL string `json:"base_url"`
+	Status  string `json:"status,omitempty"`
+	Cached  bool   `json:"cached,omitempty"`
+	profile config.Profile
+}
+
+func (m listedModel) key() string {
+	return strings.Join([]string{m.Profile, m.BaseURL, m.profile.API, m.Model}, "\x00")
+}
+
+func configuredModels(profiles []config.Profile) []listedModel {
+	cache, _ := config.LoadModelCache()
+	rows := []listedModel{}
+	for _, p := range profiles {
+		ids := append([]string{p.Model}, p.Fallback...)
+		for _, entry := range cache.ModelsForEndpoint(p.BaseURL) {
+			ids = append(ids, entry.ID)
+		}
+		seen := map[string]bool{}
+		for _, id := range ids {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			rows = append(rows, listedModel{Profile: p.Name, Model: id, BaseURL: p.BaseURL, profile: p})
+		}
+	}
+	return rows
+}
+
+func printModels(opts cliOptions, out, stderr io.Writer) int {
+	cfg, err := config.LoadProfiles()
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	rows := configuredModels(cfg.Profiles)
+	if opts.Probe {
+		probeModels(rows, stderr)
+	}
+	if opts.JSONOutput || opts.OutputFormat == "json" || opts.OutputFormat == "stream-json" {
+		if err := json.NewEncoder(out).Encode(rows); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
+	if len(rows) == 0 {
+		fmt.Fprintln(out, "(no configured profiles; run /connect to add a provider)")
+	}
+	for _, m := range rows {
+		name := m.Profile
+		if m.Model != m.profile.Model {
+			name += "/" + m.Model
+		}
+		fmt.Fprintf(out, "%s\t(%s)\t%s", m.Model, name, m.BaseURL)
+		if opts.Probe {
+			fmt.Fprintf(out, "\t%s", m.Status)
+			if m.Cached {
+				fmt.Fprint(out, " (cached)")
+			}
+		}
+		fmt.Fprintln(out)
+	}
+	return 0
+}
+
+func readProbes(path string) map[string]probeResult {
+	data, _ := os.ReadFile(path)
+	var cache map[string]probeResult
+	if json.Unmarshal(data, &cache) != nil || cache == nil {
+		return map[string]probeResult{}
+	}
+	for k, v := range cache {
+		if age := time.Since(v.Checked); age < 0 || age >= 24*time.Hour {
+			delete(cache, k)
+		}
+	}
+	return cache
+}
+func probePath() string {
+	dir, err := config.ConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "model-probes.json")
+}
+func probeModels(rows []listedModel, stderr io.Writer) {
+	path := probePath()
+	cache := readProbes(path)
+	jobs := make(chan *listedModel)
+	var wg sync.WaitGroup
+	for i := 0; i < min(4, len(rows)); i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for row := range jobs {
+				row.Status = probeOne(*row)
+			}
+		}()
+	}
+	dirty := false
+	for i := range rows {
+		row := &rows[i]
+		if result, ok := cache[row.key()]; ok {
+			row.Status = result.Status
+			row.Cached = true
+			continue
+		}
+		dirty = true
+		jobs <- row
+	}
+	close(jobs)
+	wg.Wait()
+	if !dirty || path == "" {
+		return
+	}
+	err := config.WithTargetLock(path, func() error {
+		current := readProbes(path)
+		for _, row := range rows {
+			if !row.Cached {
+				current[row.key()] = probeResult{Status: row.Status, Checked: time.Now()}
+			}
+		}
+		data, err := json.Marshal(current)
+		if err != nil {
+			return err
+		}
+		return config.WriteFileSecureUnlocked(path, data)
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "warning: cache model probes: %v\n", err)
+	}
+}
+func probeOne(row listedModel) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	client := (&app{lang: "en"}).clientFor(row.profile).CloneWithMaxRetries(0)
+	err := client.Probe(ctx, row.Model)
+	if err == nil {
+		return "ok"
+	}
+	if ctx.Err() != nil {
+		return "timeout"
+	}
+	var api *model.APIError
+	var quota *model.QuotaError
+	if errors.As(err, &quota) {
+		return "quota"
+	}
+	if errors.As(err, &api) {
+		return fmt.Sprintf("http_%d", api.StatusCode)
+	}
+	return "error"
+}
+func suggestAlternative(w io.Writer, p config.Profile, fallback []string) {
+	p.Fallback = fallback
+	cache := readProbes(probePath())
+	candidate := ""
+	for _, row := range configuredModels([]config.Profile{p}) {
+		if row.Model == p.Model {
+			continue
+		}
+		if result, ok := cache[row.key()]; ok {
+			if result.Status == "ok" {
+				candidate = row.Model
+				break
+			}
+			continue
+		}
+		if candidate == "" {
+			candidate = row.Model
+		}
+	}
+	if candidate != "" {
+		fmt.Fprintf(w, "Try --model %s. ", candidate)
+	}
+	fmt.Fprintln(w, "Check quota and authentication, or find another model with lyonex --list-models --probe.")
+}

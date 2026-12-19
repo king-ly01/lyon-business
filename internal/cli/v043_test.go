@@ -644,8 +644,21 @@ func TestV043HeadlessUsageNewlineAndEffortFlag(t *testing.T) {
 		if stdout.String() != "answer\n" {
 			t.Fatalf("stdout = %q, want %q", stdout.String(), "answer\n")
 		}
-		if !strings.HasPrefix(stderr.String(), "\n⛁ Tokens: 10 prompt, 5 completion, 15 total\n") {
-			t.Fatalf("stderr missing leading newline before usage: %q", stderr.String())
+		st, err := store.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessions, err := st.List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sessions) != 1 || sessions[0].ID == "" {
+			t.Fatalf("want one new session with a nonempty ID, got %+v", sessions)
+		}
+		id := sessions[0].ID
+		wantStderr := fmt.Sprintf("Session ID: %s · Resume: lyonex --resume %s -p \"continue\"\n\n⛁ Tokens: 10 prompt, 5 completion, 15 total\n", id, id)
+		if got := stderr.String(); got != wantStderr {
+			t.Fatalf("stderr = %q, want %q", got, wantStderr)
 		}
 		if strings.Contains(combined.String(), "answer⛁") {
 			t.Fatalf("combined terminal stream collided stdout and usage: %q", combined.String())

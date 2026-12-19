@@ -60,6 +60,7 @@ const (
 )
 
 type Client struct {
+	fallback       *fallbackPolicy
 	BaseURL        string
 	APIKey         string
 	API            string // "chat" (default) or "responses"
@@ -203,6 +204,11 @@ func (c *Client) doAttemptWithRetry(
 	consume func(resp *http.Response) (retry bool, err error),
 ) error {
 	retries := c.retryLimit()
+	switching, _ := ctx.Value(fallbackKey{}).(bool)
+	if switching {
+		retries = max(retries, 1)
+	}
+	failures := 0
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {
 		req, err := buildReq()
@@ -217,6 +223,15 @@ func (c *Client) doAttemptWithRetry(
 			var quota *QuotaError
 			if errors.As(err, &quota) {
 				return err
+			}
+			if switching && connectionError(err) {
+				failures++
+				if failures >= 2 {
+					return &repeatedFailure{err}
+				}
+
+			} else {
+				failures = 0
 			}
 			lastErr = err
 			if attempt < retries {
@@ -234,10 +249,11 @@ func (c *Client) doAttemptWithRetry(
 
 			parsedErr := c.parseHTTPError(resp.StatusCode, bodyBytes)
 			var qErr *QuotaError
-			if errors.As(parsedErr, &qErr) {
+			if errors.As(parsedErr, &qErr) || (switching && limited(parsedErr)) {
 				return parsedErr
 			}
 
+			failures = 0
 			if isTransientStatus(resp.StatusCode) && attempt < retries {
 				lastErr = parsedErr
 				if err := sleepCtx(ctx, c.retryDelay(attempt, resp.Header.Get("Retry-After"))); err != nil {
@@ -256,6 +272,15 @@ func (c *Client) doAttemptWithRetry(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		if switching && retry && connectionError(err) {
+			failures++
+			if failures >= 2 {
+				return &repeatedFailure{err}
+			}
+
+		} else {
+			failures = 0
+		}
 		if retry && attempt < retries {
 			lastErr = err
 			if err := sleepCtx(ctx, c.retryDelay(attempt, "")); err != nil {
@@ -266,6 +291,27 @@ func (c *Client) doAttemptWithRetry(
 		return err
 	}
 	return lastErr
+}
+
+// StreamProgress describes a single SSE attempt, independently of event delivery.
+type StreamProgress uint8
+
+const (
+	ProgressReasoning StreamProgress = iota + 1
+	ProgressOutput                   // first text or tool call
+	ProgressEnd                      // disarm before flushing or waiting to retry
+)
+
+type streamProgress struct {
+	notify func(StreamProgress)
+	phase  StreamProgress
+}
+
+func (p *streamProgress) advance(phase StreamProgress) {
+	if p != nil && p.notify != nil && phase > p.phase {
+		p.phase = phase
+		p.notify(phase)
+	}
 }
 
 // streamEventGate buffers pre-text thinking/usage events during an attempt so
@@ -525,7 +571,7 @@ func classifyError(status int, raw json.RawMessage, code, msg, lang string) erro
 	lowerAll := strings.ToLower(code + " " + detail.Type + " " + msg)
 	quotaTokens := []string{
 		"upstream_account_restricted",
-		"quota_exhausted",
+		"quota_exhausted", "quota exceeded", "quota_exceeded", "insufficient quota", "insufficient balance", "额度不足", "余额不足", "配额耗尽",
 		"insufficient_quota",
 		"insufficient_balance",
 		"billing_hard_limit_reached",
@@ -598,20 +644,20 @@ func (c *Client) fetchModelsURL(ctx context.Context, endpoint string) ([]ModelIn
 	return models, nil
 }
 
-// StreamChat streams a chat completion using either Chat Completions API or Responses API.
+// streamOnce streams a chat completion using either Chat Completions API or Responses API.
 //
 // Providers without a /responses endpoint answer it with 404 or 405. Such an
 // answer is remembered on the client and falls back to chat completions at
 // once; every later call on this client skips /responses.
-func (c *Client) StreamChat(ctx context.Context, req ChatRequest, onEvent func(StreamEvent)) (*ChatResponse, error) {
+func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
 	if c.API == "responses" && !c.responsesUnsupported.Load() {
-		resp, err := c.streamResponses(ctx, req, onEvent)
+		resp, err := c.streamResponses(ctx, req, onEvent, progress)
 		if !isResponsesUnsupported(err) {
 			return resp, err
 		}
 		c.responsesUnsupported.Store(true)
 	}
-	return c.streamChatCompletions(ctx, req, onEvent)
+	return c.streamChatCompletions(ctx, req, onEvent, progress)
 }
 
 // isResponsesUnsupported reports whether err is the APIError a provider
@@ -634,7 +680,7 @@ func (r ChatRequest) reasoningEffort() string {
 	return effort
 }
 
-func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onEvent func(StreamEvent)) (*ChatResponse, error) {
+func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
 	endpoint := NormalizeBaseURL(c.BaseURL) + "/chat/completions"
 	curSource := c.ReasoningSource(req.Model)
 
@@ -674,6 +720,9 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 			"include_usage": true,
 		},
 	}
+	if req.probe {
+		bodyMap["max_tokens"] = 1
+	}
 	if len(req.Tools) > 0 {
 		bodyMap["tools"] = req.Tools
 	}
@@ -699,11 +748,10 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 	}, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
 		// Handle non-streaming JSON fallback if server returned application/json
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
-		parse := parseChatSSEWithLang
 		if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
-			parse = parseNonStreamingChatWithLang
+			return parseNonStreamingChatWithLang(resp.Body, emit, c.Lang)
 		}
-		return parse(resp.Body, emit, c.Lang)
+		return parseChatStream(resp.Body, emit, c.Lang, &streamProgress{notify: progress})
 	}, onEvent, curSource)
 }
 
@@ -785,6 +833,11 @@ func parseChatSSE(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error)
 }
 
 func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (*ChatResponse, error) {
+	return parseChatStream(r, onEvent, lang, nil)
+}
+
+func parseChatStream(r io.Reader, onEvent func(StreamEvent), lang string, progress *streamProgress) (*ChatResponse, error) {
+	defer progress.advance(ProgressEnd)
 	scanner := bufio.NewScanner(r)
 	scanner.Split(scanSSELines)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
@@ -850,10 +903,14 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 				reason = ch.Delta.Reasoning
 			}
 			if reason != "" {
+				progress.advance(ProgressReasoning)
 				reasonBuf.WriteString(reason)
 				if onEvent != nil {
 					onEvent(StreamEvent{Type: StreamThinking, Delta: reason})
 				}
+			}
+			if ch.Delta.Content != "" || len(ch.Delta.ToolCalls) > 0 {
+				progress.advance(ProgressOutput)
 			}
 			if ch.Delta.Content != "" {
 				contentBuf.WriteString(ch.Delta.Content)
@@ -918,7 +975,7 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 // Like the chat wire, the input is built field by field so the local-only
 // message fields (lyon_thinking, lyon_elapsed_ms, reasoning_source) stay home;
 // previous reasoning is not replayed on this API at all.
-func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent func(StreamEvent)) (*ChatResponse, error) {
+func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
 	endpoint := NormalizeBaseURL(c.BaseURL) + "/responses"
 
 	inputItems := make([]map[string]any, 0, len(req.Messages))
@@ -1001,6 +1058,9 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 		"store":  false,
 		"stream": true,
 	}
+	if req.probe {
+		bodyMap["max_output_tokens"] = 16
+	}
 	if instructions.Len() > 0 {
 		bodyMap["instructions"] = instructions.String()
 	}
@@ -1027,7 +1087,7 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 		c.setHeaders(httpReq)
 		return httpReq, nil
 	}, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
-		return parseResponsesSSEWithLang(resp.Body, emit, c.Lang)
+		return parseResponsesStream(resp.Body, emit, c.Lang, &streamProgress{notify: progress})
 	}, onEvent, c.ReasoningSource(req.Model))
 }
 
@@ -1036,6 +1096,11 @@ func parseResponsesSSE(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, e
 }
 
 func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (*ChatResponse, error) {
+	return parseResponsesStream(r, onEvent, lang, nil)
+}
+
+func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), lang string, progress *streamProgress) (*ChatResponse, error) {
+	defer progress.advance(ProgressEnd)
 	scanner := bufio.NewScanner(r)
 	scanner.Split(scanSSELines)
 	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
@@ -1091,17 +1156,24 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 
 		switch ev.Type {
 		case "response.output_text.delta":
+			if ev.Delta != "" {
+				progress.advance(ProgressOutput)
+			}
 			contentBuf.WriteString(ev.Delta)
 			if onEvent != nil && ev.Delta != "" {
 				onEvent(StreamEvent{Type: StreamText, Delta: ev.Delta})
 			}
-		case "response.reasoning_summary_text.delta", "response.reasoning.delta":
+		case "response.reasoning_summary_text.delta", "response.reasoning.delta", "response.reasoning_text.delta":
+			if ev.Delta != "" {
+				progress.advance(ProgressReasoning)
+			}
 			reasonBuf.WriteString(ev.Delta)
 			if onEvent != nil && ev.Delta != "" {
 				onEvent(StreamEvent{Type: StreamThinking, Delta: ev.Delta})
 			}
 		case "response.output_item.added", "response.output_item.done":
 			if ev.Item != nil && ev.Item.Type == "function_call" {
+				progress.advance(ProgressOutput)
 				id := ev.Item.CallID
 				if id == "" {
 					id = ev.Item.ID
@@ -1195,4 +1267,9 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 		ToolCalls:        toolCalls,
 		Usage:            usage,
 	}, nil
+}
+
+func (c *Client) Probe(ctx context.Context, id string) error {
+	_, err := c.streamOnce(ctx, ChatRequest{Model: id, Messages: []Message{{Role: "user", Content: "Reply OK"}}, probe: true}, nil, nil)
+	return err
 }

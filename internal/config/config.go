@@ -23,13 +23,32 @@ const (
 )
 
 type MCPServerConfig struct {
-	Command   string            `json:"command,omitempty"`
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	URL       string            `json:"url,omitempty"`
-	BearerEnv string            `json:"bearer_env,omitempty"`
-	Headers   map[string]string `json:"headers,omitempty"`
-	Disabled  bool              `json:"disabled,omitempty"`
+	ToolTimeoutSecs int               `json:"tool_timeout_secs,omitempty"`
+	Command         string            `json:"command,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	URL             string            `json:"url,omitempty"`
+	BearerEnv       string            `json:"bearer_env,omitempty"`
+	Headers         map[string]string `json:"headers,omitempty"`
+	Disabled        bool              `json:"disabled,omitempty"`
+}
+
+func (c *MCPServerConfig) UnmarshalJSON(data []byte) error {
+	type server MCPServerConfig
+	var v struct {
+		server
+		Timeout json.RawMessage `json:"tool_timeout_secs"`
+	}
+	if err := json.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.Timeout != nil {
+		if err := json.Unmarshal(v.Timeout, &v.ToolTimeoutSecs); err != nil || v.ToolTimeoutSecs < 1 || v.ToolTimeoutSecs > 3600 {
+			return errors.New("tool_timeout_secs must be 1..3600")
+		}
+	}
+	*c = MCPServerConfig(v.server)
+	return nil
 }
 
 type MCPConfig struct {
@@ -94,19 +113,24 @@ func BuiltinProviders() []ProviderPreset {
 }
 
 type Profile struct {
-	Name      string `json:"name"`
-	Provider  string `json:"provider"`
-	BaseURL   string `json:"base_url"`
-	Model     string `json:"model"`
-	API       string `json:"api,omitempty"` // "chat" | "responses"
-	APIKeyEnv string `json:"api_key_env,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	TmpDir    string            `json:"tmpdir,omitempty"`
+	Fallback  []string          `json:"fallback,omitempty"`
+	Name      string            `json:"name"`
+	Provider  string            `json:"provider"`
+	BaseURL   string            `json:"base_url"`
+	Model     string            `json:"model"`
+	API       string            `json:"api,omitempty"` // "chat" | "responses"
+	APIKeyEnv string            `json:"api_key_env,omitempty"`
 }
 
 type ProfilesFile struct {
-	Active      string    `json:"active"`
-	LastProfile string    `json:"last_profile,omitempty"`
-	LastModel   string    `json:"last_model,omitempty"`
-	Profiles    []Profile `json:"profiles"`
+	Env         map[string]string `json:"env,omitempty"`
+	TmpDir      string            `json:"tmpdir,omitempty"`
+	Active      string            `json:"active"`
+	LastProfile string            `json:"last_profile,omitempty"`
+	LastModel   string            `json:"last_model,omitempty"`
+	Profiles    []Profile         `json:"profiles"`
 }
 
 // ConfigDir returns $XDG_CONFIG_HOME/lyonex or ~/.config/lyonex.

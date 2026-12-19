@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+
+	"github.com/king-ly01/lyonex/internal/osport"
 )
 
 // Mode controls the Landlock filesystem policy applied to shell commands.
@@ -134,4 +136,14 @@ func Stricter(a, b Mode) Mode {
 		return b
 	}
 	return a
+}
+
+// BuildShellCommand preserves platform policy metadata after the filtered environment.
+func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+	cmd, err := buildShellCommand(mode, workspace, command)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = append(osport.EnvList(osport.ShellEnvironment()), cmd.Env...)
+	return cmd, nil
 }

@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,6 +67,9 @@ type cliOptions struct {
 	MaxSteps     int
 	MaxToolCalls int
 	ListModels   bool
+	Probe        bool
+	Fallback     []string
+	MaxReadCalls *int
 }
 
 type app struct {
@@ -224,6 +228,10 @@ func (a *app) parkActiveTurnForSwitch() bool {
 			Tasks:            oldEng.Tasks,
 			ExtraDirs:        oldEng.ExtraDirsSnapshot(),
 		}
+		fresh.MaxStepOverride = oldEng.MaxStepOverride
+		fresh.MaxToolCallsOverride = oldEng.MaxToolCallsOverride
+		fresh.MaxReadCalls = oldEng.MaxReadCalls
+		fresh.PlanOnly = oldEng.PlanOnly
 		a.engine = fresh
 	}
 	if oldSID != "" && cancel != nil {
@@ -429,6 +437,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
+	fmt.Fprintf(stderr, "Session ID: %s · Resume: lyonex --resume %s -p \"continue\"\n", meta.ID, meta.ID)
 	perms.SetSessionID(meta.ID)
 	tasks.SetSession(meta.ID)
 
@@ -439,6 +448,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 
 	engine := &agent.Engine{
 		Client:          client,
+		MaxStepOverride: opts.MaxSteps, MaxToolCallsOverride: opts.MaxToolCalls, MaxReadCalls: opts.MaxReadCalls, PlanOnly: opts.Plan,
 		HooksManager:    hooksMgr,
 		Agents:          loadedAgents,
 		Perms:           perms,
@@ -528,6 +538,16 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.BoolVar(&opts.JSONOutput, "json", false, "alias for --output-format stream-json")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "override max agent steps per turn (up to 512)")
 	fs.IntVar(&opts.MaxToolCalls, "max-tool-calls", 0, "override max tool calls per turn (up to 2000)")
+	fs.Func("max-read-calls", "limit exploration calls (0 disables)", func(raw string) error {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			return errors.New("must be a non-negative integer")
+		}
+		opts.MaxReadCalls = &n
+		return nil
+	})
+	fs.Func("fallback-model", "ordered comma-separated fallback model IDs", func(raw string) error { opts.Fallback = strings.Split(raw, ","); return nil })
+	fs.BoolVar(&opts.Probe, "probe", false, "test listed models")
 	fs.BoolVar(&opts.ListModels, "list-models", false, "list configured and cached models non-interactively and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -571,25 +591,16 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		fmt.Fprintf(stdout, "Lyonex %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		return opts, 0, true
 	}
+	if opts.MaxSteps < 0 || opts.MaxSteps > 512 || opts.MaxToolCalls < 0 || opts.MaxToolCalls > 2000 {
+		fmt.Fprintln(stderr, "--max-steps must be 0..512 and --max-tool-calls 0..2000")
+		return opts, 2, true
+	}
+	if opts.Probe && !opts.ListModels {
+		fmt.Fprintln(stderr, "--probe requires --list-models")
+		return opts, 2, true
+	}
 	if opts.ListModels {
-		cfg, _ := config.LoadProfiles()
-		cache, _ := config.LoadModelCache()
-		if cfg == nil || len(cfg.Profiles) == 0 {
-			fmt.Fprintln(stdout, "(no configured profiles; run /connect to add a provider)")
-			return opts, 0, true
-		}
-		for _, prof := range cfg.Profiles {
-			name := prof.Name
-			fmt.Fprintf(stdout, "%s\t(%s)\t%s\n", prof.Model, name, prof.BaseURL)
-			if cache != nil {
-				for _, m := range cache.ModelsForEndpoint(prof.BaseURL) {
-					if m.ID != prof.Model {
-						fmt.Fprintf(stdout, "%s\t(%s/%s)\t%s\n", m.ID, name, m.ID, prof.BaseURL)
-					}
-				}
-			}
-		}
-		return opts, 0, true
+		return opts, printModels(opts, stdout, stderr), true
 	}
 	if opts.Help {
 		printHelp(stdout)
@@ -616,6 +627,11 @@ Options:
       --allow-mcp       Allow MCP tools without asking
       --auto            Auto-allow write, shell, web, and MCP tools
   -m, --model <id>      Override model ID
+      --fallback-model a,b  Try alternatives in order for -p
+      --list-models [--probe] [--json]  List models; probe with a small request (24h cache)
+      --max-steps <n>   Limit steps per turn (1..512)
+      --max-tool-calls <n>  Limit tool calls per turn (1..2000)
+      --max-read-calls <n>  Limit exploration calls (0 disables)
       --base-url <url>  Override provider base URL
       --api <mode>      Override API mode (chat or responses)
       --effort <none|low|medium|high>  Set reasoning effort
@@ -869,6 +885,15 @@ func (a *app) runHeadless(prompt string) int {
 	runCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	fallback := a.profile.Fallback
+	if a.opts.Fallback != nil {
+		fallback = a.opts.Fallback
+	}
+	client := a.engine.CurrentClient()
+	client.ConfigureFallback(a.engine.CurrentModel(), fallback, func(from, to string) {
+		a.engine.SetModel(to)
+		fmt.Fprintf(a.stderr, "Fallback: %s -> %s (session %s)\n", from, to, a.engine.SessionID)
+	}, func() { suggestAlternative(a.stderr, a.profile, fallback) })
 	res, err := a.engine.RunTurn(runCtx, prompt, hooks)
 	turnUsage := a.engine.SnapshotUsage()
 	turnUsage.PromptTokens -= beforeUsage.PromptTokens

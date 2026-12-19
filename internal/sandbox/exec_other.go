@@ -10,7 +10,7 @@ import (
 
 func DetectABI() (int, error) { return 0, errors.New("Landlock requires Linux") }
 func Supported() bool         { return false }
-func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	if err := EnsureSupported(mode); err != nil {
 		return nil, err
 	}

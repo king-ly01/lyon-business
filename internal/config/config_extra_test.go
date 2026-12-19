@@ -347,7 +347,7 @@ func TestActiveProfileReturnsCopy(t *testing.T) {
 		t.Fatalf("model-only selection: %+v", p)
 	}
 	p.Name = "changed"
-	if pf.Profiles[0] != original {
+	if !reflect.DeepEqual(pf.Profiles[0], original) {
 		t.Fatalf("stored profile changed: %+v", pf.Profiles[0])
 	}
 }
@@ -1135,5 +1135,26 @@ func TestSubprocessUpdateProfilesNoLostUpdates(t *testing.T) {
 	fileInfo, err := os.Stat(filepath.Join(cfgHome, "lyonex", "profiles.json"))
 	if err != nil || fileInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("profiles.json stat = %v (err=%v), want 0600", fileInfo, err)
+	}
+}
+
+func TestProfileEnvironmentAndTimeout(t *testing.T) {
+	var pf ProfilesFile
+	if err := json.Unmarshal([]byte(`{"env":{"A":"1"},"tmpdir":"a","profiles":[{"env":{"B":"2"},"tmpdir":"b","fallback":["f"]}]}`), &pf); err != nil {
+		t.Fatal(err)
+	}
+	p := pf.Profiles[0]
+	if pf.Env["A"] != "1" || p.Env["B"] != "2" || pf.TmpDir != "a" || p.TmpDir != "b" || p.Fallback[0] != "f" {
+		t.Fatal("profile fields lost")
+	}
+	for _, v := range []string{"0", "-1", "3601", "null", "1.5"} {
+		var srv MCPServerConfig
+		if json.Unmarshal([]byte(`{"tool_timeout_secs":`+v+`}`), &srv) == nil {
+			t.Errorf("accepted %s", v)
+		}
+	}
+	var srv MCPServerConfig
+	if err := json.Unmarshal([]byte(`{"command":"x","tool_timeout_secs":3600}`), &srv); err != nil || srv.Command != "x" || srv.ToolTimeoutSecs != 3600 {
+		t.Fatalf("%+v %v", srv, err)
 	}
 }

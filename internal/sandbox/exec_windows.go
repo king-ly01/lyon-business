@@ -5,7 +5,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
-	"os"
+
 	"os/exec"
 	"path/filepath"
 	"syscall"
@@ -125,7 +125,7 @@ func Supported() bool {
 	return err == nil
 }
 
-func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 			cmd.SysProcAttr = &syscall.SysProcAttr{}
 		}
 		cmd.SysProcAttr.Token = tok
-		cmd.Env = append(os.Environ(),
+		cmd.Env = append(cmd.Env,
 			"LYONEX_SANDBOX_BACKEND=windows-restricted-token",
 			"LYONEX_SANDBOX_POLICY="+string(mode),
 			"LYONEX_SANDBOX_ROOT="+workspace,

@@ -277,7 +277,7 @@ func TestBuildShellCommandAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildShellCommand(ModeOff) error = %v", err)
 	}
-	if cmdOff.Path == "" || len(cmdOff.Args) < 3 || cmdOff.Args[0] != "/bin/sh" {
+	if cmdOff.Path == "" || len(cmdOff.Args) < 3 || (cmdOff.Args[0] != "/bin/sh" && filepath.Base(cmdOff.Args[0]) != "bash") {
 		t.Fatalf("unexpected ModeOff args: %v", cmdOff.Args)
 	}
 

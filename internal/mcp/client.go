@@ -112,14 +112,15 @@ func marshalRPC(id int64, method string, params any) ([]byte, error) {
 
 type mcpTransport interface {
 	request(ctx context.Context, method string, params any) (json.RawMessage, error)
-	notify(method string, params any) error
+	notify(ctx context.Context, method string, params any) error
 	close() error
 }
 
 // Client speaks MCP over one transport.
 type Client struct {
-	name      string
-	transport mcpTransport
+	toolTimeoutSecs int
+	name            string
+	transport       mcpTransport
 
 	closeOnce sync.Once
 	closeErr  error
@@ -165,6 +166,11 @@ func StartClientWithOptions(ctx context.Context, name string, cfg config.MCPServ
 	if err := opts.checkTrust(); err != nil {
 		return nil, fmt.Errorf("mcp server %q: %w", name, err)
 	}
+	if cfg.ToolTimeoutSecs < 0 || cfg.ToolTimeoutSecs > 3600 {
+		return nil, errors.New("tool_timeout_secs must be 1..3600")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var transport mcpTransport
 	var err error
 	hasCmd := strings.TrimSpace(cfg.Command) != ""
@@ -183,7 +189,7 @@ func StartClientWithOptions(ctx context.Context, name string, cfg config.MCPServ
 		return nil, fmt.Errorf("mcp server %q: %w", name, err)
 	}
 
-	c := &Client{name: name, transport: transport}
+	c := &Client{name: name, transport: transport, toolTimeoutSecs: cfg.ToolTimeoutSecs}
 
 	_, err = transport.request(ctx, "initialize", map[string]any{
 		"protocolVersion": "2024-11-05",
@@ -198,7 +204,7 @@ func StartClientWithOptions(ctx context.Context, name string, cfg config.MCPServ
 		return nil, c.withStderr("initialize", err)
 	}
 
-	if err := transport.notify("notifications/initialized", nil); err != nil {
+	if err := transport.notify(ctx, "notifications/initialized", nil); err != nil {
 		_ = c.Close()
 		return nil, c.withStderr("initialized notification", err)
 	}
@@ -489,6 +495,9 @@ func parseRPCID(raw json.RawMessage) (int64, bool) {
 func (t *stdioTransport) writeLine(data []byte) error {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
+	return t.writeLocked(data)
+}
+func (t *stdioTransport) writeLocked(data []byte) error {
 	buf := make([]byte, 0, len(data)+1)
 	buf = append(buf, data...)
 	buf = append(buf, '\n')
@@ -513,7 +522,7 @@ func (t *stdioTransport) request(ctx context.Context, method string, params any)
 		t.removePending(id)
 		return nil, err
 	}
-	if err := t.writeLine(data); err != nil {
+	if err := t.writeContext(ctx, data); err != nil {
 		t.removePending(id)
 		return nil, fmt.Errorf("write mcp request %s: %w", method, err)
 	}
@@ -530,7 +539,7 @@ func (t *stdioTransport) request(ctx context.Context, method string, params any)
 	}
 }
 
-func (t *stdioTransport) notify(method string, params any) error {
+func (t *stdioTransport) notify(ctx context.Context, method string, params any) error {
 	t.mu.Lock()
 	closed := t.closed
 	t.mu.Unlock()
@@ -541,7 +550,7 @@ func (t *stdioTransport) notify(method string, params any) error {
 	if err != nil {
 		return err
 	}
-	if err := t.writeLine(data); err != nil {
+	if err := t.writeContext(ctx, data); err != nil {
 		return fmt.Errorf("write mcp notification %s: %w", method, err)
 	}
 	return nil
@@ -565,6 +574,8 @@ func (t *stdioTransport) failPending(err error) {
 }
 
 func (c *Client) ListTools(ctx context.Context) ([]MCPToolInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	var out []MCPToolInfo
 	cursor := ""
 	seen := make(map[string]bool)
@@ -601,6 +612,8 @@ func (c *Client) ListTools(ctx context.Context) ([]MCPToolInfo, error) {
 }
 
 func (c *Client) CallTool(ctx context.Context, name string, args json.RawMessage) (tools.RichOutput, bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.toolTimeout(name))
+	defer cancel()
 	argsObj := json.RawMessage(`{}`)
 	trimmedArgs := bytes.TrimSpace(args)
 	if len(trimmedArgs) > 0 && !bytes.Equal(trimmedArgs, []byte("null")) {
@@ -707,5 +720,48 @@ func (t *stdioTransport) close() error {
 		return nil
 	case <-time.After(killWaitTimeout):
 		return errors.New("timed out waiting for mcp server to exit")
+	}
+}
+
+func (c *Client) toolTimeout(name string) time.Duration {
+	raw := strings.TrimSpace(os.Getenv("LYON_MCP_TOOL_TIMEOUT"))
+	if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 3600 {
+		return time.Duration(n) * time.Second
+	}
+	if d, err := time.ParseDuration(raw); err == nil && d >= time.Second && d <= time.Hour {
+		return d
+	}
+	if c.toolTimeoutSecs > 0 {
+		return time.Duration(c.toolTimeoutSecs) * time.Second
+	}
+	name = strings.ToLower(name)
+	for _, word := range []string{"image", "video", "audio", "render", "generate"} {
+		if strings.Contains(name, word) {
+			return 300 * time.Second
+		}
+	}
+	return 120 * time.Second
+}
+
+// A server that stops reading can block the pipe before we start waiting for a reply.
+func (t *stdioTransport) writeContext(ctx context.Context, data []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() {
+		t.writeMu.Lock()
+		defer t.writeMu.Unlock()
+		if err := ctx.Err(); err != nil {
+			done <- err
+			return
+		}
+		done <- t.writeLocked(data)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
 }

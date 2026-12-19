@@ -1793,3 +1793,38 @@ func TestBrandAndDensity(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadlessFallbackPreservesToolResult(t *testing.T) {
+	ws, _, _ := setupEnv(t, "en")
+	srv := newCLIChatServer(t, sseHandler("", "", []model.ToolCall{toolCall("c1", "write_file", `{"path":"out.txt","content":"hello"}`)}),
+		func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(429) }, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, sseHandler("done", "", nil))
+	configureProfile(t, srv.URL(), "primary")
+	code, out, stderr := runHeadlessCLI(t, []string{"-C", ws, "-p", "write", "--auto", "--fallback-model", "a,b"})
+	if code != 0 || out != "done\n" || !strings.Contains(stderr, "--resume") || !reflect.DeepEqual(srv.requestModels(), []string{"primary", "primary", "a", "b"}) {
+		t.Fatalf("%d %s %s %v", code, out, stderr, srv.requestModels())
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if !reflect.DeepEqual(srv.bodies[1]["messages"], srv.bodies[3]["messages"]) {
+		t.Fatal("fallback changed history")
+	}
+}
+func TestProbeJSONCache(t *testing.T) {
+	setupEnv(t, "en")
+	srv := newCLIChatServer(t, sseHandler("OK", "", nil))
+	configureProfile(t, srv.URL(), "test")
+	for _, cached := range []bool{false, true} {
+		var out, stderr bytes.Buffer
+		_, code, done := parseFlags([]string{"--list-models", "--probe", "--json"}, &out, &stderr)
+		var rows []listedModel
+		if !done || code != 0 || json.Unmarshal(out.Bytes(), &rows) != nil || len(rows) != 1 || rows[0].Status != "ok" || rows[0].Cached != cached || len(srv.requestModels()) != 1 {
+			t.Fatalf("%s %s", out.String(), stderr.String())
+		}
+	}
+}
+func TestZeroReadBudget(t *testing.T) {
+	opts, _, done := parseFlags([]string{"--max-read-calls", "0"}, io.Discard, io.Discard)
+	if done || opts.MaxReadCalls == nil || *opts.MaxReadCalls != 0 {
+		t.Fatal("explicit zero lost")
+	}
+}

@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -9,13 +10,13 @@ import (
 	"syscall"
 )
 
-// InternalExecFlag is passed as argv[1] when self-execing to apply Landlock before /bin/sh.
+// InternalExecFlag is passed as argv[1] when self-execing to apply Landlock before the shell.
 const InternalExecFlag = "__sandbox-exec"
 
-// BuildShellCommand constructs an exec.Cmd configured to run command under mode inside workspace.
+// buildShellCommand constructs an exec.Cmd configured to run command under mode inside workspace.
 // A non-off mode the kernel cannot enforce fails here, before anything is spawned; it never
 // silently degrades to ModeOff.
-func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {
 		return nil, err
@@ -23,7 +24,7 @@ func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 
 	var cmd *exec.Cmd
 	if mode == ModeOff {
-		cmd = exec.Command("/bin/sh", "-c", command)
+		cmd = osport.Shell(command)
 	} else {
 		backend, err := selectBackend()
 		if err != nil {
@@ -81,7 +82,8 @@ func execBwrap(mode Mode, root, command, expected string) error {
 		defer syscall.Close(fd)
 		args = append(args, "--bind-fd", fmt.Sprint(fd), root)
 	}
-	args = append(args, "--chdir", root, "--", "/bin/sh", "-c", command)
+	args = append(args, "--chdir", root, "--")
+	args = append(args, osport.Shell(command).Args...)
 	return syscall.Exec(bwrapPath, args, os.Environ())
 }
 
@@ -98,7 +100,8 @@ func init() {
 		err = ApplyLandlock(mode, os.Args[3])
 	}
 	if err == nil {
-		err = syscall.Exec("/bin/sh", []string{"/bin/sh", "-c", os.Args[4]}, os.Environ())
+		shell := osport.Shell(os.Args[4])
+		err = syscall.Exec(shell.Path, shell.Args, os.Environ())
 	}
 	fmt.Fprintln(os.Stderr, "sandbox: cannot start shell:", err)
 	os.Exit(126)

@@ -104,6 +104,8 @@ type Engine struct {
 	DelegateDepth        int
 	MaxStepOverride      int
 	MaxToolCallsOverride int
+	MaxReadCalls         *int // nil means unlimited; zero disables reads.
+	PlanOnly             bool
 	AutoCompactChars     int
 	AutoCompactTokens    int
 	CompactTimeout       time.Duration
@@ -197,9 +199,10 @@ func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) stri
 	b.WriteString(`
 ## Workspace Execution Guide
 OS: ` + runtime.GOOS + `. Prefer python3 for scripts.
+Never bypass a permission denial, scope restriction or read limit via shell, alternate tools or delegation. Before implementing, inspect similar code and tests when permitted. Avoid undo/redo cycles.
 Run independent reads and web requests in parallel. In a separate batch, run independent writes and edits to distinct files in parallel.
 Skip list_dir and find_files when paths are known, and do not call read_file on files already attached in the user message. Prefer edit_file over overwriting existing files.
-Ops & external tool configuration: before modifying configs for external CLIs (e.g. Codex, OpenCode, SSH, Docker), inspect existing config files and actual CLI behavior first—never guess provider names, base URLs, or model prefixes. Back up user configs before editing, preserve unrelated sections, and verify syntax plus real CLI checks before reporting done. If a target config lives outside the current workspace (e.g. ~/.codex), do not retry rejected file tools; use shell when permitted or ask the user to attach the directory with /add-dir <path>.
+Ops & external tool configuration: before modifying configs for external CLIs (e.g. Codex, OpenCode, SSH, Docker), inspect existing config files and actual CLI behavior first—never guess provider names, base URLs, or model prefixes. Back up user configs before editing, preserve unrelated sections, and verify syntax plus real CLI checks before reporting done. If a target config lives outside the current workspace (e.g. ~/.codex), do not retry rejected file tools; ask the user to attach the directory with /add-dir <path>.
 Speed & minimal tokens: write clean, compact, idiomatic code with zero filler comments or verbose docstrings; keep new unit tests concise (~45-90 lines covering core paths and edge cases).
 Finish immediately on green: the instant all requirements are met and tests exit 0, stop—no extra review rounds, polish edits, or redundant re-runs—and reply in at most 2 short lines (files changed + test pass count). Never pipe test commands through tail or head.
 `)
@@ -495,6 +498,10 @@ func (e *Engine) SnapshotUsage() model.Usage {
 }
 
 func (e *Engine) buildRequestMessages() []model.Message {
+	return e.buildTurnMessages("", "")
+}
+
+func (e *Engine) buildTurnMessages(guidance, notes string) []model.Message {
 	sysKey := fmt.Sprintf("%s|%s|%s|%d", e.SessionID, e.Workspace, e.Lang, len(e.Skills))
 	e.usageMu.Lock()
 	systemPrompt := e.sessionSysPrompt
@@ -565,6 +572,8 @@ func (e *Engine) buildRequestMessages() []model.Message {
 		systemPrompt += "\n## Custom Agent Instructions\n\n" + strings.TrimSpace(e.SystemOverride) + "\n"
 	}
 
+	// Keep the cached prefix immutable and the compaction summary last.
+	systemPrompt += guidance
 	reqMsgs := make([]model.Message, 0, len(e.Messages)+1)
 	if len(e.Messages) > 0 && e.Messages[0].Role == "system" {
 		first := e.Messages[0]
@@ -590,6 +599,9 @@ func (e *Engine) buildRequestMessages() []model.Message {
 				reqMsgs[pos].Content = text
 			}
 		}
+	}
+	if notes != "" {
+		reqMsgs = withWorkspaceNotes(reqMsgs, notes)
 	}
 	pruneStaleToolOutputsIfLarge(reqMsgs, 96*1024)
 	return reqMsgs
@@ -891,6 +903,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		}
 	}
 	toolCallsUsed := 0
+	ledger := e.newLedger(maxToolCalls)
 	breaker := newCircuitBreakerState()
 	wroteCode := false
 	failedChecks := make(map[string]bool)
@@ -931,7 +944,16 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	if err := e.appendMessage(model.Message{Role: "user", Content: userInput}); err != nil {
 		return nil, err
 	}
-	if e.Workspace != "" && !strings.Contains(userInput, "=== @") {
+	notes := e.workspaceNotes(userInput)
+	var turnRules, compactLedger string
+	if e.PlanOnly {
+		turnRules = "\nPlan only. Do not modify the workspace or execute shell commands."
+	}
+	if ledger.readLimit != nil && *ledger.readLimit >= 0 {
+		turnRules += fmt.Sprintf("\nRead budget: %d calls this turn (including shell reads).", *ledger.readLimit)
+	}
+	readLimitWarned := false
+	if e.Workspace != "" && e.MaxReadCalls == nil && !strings.Contains(userInput, "=== @") {
 		if inlined := inlineBareWorkspaceFiles(e.Workspace, userInput); inlined != userInput {
 			if e.inlinedUsers == nil {
 				e.inlinedUsers = make(map[int]string)
@@ -946,14 +968,32 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			return nil, err
 		}
 
+		before := len(e.Messages)
+		first := e.Messages[0].Content
 		e.maybeAutoCompact(ctx)
 		if err := ctx.Err(); err != nil {
 			e.clearWAL()
 			return nil, err
 		}
 
+		// Freeze counters at the summary boundary, not on every model step.
+		if e.Messages[0].Role == "system" && (len(e.Messages) < before || e.Messages[0].Content != first) {
+			snapshot := *ledger
+			snapshot.enforce, snapshot.hints = false, nil
+			compactLedger = snapshot.guidance(toolCallsUsed)
+		}
+		guidance := compactLedger
+		if !readLimitWarned && ledger.readLimit != nil && *ledger.readLimit >= 0 && ledger.reads >= *ledger.readLimit {
+			readLimitWarned = true
+			ledger.hints = append(ledger.hints, "Read budget exhausted. Use existing context; do not bypass via shell or delegation.")
+		}
+		budgetAlert := ledger.enforce && ((!ledger.halfWarned && ledger.writes == 0 && toolCallsUsed*2 >= ledger.limit) ||
+			(!ledger.verifyWarned && !ledger.verified && toolCallsUsed*5 >= 4*ledger.limit) || toolCallsUsed >= ledger.limit-2)
+		if len(ledger.hints) > 0 || budgetAlert {
+			guidance = ledger.guidance(toolCallsUsed)
+		}
 		req := model.ChatRequest{
-			Messages:        e.buildRequestMessages(),
+			Messages:        e.buildTurnMessages(turnRules+guidance, notes),
 			SessionID:       e.cacheScope(),
 			ReasoningEffort: e.CurrentReasoningEffort(),
 		}
@@ -986,7 +1026,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			return nil, errModelClientNotConfigured
 		}
 		req.Model = e.CurrentModel()
-		resp, err := client.StreamChat(ctx, req, func(ev model.StreamEvent) {
+		resp, err := streamWithThinkLimit(ctx, client, req, func(ev model.StreamEvent) {
 			switch ev.Type {
 			case model.StreamThinking:
 				if ev.Delta == "" {
@@ -1002,6 +1042,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 					cb.OnThinkingDelta(ev.Delta)
 				}
 			case model.StreamText:
+				if ev.Delta == "" {
+					return
+				}
 				finishThinking()
 				if ev.Delta != "" && cb.OnTextDelta != nil {
 					cb.OnTextDelta(ev.Delta)
@@ -1011,6 +1054,13 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 					cb.OnUsage(*ev.Usage)
 				}
 			}
+		}, func() {
+			finishThinking()
+			thinkingStarted = false
+			thinkingDone = false
+			thinkingChars = 0
+			thinkingElapsed = 0
+			thinkingBuf.Reset()
 		})
 		finishThinking()
 		if err != nil {
@@ -1098,6 +1148,10 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		var pendingImages []model.Message
 		var stepOutcomes []toolCallOutcome
 		calls := resp.ToolCalls
+		activities := make([]activity, len(calls))
+		for j, call := range calls {
+			activities[j] = e.classifyCall(call)
+		}
 		for i := 0; i < len(calls); {
 			if err := ctx.Err(); err != nil {
 				return nil, e.interruptTools(assistantIdx, calls, err)
@@ -1111,24 +1165,47 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				}
 				e.clearWAL()
 				return &TurnResult{
-					Response: i18n.T(e.Lang, "max_tool_calls_reached", maxToolCalls),
+					Response: ledger.report(i18n.T(e.Lang, "max_tool_calls_reached", maxToolCalls)),
 					Steps:    step + 1,
 					Usage:    e.SnapshotUsage(),
 				}, nil
 			}
 
 			remaining := calls[i:min(len(calls), i+maxToolCalls-toolCallsUsed)]
-			if wave := e.toolWave(remaining); len(wave) > 1 {
+			tc := calls[i]
+			reason := ledger.block(activities[i], toolCallsUsed, ledger.reads)
+			if reason != "" {
+				if err := e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: reason}); err != nil {
+					return nil, e.interruptTools(assistantIdx, calls, err)
+				}
+				i++
+				continue
+			}
+			wave := e.toolWave(remaining)
+			reads := ledger.reads
+			for j := range wave {
+				a := activities[i+j]
+				if ledger.block(a, toolCallsUsed+j, reads) != "" {
+					wave = wave[:j]
+					break
+				}
+				if a.read {
+					reads++
+				}
+			}
+			if len(wave) > 1 {
 				outcomes, err := e.runParallelToolBatch(ctx, wave, cb, &pendingImages)
 				if err != nil {
 					return nil, e.interruptTools(assistantIdx, calls, err)
+				}
+				for j, out := range outcomes {
+					ledger.observe(activities[i+j], out, e.Messages[len(e.Messages)-len(outcomes)+j].Content)
 				}
 				stepOutcomes = append(stepOutcomes, outcomes...)
 				toolCallsUsed += len(wave)
 				i += len(wave)
 				continue
 			}
-			tc := calls[i]
 			rawArgs := normalizeToolArgs(tc.Function.Arguments)
 			tool, ok := e.lookupTool(tc.Function.Name)
 			if !ok {
@@ -1155,6 +1232,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			if err != nil {
 				return nil, e.interruptTools(assistantIdx, calls, err)
 			}
+			ledger.observe(activities[i], outcome, e.Messages[len(e.Messages)-1].Content)
 			stepOutcomes = append(stepOutcomes, outcome)
 			i++
 		}
@@ -1200,7 +1278,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 
 	e.clearWAL()
 	return &TurnResult{
-		Response: i18n.T(e.Lang, "max_steps_reached", maxSteps),
+		Response: ledger.report(i18n.T(e.Lang, "max_steps_reached", maxSteps)),
 		Steps:    maxSteps,
 		Usage:    e.SnapshotUsage(),
 	}, nil

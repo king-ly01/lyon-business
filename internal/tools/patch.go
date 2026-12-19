@@ -402,7 +402,25 @@ func applyHunks(original string, hunks []patchHunk) (string, error) {
 			idx = findLineSequence(rawLines, oldBlock, 0)
 		}
 		if idx < 0 {
-			return "", fmt.Errorf("hunk %d did not match file content", hi+1)
+			idx = uniqueBlock(rawLines, oldBlock)
+			if idx < 0 {
+				return "", fmt.Errorf("hunk %d did not match file content or ambiguous; %s", hi+1, nearestLineHint(strings.Join(rawLines, "\n"), strings.Join(oldBlock, "\n")))
+			}
+			// Keep context byte-for-byte; adjust added lines to the matched indentation.
+			actual := rawLines[idx : idx+len(oldBlock)]
+			newBlock = newBlock[:0]
+			j := 0
+			for _, hl := range h.lines {
+				switch hl.prefix {
+				case ' ':
+					newBlock = append(newBlock, actual[j])
+					j++
+				case '-':
+					j++
+				case '+':
+					newBlock = append(newBlock, reindentReplacement(strings.Join(actual, "\n"), strings.Join(oldBlock, "\n"), hl.text))
+				}
+			}
 		}
 		updated := make([]string, 0, len(rawLines)-len(oldBlock)+len(newBlock))
 		updated = append(updated, rawLines[:idx]...)
