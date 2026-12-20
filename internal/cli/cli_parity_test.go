@@ -91,7 +91,7 @@ func TestCLIParityExecutionPermissions(t *testing.T) {
 	} {
 		var stderr bytes.Buffer
 		opts, code, done := parseFlags(tc.args, io.Discard, &stderr)
-		got := permissions{opts.Plan, opts.Auto, opts.AllowWrite, opts.AllowShell, opts.AllowWeb, opts.AllowMCP}
+		got := permissions{opts.Plan, opts.Auto, opts.AllowWrite || opts.AcceptEdits, opts.AllowShell, opts.AllowWeb, opts.AllowMCP}
 		if done || code != 0 || got != tc.want {
 			t.Errorf("%v: got %+v, want %+v; code=%d done=%v stderr=%s", tc.args, got, tc.want, code, done, &stderr)
 		}
@@ -133,12 +133,12 @@ func TestCLIParityHelp(t *testing.T) {
 		{
 			"zh-CN", "--help", "Lyonex · Go 终端与编程助手", "按 ID 或前缀恢复会话",
 			"仅在当前进程中自动允许写入、Shell、网络和 MCP 工具。不禁用沙箱，也不覆盖 --plan。", "设置文件系统沙箱策略",
-			"accept-edits 是 --allow-write 的别名",
+			"accept-edits 自动批准待询问的写入，不覆盖拒绝",
 		},
 		{
 			"en", "-h", "Lyonex " + Version + " - AI coding agent CLI", "Resume a session by ID or prefix",
 			"for this process only. Does not disable the sandbox or override --plan.", "Set the filesystem sandbox policy",
-			"accept-edits is an alias for --allow-write",
+			"accept-edits approves writes unless denied",
 		},
 	} {
 		t.Run(tc.lang, func(t *testing.T) {

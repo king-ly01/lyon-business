@@ -1413,6 +1413,42 @@ type delegateApproval struct {
 }
 
 func TestEngineDelegatePermissionCeiling(t *testing.T) {
+	t.Run("global off revokes automatic worktree writes", func(t *testing.T) {
+		isolateAgentTest(t)
+		t.Setenv("TMPDIR", t.TempDir())
+		ws := t.TempDir()
+		initGitTestRepo(t, ws)
+		parent, err := permissions.NewManager(ws, permissions.CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := permissions.NewManager(t.TempDir(), permissions.CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := other.SetGlobalAutoApprove(true); err != nil {
+			t.Fatal(err)
+		}
+		fs := newFakeServer(t,
+			func(w http.ResponseWriter, _ *http.Request, _ []byte) {
+				if err := other.SetGlobalAutoApprove(false); err != nil {
+					t.Error(err)
+				}
+				writeChat(w, "", "", []model.ToolCall{
+					makeToolCall("w", "write_file", `{"path":"child.txt","content":"blocked"}`),
+				}, model.Usage{})
+			},
+			respondChat("done", "", nil, model.Usage{}),
+		)
+		e := &Engine{Client: fs.client(), Model: "model-a", Workspace: ws, Lang: "en", Perms: parent, Registry: tools.NewDefaultRegistry()}
+		if _, err := e.delegate(t.Context(), tools.DelegateRequest{Mode: "worktree", Prompt: "try writing"}); err != nil {
+			t.Fatal(err)
+		}
+		if got := toolResultsByID(t, fs.requestBody(1))["w"]; got != i18n.T("en", "approval_denied_msg", "write_file") {
+			t.Fatalf("child write after off: %q", got)
+		}
+	})
+
 	t.Run("plan mode still applies after worktree approval", func(t *testing.T) {
 		isolateAgentTest(t)
 		t.Setenv("TMPDIR", t.TempDir())
@@ -2323,9 +2359,16 @@ func TestDelegateBatchTasks(t *testing.T) {
 			Workspace: ws,
 			Lang:      "en",
 		}
-		_, err = e.delegate(context.Background(), tools.DelegateRequest{Prompt: "fail after write", Worktree: true})
+		out, err := e.delegate(context.Background(), tools.DelegateRequest{Prompt: "fail after write", Worktree: true})
 		if err == nil || !strings.Contains(err.Error(), "worktree preserved at") {
 			t.Fatalf("delegate err = %v, want preserved worktree error", err)
+		}
+		wt := worktreeFieldValue(out, "Worktree:")
+		if wt == "" || !strings.Contains(out, "auto-commit skipped after failure") {
+			t.Fatal(out)
+		}
+		if runGitTest(t, "-C", wt, "rev-parse", "HEAD") != runGitTest(t, "-C", ws, "rev-parse", "HEAD") || strings.TrimSpace(runGitTest(t, "-C", wt, "status", "--porcelain")) != "?? salvaged.txt" {
+			t.Fatal("failed worktree was staged or committed")
 		}
 		branches := runGitTest(t, "-C", ws, "branch", "--list", "lyonex-wt-*")
 		if strings.TrimSpace(branches) == "" {

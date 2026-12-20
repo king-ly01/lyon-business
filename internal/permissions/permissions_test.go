@@ -78,6 +78,151 @@ func mustCanonical(t *testing.T, path string) string {
 	return resolved
 }
 
+func TestPromptGrantsAreBoundToSessionWorkspaceAndMCPTool(t *testing.T) {
+	isolateConfig(t)
+	m, err := NewManager(t.TempDir(), CLIOverrides{AcceptEdits: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.EffectiveSummary()[CapWrite] != Allow || m.EffectiveSummary()[CapShell] != Ask {
+		t.Fatal("wrong accept-edits scope")
+	}
+	for tool, want := range map[string]Decision{"write_file": Allow, "edit_file": Allow, "apply_patch": Allow, "remember": Ask, "delegate": Ask, "browser": Ask} {
+		if got, _ := m.EvaluateTool(CapWrite, tool); got != want {
+			t.Fatalf("%s: got %s want %s", tool, got, want)
+		}
+	}
+	if err := m.SetRule(ScopeGlobal, CapWrite, Deny); err != nil {
+		t.Fatal(err)
+	}
+	if m.EffectiveSummary()[CapWrite] != Deny {
+		t.Fatal("accept-edits overrode deny")
+	}
+	m.GrantSession(CapMCP, "a")
+	m.GrantSession(CapShell, "shell")
+	check := func(cap Capability, tool string, want Decision) {
+		t.Helper()
+		if got, _ := m.EvaluateTool(cap, tool); got != want {
+			t.Fatalf("%s: got %s want %s", tool, got, want)
+		}
+	}
+	check(CapMCP, "a", Allow)
+	check(CapMCP, "b", Ask)
+	check(CapShell, "background_run", Allow)
+	m.SetSessionID("next")
+	check(CapShell, "shell", Ask)
+	m.SetSessionID(defaultSessionID)
+	if err := m.ReloadWorkspace(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	check(CapShell, "shell", Ask)
+	check(CapMCP, "a", Ask)
+}
+
+func TestGlobalAutoApprove(t *testing.T) {
+	isolateConfig(t)
+	ws := t.TempDir()
+	const global = `{"rules":{"web":"deny"}}`
+	const project = `{"autoApprove":true,"rules":{"read":"ask","write":"ask","shell":"allow","web":"ask","mcp":"ask"}}`
+	writeGlobalPolicy(t, global)
+	writeProjectPolicy(t, ws, project)
+	load := func() *Manager {
+		t.Helper()
+		m, err := NewManager(ws, CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	m := load()
+	other := load()
+	child := other.CloneForDelegate(t.TempDir(), false, false)
+	before := m.EffectiveSummary()
+	if m.GlobalAutoApprove() || before[CapShell] != Ask || before[CapWrite] != Ask {
+		t.Fatal(before)
+	}
+	if err := m.SetGlobalAutoApprove(true); err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []*Manager{m, other, child, load(), m.CloneForDelegate(t.TempDir(), false, true)} {
+		if active.IsTrusted() || !active.GlobalAutoApprove() {
+			t.Fatal("incorrect trust or auto approval")
+		}
+		for _, cap := range AllCapabilities {
+			want := Allow
+			if cap == CapWeb {
+				want = Deny
+			}
+			if got, _ := active.EvaluateTool(cap, "test"); got != want {
+				t.Errorf("%s: got %s, want %s", cap, got, want)
+			}
+		}
+	}
+	if got, plan := m.CloneForDelegate(ws, true, false).Evaluate(CapShell); got != Deny || !plan {
+		t.Fatal(got, plan)
+	}
+	if err := m.SetGlobalAutoApprove(false); err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []*Manager{m, other, child, load()} {
+		if !reflect.DeepEqual(before, active.EffectiveSummary()) {
+			t.Fatal(active.EffectiveSummary())
+		}
+	}
+	for path, want := range map[string]string{globalPolicyPath(t): global, filepath.Join(ws, ".lyonex", "permissions.json"): project} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Fatalf("policy changed: %s: %s (%v)", path, got, err)
+		}
+	}
+}
+
+func TestGlobalAutoApproveSandboxAndInvalidSetting(t *testing.T) {
+	isolateConfig(t)
+	ws := t.TempDir()
+	writeProjectPolicy(t, ws, `{"sandbox":"read-only","rules":{"shell":"deny"}}`)
+	m, err := NewManager(ws, CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetGlobalAutoApprove(true); err != nil {
+		t.Fatal(err)
+	}
+	for _, active := range []*Manager{m, m.CloneForDelegate(t.TempDir(), false, true)} {
+		summary := active.EffectiveSummary()
+		if active.EffectiveSandbox() != sandbox.ModeReadOnly || summary[CapWrite] != Deny || summary[CapShell] != Deny {
+			t.Fatal(summary)
+		}
+	}
+	path := filepath.Join(filepath.Dir(globalPolicyPath(t)), "auto-approve")
+	for _, invalid := range []string{"on", "on ", "ON\n", "on\r\n", "on\n\n", "on\n" + strings.Repeat("x", 1<<20)} {
+		if err := os.WriteFile(path, []byte(invalid), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if m.GlobalAutoApprove() {
+			t.Fatalf("accepted malformed setting (%d bytes)", len(invalid))
+		}
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if m.GlobalAutoApprove() {
+		t.Fatal("removed setting still active")
+	}
+	target := filepath.Join(ws, "external")
+	if err := os.WriteFile(target, []byte("on\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Skip(err)
+	}
+	if m.GlobalAutoApprove() || m.SetGlobalAutoApprove(false) == nil {
+		t.Fatal("accepted symlink")
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "on\n" {
+		t.Fatalf("symlink target modified: %q %v", data, err)
+	}
+}
+
 func TestPrecedenceAndPlanMode(t *testing.T) {
 	cfgTmp := t.TempDir()
 	wsTmp := t.TempDir()
@@ -180,6 +325,13 @@ func TestPlanModeOverridesYolo(t *testing.T) {
 	}
 
 	m.SetSessionMode(ModeAuto)
+	if got, blocked := m.Evaluate(CapWrite); got != Deny || !blocked {
+		t.Fatal("session auto bypassed explicit --plan")
+	}
+	m, err = NewManager(t.TempDir(), CLIOverrides{AllowWrite: true, AllowShell: true, AllowWeb: true, AllowMCP: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, cap := range nonRead {
 		if got, blocked := m.Evaluate(cap); got != Allow || blocked {
 			t.Errorf("auto Evaluate(%s) = (%s, %v), want (allow, false)", cap, got, blocked)
@@ -467,7 +619,11 @@ func TestTrustedProjectOverridesExceptGlobalDeny(t *testing.T) {
 	if err := TrustWorkspace(ws); err != nil {
 		t.Fatal(err)
 	}
-	assertRules("trusted", map[Capability]Decision{CapWrite: Allow, CapRead: Ask, CapShell: Ask, CapWeb: Deny}, ModeAuto)
+	assertRules("trusted", map[Capability]Decision{CapWrite: Allow, CapRead: Ask, CapShell: Ask, CapWeb: Deny}, ModePlan)
+	m.SetSessionMode(ModeAcceptEdits)
+	if d, blocked := m.EvaluateTool(CapWrite, "write_file"); d != Deny || !blocked {
+		t.Fatal("trusted project bypassed global plan")
+	}
 	if err := RevokeWorkspace(ws); err != nil {
 		t.Fatal(err)
 	}
@@ -596,8 +752,8 @@ func TestSessionAndCLIBeatProjectAndIgnoreInvalidValues(t *testing.T) {
 		t.Fatalf("valid session rule must beat untrusted project deny: write = %s, want allow", got)
 	}
 	m.SetSessionMode(ModeAuto)
-	if got := m.EffectiveMode(); got != ModeAuto {
-		t.Fatalf("valid session mode must beat project plan: mode = %s, want auto", got)
+	if got := m.EffectiveMode(); got != ModePlan {
+		t.Fatalf("session auto bypassed project plan: %s", got)
 	}
 
 	mCLI, err := NewManager(ws, CLIOverrides{AllowWrite: true, Plan: true})

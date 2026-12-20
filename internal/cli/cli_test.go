@@ -223,6 +223,34 @@ func runInteractiveCLI(t *testing.T, args []string, script string) (int, string,
 	return code, out.String(), stderr.String()
 }
 
+func TestGlobalAutoApproveCLI(t *testing.T) {
+	ws, _, _ := setupEnv(t, "en")
+	run := func(script string, want ...string) {
+		t.Helper()
+		code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, script+"/exit\r")
+		for _, s := range want {
+			if code != 0 || !strings.Contains(out, s) {
+				t.Fatalf("want %q, exit=%d stderr=%q\n%s", s, code, stderr, out)
+			}
+		}
+	}
+	run("/permissions\r\x1b[A\r", "Global auto-approve: off", "Global auto-approve: on")
+	ws = t.TempDir()
+	run("/perm global status\r/status\r", "Global auto-approve: on", "shell=allow")
+	run("/permissions global off\r/status\r", "Global auto-approve: off", "shell=ask")
+	run("/permissions global on extra\r/permissions global status\r", "Usage: /permissions global", "Global auto-approve: off")
+	run("/permissions global on\r", "Global auto-approve: on")
+	writeConfigFile(t, filepath.Join(ws, ".lyonex", "permissions.json"), `{"rules":{"write":"ask"}}`)
+	srv := newCLIChatServer(t, sseHandler("", "", []model.ToolCall{
+		toolCall("write", "write_file", `{"path":"approved.txt","content":"ok"}`),
+	}), sseHandler("done", "", nil))
+	configureProfile(t, srv.URL(), "mock-model")
+	code, _, stderr := runHeadlessCLI(t, []string{"-C", ws, "-p", "write the file"})
+	if data, err := os.ReadFile(filepath.Join(ws, "approved.txt")); code != 0 || err != nil || string(data) != "ok" {
+		t.Fatalf("new process did not approve project ask: exit=%d stderr=%q file=%q err=%v", code, stderr, data, err)
+	}
+}
+
 func TestVersionAndHelp(t *testing.T) {
 	var out, stderr bytes.Buffer
 	term := ui.NewTestTerminal(strings.NewReader(""), &out, 80, 24, false)
@@ -358,7 +386,7 @@ func TestInteractiveHelpAndExit(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
 	for _, want := range []string{
-		"Lyonex 0.12.0 · Go",
+		"Lyonex 0.13.0 · Go",
 		"Lyonex Commands",
 		"/help",
 		"/language",
@@ -480,8 +508,8 @@ func TestInteractiveModelsDiscoveryFallback(t *testing.T) {
 			t.Fatalf("LoadProfiles: %v", err)
 		}
 		active, ok := pf.ActiveProfile()
-		if !ok || active.Model != "mock-model" {
-			t.Errorf("active profile model = %+v, want mock-model unchanged after window-only switch", active)
+		if !ok || active.Model != "alpha" {
+			t.Errorf("expected last model alpha, got %+v", active)
 		}
 	})
 
@@ -822,7 +850,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 		if !strings.Contains(out, "\x1b[H\x1b[2J") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
-		if count := strings.Count(out, "Lyonex 0.12.0 · Go"); count < 2 {
+		if count := strings.Count(out, "Lyonex 0.13.0 · Go"); count < 2 {
 			t.Errorf("banner count = %d, want at least 2 after clear", count)
 		}
 		assertNoForbiddenCLI(t, out)
@@ -831,6 +859,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 
 func TestInteractiveConnect(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
+	t.Setenv("OPENAI_API_KEY", "unrelated-preset-key")
 	script := "/connect\r" +
 		"\r" +
 		"demo\r" +
@@ -857,7 +886,7 @@ func TestInteractiveConnect(t *testing.T) {
 	if !ok {
 		t.Fatal("no active profile after /connect")
 	}
-	if active.Name != "demo" || active.Provider != "openai" || active.BaseURL != "https://example.invalid/v1" || active.Model != "demo-model" || active.API != "chat" {
+	if active.Name != "demo" || active.Provider != "openai" || active.BaseURL != "https://example.invalid/v1" || active.Model != "demo-model" || active.API != "" {
 		t.Errorf("saved profile = %+v", active)
 	}
 	if got := config.ResolveAPIKey(*active); got != "test-key" {
@@ -987,7 +1016,7 @@ func TestUpdateRejectsInvalidOrOlderTags(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 	executablePath = func() (string, error) { return filepath.Join(ws, "missing"), nil }
-	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.12.0": "up to date", "v0.4.invalid": "invalid release version", "v0.12.1": "has no lyonex-"} {
+	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.13.0": "up to date", "v0.4.invalid": "invalid release version", "v0.13.1": "has no lyonex-"} {
 		t.Run(tag, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"tag_name":%q}`, tag)
@@ -1628,8 +1657,8 @@ func TestInteractiveModelsLiveSwitchKeepsSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadProfiles: %v", err)
 	}
-	if active, ok := pf.ActiveProfile(); !ok || active.Model != "mock-model" || active.Name != "test" {
-		t.Errorf("active profile after window-only switch = %+v, want mock-model", active)
+	if active, ok := pf.ActiveProfile(); !ok || active.Model != "beta" || active.Name != "test" {
+		t.Errorf("expected last model beta, got %+v", active)
 	}
 
 	st, err := store.Open()

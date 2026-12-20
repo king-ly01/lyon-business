@@ -131,7 +131,11 @@ func (a *app) handleSlashCommand(line string) bool {
 	case "/thinking":
 		a.cmdThinking(arg)
 	case "/permissions":
-		a.cmdPermissions()
+		if arg == "" {
+			a.cmdPermissions()
+		} else {
+			a.cmdGlobalApproval(arg)
+		}
 	case "/trust":
 		a.cmdTrust(arg)
 	case "/language":
@@ -269,7 +273,7 @@ func (a *app) cmdHelp() {
 	}
 	mode := "ask"
 	if a.perms != nil && a.perms.EffectiveMode() != "" {
-		mode = string(a.perms.EffectiveMode())
+		mode = a.opts.displayMode(a.perms)
 	}
 	fmt.Fprintf(a.stdout, "  %-10s %-24s  %-10s %s\n", "Model:", modelName, "Effort:", effort)
 	fmt.Fprintf(a.stdout, "  %-10s %-24s  %-10s %s\n", "Thinking:", thinking, "Mode:", mode)
@@ -430,17 +434,18 @@ func (a *app) setLanguage(code string) {
 func (a *app) cmdMode(arg string) {
 	if strings.TrimSpace(arg) != "" {
 		mode := permissions.Mode(strings.ToLower(strings.TrimSpace(arg)))
-		if mode != permissions.ModeAuto && mode != permissions.ModePlan {
-			fmt.Fprintf(a.stdout, "Unknown mode: %s (use auto or plan)\n", arg)
+		if mode != permissions.ModeAuto && mode != permissions.ModePlan && mode != permissions.ModeAcceptEdits {
+			fmt.Fprintf(a.stdout, "Unknown mode: %s (use auto, plan or accept-edits)\n", arg)
 			return
 		}
 		a.setMode(mode)
 		return
 	}
-	current := a.perms.EffectiveMode()
+	current := permissions.Mode(a.opts.displayMode(a.perms))
 	items := []ui.SelectItem{
 		{Label: string(permissions.ModeAuto), Description: i18n.T(a.lang, "mode_auto_desc"), Value: string(permissions.ModeAuto), Selected: current == permissions.ModeAuto},
 		{Label: string(permissions.ModePlan), Description: i18n.T(a.lang, "mode_plan_desc"), Value: string(permissions.ModePlan), Selected: current == permissions.ModePlan},
+		{Label: "accept-edits", Description: "write: ask → allow", Value: "accept-edits", Selected: current == permissions.ModeAcceptEdits},
 	}
 	_, item, canceled, err := a.term.SelectOne(i18n.T(a.lang, "mode_title"), items, false)
 	if err != nil {
@@ -455,7 +460,34 @@ func (a *app) cmdMode(arg string) {
 
 func (a *app) setMode(mode permissions.Mode) {
 	a.perms.SetSessionMode(mode)
-	fmt.Fprintln(a.stdout, i18n.T(a.lang, "mode_switched", string(mode)))
+	fmt.Fprintln(a.stdout, i18n.T(a.lang, "mode_switched", a.opts.displayMode(a.perms)))
+}
+
+func (a *app) globalApprovalLabel() string {
+	state := "off"
+	if a.perms.GlobalAutoApprove() {
+		state = "on"
+	}
+	return i18n.T(a.lang, "perm_auto", state)
+}
+
+func (a *app) cmdGlobalApproval(arg string) {
+	switch action := strings.Join(strings.Fields(strings.ToLower(arg)), " "); action {
+	case "global on", "global off":
+		a.setGlobalApproval(action == "global on")
+	case "global status":
+		fmt.Fprintln(a.stdout, a.globalApprovalLabel())
+	default:
+		fmt.Fprintln(a.stdout, "Usage: /permissions global on|off|status")
+	}
+}
+
+func (a *app) setGlobalApproval(enabled bool) {
+	if err := a.perms.SetGlobalAutoApprove(enabled); err != nil {
+		fmt.Fprintln(a.stdout, err)
+		return
+	}
+	fmt.Fprintln(a.stdout, a.globalApprovalLabel())
 }
 
 func (a *app) cmdPermissions() {
@@ -475,6 +507,9 @@ func (a *app) cmdPermissions() {
 			Selected: i == 0,
 		})
 	}
+	scopeItems = append(scopeItems, ui.SelectItem{
+		Label: a.globalApprovalLabel(), Description: i18n.T(a.lang, "perm_auto_desc"), Value: "auto-approve",
+	})
 	_, scopeItem, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_scope_title"), scopeItems, false)
 	if err != nil {
 		fmt.Fprintln(a.stdout, err.Error())
@@ -483,13 +518,17 @@ func (a *app) cmdPermissions() {
 	if canceled {
 		return
 	}
+	if scopeItem.Value == "auto-approve" {
+		a.setGlobalApproval(!a.perms.GlobalAutoApprove())
+		return
+	}
 	scope := permissions.Scope(scopeItem.Value)
 
 	capItems := make([]ui.SelectItem, 0, len(permissions.AllCapabilities))
 	for _, cap := range permissions.AllCapabilities {
 		capItems = append(capItems, ui.SelectItem{
 			Label:       string(cap),
-			Description: string(a.perms.EffectiveRule(cap)),
+			Description: string(a.perms.RuleBeforeAutoApprove(cap)),
 			Value:       string(cap),
 		})
 	}
@@ -523,7 +562,7 @@ func (a *app) cmdPermissions() {
 	}
 	cap := permissions.Capability(capItem.Value)
 
-	currentDecision := a.perms.EffectiveRule(cap)
+	currentDecision := a.perms.RuleBeforeAutoApprove(cap)
 	decisionItems := []ui.SelectItem{
 		{Label: i18n.T(a.lang, "perm_allow"), Value: string(permissions.Allow), Selected: currentDecision == permissions.Allow},
 		{Label: i18n.T(a.lang, "perm_ask"), Value: string(permissions.Ask), Selected: currentDecision == permissions.Ask},
@@ -543,6 +582,9 @@ func (a *app) cmdPermissions() {
 		return
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "perm_saved", string(scope), string(cap), string(decision)))
+	if effective, _ := a.perms.Evaluate(cap); effective != decision {
+		fmt.Fprintf(a.stdout, "Effective: %s = %s\n", cap, effective)
+	}
 	if scope == permissions.ScopeProject {
 		a.syncWorkspaceTrust(true)
 	}
@@ -669,11 +711,8 @@ func (a *app) cmdConnect() {
 		baseURL = model.NormalizeBaseURL(defaultBaseURL)
 	}
 
-	defaultAPI := preset.DefaultAPI
-	if defaultAPI == "" {
-		defaultAPI = "chat"
-	}
-	if sameProvider && strings.TrimSpace(a.profile.API) != "" {
+	defaultAPI := "auto"
+	if sameProvider && !a.profile.AutoAPI && a.profile.API != "" {
 		defaultAPI = a.profile.API
 	}
 	apiType, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_api_type")+": ", defaultAPI, false)
@@ -685,10 +724,13 @@ func (a *app) cmdConnect() {
 		return
 	}
 	apiType = strings.ToLower(strings.TrimSpace(apiType))
-	if apiType != "chat" && apiType != "responses" {
+	if apiType != "chat" && apiType != "responses" && apiType != "auto" {
 		apiType = defaultAPI
 	}
 
+	if apiType == "auto" {
+		apiType = ""
+	}
 	defaultModel := preset.DefaultModel
 	if sameProvider && strings.TrimSpace(a.profile.Model) != "" {
 		defaultModel = a.profile.Model
@@ -718,33 +760,50 @@ func (a *app) cmdConnect() {
 	if apiKey != "" {
 		if err := config.SaveAPIKey(name, apiKey); err != nil {
 			fmt.Fprintf(a.stderr, "warning: save API key: %v\n", err)
+			return
 		}
 	}
 
 	p := config.Profile{
-		Name:      name,
-		Provider:  preset.ID,
-		BaseURL:   baseURL,
-		Model:     modelName,
-		API:       apiType,
-		APIKeyEnv: preset.DefaultKeyEnv,
+		Name:     name,
+		Provider: preset.ID,
+		BaseURL:  baseURL,
+		Model:    modelName,
+		API:      apiType,
+	}
+	resolvedKey := apiKey
+	if resolvedKey == "" {
+		if config.SameOrigin(baseURL, preset.DefaultURL) && preset.ID != "ollama" {
+			p.APIKeyEnv = preset.DefaultKeyEnv
+		}
+		if saved, err := config.LoadProfiles(); err == nil {
+			for _, prev := range saved.Profiles {
+				if prev.Name == name && config.SameOrigin(prev.BaseURL, baseURL) {
+					p.APIKeyEnv = prev.APIKeyEnv
+					break
+				}
+			}
+		}
+		var ok bool
+		resolvedKey, ok = p.ModelCredential()
+		if !ok {
+			fmt.Fprintln(a.stderr, errModelCredential)
+			return
+		}
 	}
 	if err := config.UpdateProfiles(func(pf *config.ProfilesFile) error {
 		pf.UpsertProfile(p)
 		return nil
 	}); err != nil {
 		fmt.Fprintf(a.stderr, "warning: save profiles: %v\n", err)
+		return
 	}
 
-	resolvedKey := apiKey
-	if resolvedKey == "" {
-		resolvedKey = config.ResolveAPIKey(p)
-	}
-	if resolvedKey == "" {
-		resolvedKey = strings.TrimSpace(os.Getenv("LYONEX_API_KEY"))
+	if a.opts.API != "" {
+		p.API = a.opts.API
 	}
 	a.profile = p
-	a.client = newModelClient(p.BaseURL, resolvedKey, p.API, a.lang)
+	a.client = modelClient(p, resolvedKey, a.lang)
 	a.engine.SetClient(a.client)
 	a.engine.SetModel(p.Model)
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "connect_saved", p.Name, p.BaseURL, p.Model))
@@ -797,7 +856,7 @@ func (a *app) refreshTargets() []config.Profile {
 	seen := make(map[string]struct{})
 	var targets []config.Profile
 	for _, p := range a.allProfiles() {
-		endpoint := config.CanonicalModelEndpoint(p.BaseURL)
+		endpoint := p.ModelScope()
 		if endpoint == "" {
 			continue
 		}
@@ -822,14 +881,28 @@ func (a *app) findProfile(name string) (config.Profile, bool) {
 	return config.Profile{}, false
 }
 
-// clientFor builds a client for a configured profile with the key resolution
-// ResolveActiveConnection applies: profile env or key file, then LYONEX_API_KEY.
-func (a *app) clientFor(p config.Profile) *model.Client {
-	key := config.ResolveAPIKey(p)
-	if key == "" {
-		key = strings.TrimSpace(os.Getenv("LYONEX_API_KEY"))
+var errModelCredential = errors.New("API key unavailable for this profile and endpoint")
+
+func modelClient(p config.Profile, key, lang string) *model.Client {
+	api := p.API
+	if p.AutoAPI {
+		api = ""
+	} else if api == "" {
+		api = strings.TrimSpace(os.Getenv("LYONEX_API"))
 	}
-	return newModelClient(p.BaseURL, key, p.API, a.lang)
+	c := newModelClient(p.BaseURL, key, api, lang)
+	if cache, err := config.LoadModelCache(); err == nil && c != nil {
+		c.AdoptV1(cache.Endpoints[config.ModelScope(p.BaseURL, key)].V1)
+	}
+	return c
+}
+
+func (a *app) clientFor(p config.Profile) *model.Client {
+	key, ok := p.ModelCredential()
+	if !ok {
+		return nil
+	}
+	return modelClient(p, key, a.lang)
 }
 
 // loadModelCache reads model-cache.json. An unreadable cache counts as empty
@@ -862,16 +935,21 @@ func listModels(ctx context.Context, client *model.Client) ([]model.ModelInfo, e
 		maxRetries = 1
 	}
 	listing := client.CloneWithMaxRetries(maxRetries)
-	return listing.ListModels(ctx)
+	items, err := listing.ListModels(ctx)
+	if err == nil && len(items) > 0 {
+		client.AdoptV1(listing.ModelBase() != model.NormalizeBaseURL(client.BaseURL))
+	}
+	return items, err
 }
 
-// refreshEndpointModels fetches the model list of one profile and merges it
-// into model-cache.json, returning what the upstream listed. The merge is
-// append-only, so an upstream error or an empty list never drops previously
-// cached models.
+// A failed or empty listing leaves the last complete snapshot intact.
 func (a *app) refreshEndpointModels(ctx context.Context, prof config.Profile, client *model.Client) ([]config.CachedModelInfo, error) {
-	if client == nil {
-		client = a.clientFor(prof)
+	key, ok := prof.ModelCredential()
+	if !ok {
+		return nil, errModelCredential
+	}
+	if client == nil || client.APIKey != key || client.BaseURL != model.NormalizeBaseURL(prof.BaseURL) {
+		client = modelClient(prof, key, a.lang)
 	}
 	if client == nil || strings.TrimSpace(client.BaseURL) == "" {
 		return nil, errors.New("empty model endpoint")
@@ -881,10 +959,14 @@ func (a *app) refreshEndpointModels(ctx context.Context, prof config.Profile, cl
 		return nil, err
 	}
 	items := cachedModels(discovered)
+	items = slices.DeleteFunc(items, func(m config.CachedModelInfo) bool {
+		return strings.ContainsAny(m.ID+m.OwnedBy, "\x00\r\n\t") || (client.APIKey != "" && (strings.Contains(m.ID, client.APIKey) || strings.Contains(m.OwnedBy, client.APIKey)))
+	})
 	if len(items) == 0 {
 		return nil, nil
 	}
-	entry, err := config.MergeEndpointModels(prof.BaseURL, prof.Provider, prof.Name, items)
+	v1 := client.ModelBase() != model.NormalizeBaseURL(client.BaseURL)
+	entry, err := config.ReplaceModels(config.ModelScope(prof.BaseURL, client.APIKey), prof.Provider, prof.Name, items, v1)
 	if err != nil {
 		return items, err
 	}
@@ -941,8 +1023,8 @@ func (a *app) startBackgroundRefresh(cache *config.ModelCache, targets []config.
 		a.bgInFlight = make(map[string]struct{})
 	}
 	for _, p := range targets {
-		ep := config.CanonicalModelEndpoint(p.BaseURL)
-		if ep == "" || !cache.IsStale(p.BaseURL, modelCacheTTL) {
+		ep := p.ModelScope()
+		if ep == "" || !cache.IsStale(ep, modelCacheTTL) {
 			continue
 		}
 		if _, busy := a.bgInFlight[ep]; busy {
@@ -950,7 +1032,11 @@ func (a *app) startBackgroundRefresh(cache *config.ModelCache, targets []config.
 		}
 		a.bgInFlight[ep] = struct{}{}
 		claimed = append(claimed, ep)
-		pending = append(pending, modelRefresh{profile: p, client: a.clientFor(p)})
+		client := a.clientFor(p)
+		if p.Name == a.profile.Name && a.client != nil {
+			client = a.client
+		}
+		pending = append(pending, modelRefresh{profile: p, client: client})
 	}
 	a.bgMu.Unlock()
 	if len(pending) == 0 {
@@ -985,7 +1071,7 @@ func (a *app) refreshStaleModelsAtStartup() {
 	targets := a.refreshTargets()
 	endpoints := make([]string, 0, len(targets))
 	for _, p := range targets {
-		endpoints = append(endpoints, p.BaseURL)
+		endpoints = append(endpoints, p.ModelScope())
 	}
 	if !cache.HasAnyStale(endpoints, modelCacheTTL) {
 		return
@@ -1002,11 +1088,11 @@ func (a *app) cmdModelsRefresh() bool {
 		return false
 	}
 	activeClient := a.engine.CurrentClient()
-	activeEndpoint := config.CanonicalModelEndpoint(a.profile.BaseURL)
+	activeEndpoint := a.profile.ModelScope()
 	pending := make([]modelRefresh, 0, len(targets))
 	for _, p := range targets {
 		var c *model.Client
-		if activeClient != nil && p.Name == a.profile.Name && config.CanonicalModelEndpoint(p.BaseURL) == activeEndpoint {
+		if activeClient != nil && p.Name == a.profile.Name && p.ModelScope() == activeEndpoint {
 			c = activeClient
 		}
 		pending = append(pending, modelRefresh{profile: p, client: c})
@@ -1027,8 +1113,9 @@ func (a *app) cmdModelsRefresh() bool {
 		return false
 	}
 	total := 0
-	for _, entry := range a.loadModelCache().Endpoints {
-		total += len(entry.Models)
+	cache := a.loadModelCache()
+	for _, p := range targets {
+		total += len(cache.ModelsForEndpoint(p.ModelScope()))
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "models_cache_refreshed", refreshed, total))
 	return true
@@ -1095,7 +1182,7 @@ func (a *app) modelPicker() bool {
 	if current == "" {
 		current = a.profile.Model
 	}
-	active := cache.ModelsForEndpoint(a.profile.BaseURL)
+	active := cache.ModelsForEndpoint(a.profile.ModelScope())
 	var discoveryErr error
 	switch {
 	case len(active) > 0:
@@ -1152,12 +1239,11 @@ func (a *app) modelPicker() bool {
 			Selected:    m.ID == current,
 		})
 	}
-	// Keep the current model reachable without moving the cursor off the first
-	// listed model when it is not part of the active endpoint's list.
+	// Mark the manual ID independently of the initial cursor position.
 	if current != "" && !listed {
 		items = append(items, ui.SelectItem{
 			Label:       current,
-			Description: a.profile.Provider,
+			Description: a.profile.Provider + " [current]",
 			Value:       modelPickerValue(a.profile.Name, current),
 			Selected:    len(active) == 0,
 		})
@@ -1217,7 +1303,7 @@ func (a *app) discoverModels(client *model.Client) (models []config.CachedModelI
 // configured models to choose from.
 func anyConfiguredModel(cache *config.ModelCache, targets []config.Profile) bool {
 	for _, p := range targets {
-		if len(cache.ModelsForEndpoint(p.BaseURL)) > 0 || strings.TrimSpace(p.Model) != "" {
+		if len(cache.ModelsForEndpoint(p.ModelScope())) > 0 || strings.TrimSpace(p.Model) != "" {
 			return true
 		}
 	}
@@ -1228,11 +1314,11 @@ func anyConfiguredModel(cache *config.ModelCache, targets []config.Profile) bool
 // profile as "<profile>/<model>", one profile per distinct endpoint, plus
 // each profile's configured model.
 func (a *app) otherProfileModelItems(cache *config.ModelCache) []ui.SelectItem {
-	activeEndpoint := config.CanonicalModelEndpoint(a.profile.BaseURL)
+	activeEndpoint := a.profile.ModelScope()
 	endpoints := map[string]struct{}{activeEndpoint: {}}
 	var items []ui.SelectItem
 	for _, p := range a.allProfiles() {
-		endpoint := config.CanonicalModelEndpoint(p.BaseURL)
+		endpoint := p.ModelScope()
 		if p.Name == "" || endpoint == "" {
 			continue
 		}
@@ -1256,7 +1342,7 @@ func (a *app) otherProfileModelItems(cache *config.ModelCache) []ui.SelectItem {
 				Value:       modelPickerValue(p.Name, id),
 			})
 		}
-		cached := cache.ModelsForEndpoint(p.BaseURL)
+		cached := cache.ModelsForEndpoint(p.ModelScope())
 		sortCachedModels(cached)
 		for _, m := range cached {
 			add(m.ID, m.OwnedBy)
@@ -1284,7 +1370,7 @@ func modelDescription(provider, owner string) string {
 // without embedded credentials, and owner.
 func profileDescription(p config.Profile, owner string) string {
 	var parts []string
-	for _, part := range []string{p.Provider, redactURL(p.BaseURL), owner} {
+	for _, part := range []string{p.Provider, config.CanonicalModelEndpoint(p.BaseURL), owner} {
 		if part != "" {
 			parts = append(parts, part)
 		}
@@ -1305,7 +1391,7 @@ func (a *app) promptCustomModel(persistDefault bool) {
 	if value == "" {
 		return
 	}
-	a.applyModelWithPersistence(value, persistDefault)
+	a.applyModelWithPersistence(modelPickerValue(a.profile.Name, value), persistDefault)
 }
 
 func (a *app) fallbackModelItems() []ui.SelectItem {
@@ -1320,7 +1406,7 @@ func (a *app) fallbackModelItems() []ui.SelectItem {
 			return
 		}
 		seen[id] = struct{}{}
-		items = append(items, ui.SelectItem{Label: id, Description: desc, Value: id, Selected: selected})
+		items = append(items, ui.SelectItem{Label: id, Description: desc, Value: modelPickerValue(a.profile.Name, id), Selected: selected})
 	}
 	current := a.engine.CurrentModel()
 	if current == "" {
@@ -1353,21 +1439,39 @@ func (a *app) applyModel(raw string) {
 
 func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 	profile, newModel := a.resolveModelTarget(raw)
+	if a.opts.API != "" {
+		profile.API, profile.AutoAPI = a.opts.API, false
+	}
 	if newModel == "" {
 		return
 	}
+	key, ok := profile.ModelCredential()
+	if !ok {
+		fmt.Fprintln(a.stderr, errModelCredential)
+		return
+	}
 	profileSwitched := profile.Name != a.profile.Name ||
-		config.CanonicalModelEndpoint(profile.BaseURL) != config.CanonicalModelEndpoint(a.profile.BaseURL) ||
-		profile.API != a.profile.API ||
+		(a.client != nil && a.client.APIKey != key) ||
+		profile.ModelScope() != a.profile.ModelScope() ||
+		profile.AutoAPI != a.profile.AutoAPI || profile.API != a.profile.API ||
 		profile.APIKeyEnv != a.profile.APIKeyEnv
 	if profileSwitched || (a.client == nil && strings.TrimSpace(profile.BaseURL) != "") {
 		a.profile = profile
-		a.client = a.clientFor(profile)
+		a.client = modelClient(profile, key, a.lang)
 		a.engine.SetClient(a.client)
 	}
 	a.profile.Model = newModel
+	if a.profile.API == "" {
+		a.profile.API = strings.TrimSpace(os.Getenv("LYONEX_API"))
+		a.profile.AutoAPI = a.profile.API == ""
+	}
+	if a.profile.AutoAPI {
+		a.profile.API = model.Protocol("", newModel)
+	}
 	if persistProfile {
 		a.persistActiveModel(a.profile, newModel)
+	} else if err := config.RememberModel(a.profile); err != nil {
+		fmt.Fprintf(a.stderr, "warning: save last selection: %v\n", err)
 	}
 	// Live switch: the engine picks the new model up before its next request.
 	a.engine.SetModel(newModel)
@@ -1377,79 +1481,140 @@ func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 		}
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "models_switched", newModel))
-	baseDisplay := redactURL(profile.BaseURL)
-	if baseDisplay == "" {
-		baseDisplay = strings.TrimSpace(profile.BaseURL)
-	}
+	baseDisplay := config.CanonicalModelEndpoint(profile.BaseURL)
 	if persistProfile {
 		if profileSwitched {
 			fmt.Fprintln(a.stdout, i18n.T(a.lang, "connect_saved", a.profile.Name, baseDisplay, newModel))
 		}
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "models_saved_default", newModel))
 	} else if profileSwitched {
-		fmt.Fprintf(a.stdout, "Active profile for this window: %q (%s)\n", profile.Name, baseDisplay)
+		fmt.Fprintf(a.stdout, "Active profile: %q (%s)\n", profile.Name, baseDisplay)
 	}
 }
 
-// resolveModelTarget maps a /models argument to the profile that serves the
-// model and the model ID. A picker value names its profile. A typed argument
-// keeps the active profile when that endpoint serves the model, and otherwise
-// moves to the first other configured profile that lists it.
+func selectModel(opts *cliOptions) error {
+	pf, err := config.LoadProfiles()
+	if err != nil {
+		return err
+	}
+	if opts.Profile != "" {
+		for _, p := range pf.Profiles {
+			if p.Name == opts.Profile {
+				return nil
+			}
+		}
+		return errors.New("profile not found")
+	}
+	active, ok := pf.ActiveProfile()
+	if !ok {
+		return nil
+	}
+	profiles := []config.Profile{*active}
+	for _, p := range pf.Profiles {
+		if p.Name != active.Name || p.Model != active.Model {
+			profiles = append(profiles, p)
+		}
+	}
+	var cache *config.ModelCache
+	if !opts.RuntimeInfo {
+		cache, _ = config.LoadModelCache()
+	}
+	p, id, err := routeModel(*active, profiles, cache, strings.TrimSpace(opts.Model))
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		return errors.New("model ID is required")
+	}
+	opts.Profile, opts.Model = p.Name, id
+	return nil
+}
+
+// Picker values bind a profile explicitly. Typed IDs match in full before
+// parsing profile/model, including when a vendor is also a profile name.
 func (a *app) resolveModelTarget(raw string) (config.Profile, string) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return config.Profile{}, ""
 	}
-	cache := a.loadModelCache()
-	serves := func(p config.Profile, id string) bool {
-		if id == "" {
-			return false
+	if name, id, ok := strings.Cut(raw, "\x00"); ok {
+		if name == "" {
+			return a.profile, strings.TrimSpace(id)
 		}
-		if strings.TrimSpace(p.Model) == id {
-			return true
+		p, _ := a.findProfile(name)
+		if p.Name == "" {
+			return p, ""
 		}
-		for _, m := range cache.ModelsForEndpoint(p.BaseURL) {
-			if m.ID == id {
-				return true
+		return p, strings.TrimSpace(id)
+	}
+	profiles := a.allProfiles()
+	// The live model may differ from the account's configured model.
+	if pf, err := config.LoadProfiles(); err == nil {
+		for _, saved := range pf.Profiles {
+			if saved.Name == a.profile.Name && saved.Model == raw && saved.ModelScope() == a.profile.ModelScope() {
+				profiles = append(profiles, saved)
 			}
 		}
-		return false
 	}
+	p, id, err := routeModel(a.profile, profiles, a.loadModelCache(), raw)
+	if err != nil {
+		fmt.Fprintln(a.stdout, err)
+		return config.Profile{}, ""
+	}
+	return p, id
+}
 
-	if profileName, modelID, ok := strings.Cut(raw, "\x00"); ok {
-		if p, found := a.findProfile(profileName); found {
-			if strings.TrimSpace(modelID) == "" {
-				return config.Profile{}, ""
+func routeModel(active config.Profile, profiles []config.Profile, cache *config.ModelCache, raw string) (config.Profile, string, error) {
+	var target config.Profile
+	var scope string
+	ambiguous := false
+	prefix, suffix, split := strings.Cut(raw, "/")
+	var qualified *config.Profile
+	if split && strings.HasPrefix(prefix, "@") {
+		for _, p := range profiles {
+			if p.Name != "" && "@"+p.Name == prefix {
+				return p, strings.TrimSpace(suffix), nil
 			}
-			return p, strings.TrimSpace(modelID)
-		}
-		raw = strings.TrimSpace(modelID)
-	}
-	if profileName, modelID, ok := strings.Cut(raw, "/"); ok {
-		if p, found := a.findProfile(profileName); found {
-			modelID = strings.TrimSpace(modelID)
-			// A model ID that itself contains a slash (vendor/model) stays on
-			// the active endpoint when that endpoint lists it and the
-			// same-named profile does not serve the suffix.
-			if modelID == "" || (serves(a.profile, raw) && !serves(p, modelID)) {
-				return a.profile, raw
-			}
-			return p, modelID
 		}
 	}
-	if serves(a.profile, raw) {
-		return a.profile, raw
-	}
-	activeEndpoint := config.CanonicalModelEndpoint(a.profile.BaseURL)
-	for _, p := range a.allProfiles() {
-		if config.CanonicalModelEndpoint(p.BaseURL) == activeEndpoint {
+	for _, p := range profiles {
+		if split && p.Name != "" && p.Name == prefix {
+			q := p
+			qualified = &q
+		}
+		key := config.CanonicalModelEndpoint(p.BaseURL)
+		if cache != nil {
+			key = p.ModelScope()
+			// Keep configured IDs routable to their owner even when its key is missing.
+			if key == "" && p.Model == raw && p.BaseURL != "" {
+				key = "\x00unavailable:" + p.Name
+			}
+		} else if key != "" {
+			key += "\x00" + p.Name
+		}
+		if key == "" || (p.Model != raw && !slices.ContainsFunc(cache.ModelsForEndpoint(key), func(m config.CachedModelInfo) bool { return m.ID == raw })) {
 			continue
 		}
-		if serves(p, raw) {
-			return p, raw
+		if p.Name == active.Name {
+			return active, raw, nil
+		}
+		if scope != "" && scope != key {
+			ambiguous = true
+		}
+		if scope == "" {
+			target, scope = p, key
 		}
 	}
-	return a.profile, raw
+	if ambiguous {
+		return config.Profile{}, "", errors.New("ambiguous model ID; specify profile/model")
+	}
+	if scope != "" {
+		return target, raw, nil
+	}
+	if qualified != nil {
+		return *qualified, strings.TrimSpace(suffix), nil
+	}
+	return active, raw, nil
 }
 
 // persistActiveModel stores the model on the active profile in profiles.json
@@ -1977,10 +2142,7 @@ func (a *app) cmdStatus() {
 	}
 	fmt.Fprintf(a.stdout, "  Provider: %s\n", provider)
 	fmt.Fprintf(a.stdout, "  Model: %s\n", a.engine.CurrentModel())
-	apiMode := strings.TrimSpace(a.profile.API)
-	if apiMode == "" {
-		apiMode = "chat"
-	}
+	apiMode := model.Protocol(a.profile.API, a.engine.CurrentModel())
 	fmt.Fprintf(a.stdout, "  API: %s\n", apiMode)
 	if strings.TrimSpace(a.profile.BaseURL) != "" {
 		fmt.Fprintf(a.stdout, "  Base URL: %s\n", a.profile.BaseURL)
@@ -1991,7 +2153,7 @@ func (a *app) cmdStatus() {
 	} else {
 		fmt.Fprintln(a.stdout, "  Trust: untrusted")
 	}
-	fmt.Fprintf(a.stdout, "  Mode: %s\n", a.perms.EffectiveMode())
+	fmt.Fprintf(a.stdout, "  Mode: %s\n", a.opts.displayMode(a.perms))
 	thinking := "off"
 	if a.showThinkingEnabled() {
 		thinking = "on"
@@ -2012,6 +2174,7 @@ func (a *app) cmdStatus() {
 		permParts = append(permParts, fmt.Sprintf("%s=%s", cap, summary[cap]))
 	}
 	fmt.Fprintf(a.stdout, "  Permissions: %s\n", strings.Join(permParts, " "))
+	fmt.Fprintln(a.stdout, " ", a.globalApprovalLabel())
 	fmt.Fprintf(a.stdout, "  Language: %s\n", a.lang)
 	fmt.Fprintf(a.stdout, "  Session: %s (%d messages)\n", a.engine.SessionID, len(a.engine.Messages))
 	fmt.Fprintf(a.stdout, "  Sharing: %s\n", a.sharingStatusLine())

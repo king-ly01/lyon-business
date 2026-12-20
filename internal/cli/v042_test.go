@@ -776,17 +776,17 @@ func TestV042ModelsWindowIsolationDefaultAndPickerKeys(t *testing.T) {
 		v040Endpoint(providerA.URL(), "prof-a", "m-alpha", "m-beta"),
 		v040Endpoint(providerB.URL(), "prof-b", "m-gamma", "m-delta"))
 
-	// 1. /models <spec> & Enter in picker isolate window only (profiles.json untouched).
+	// 1. Restore the switched profile without changing the configured default.
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/models prof-b/m-gamma\r/status\r/exit\r")
 	if code != 0 || !strings.Contains(out, "Model: m-gamma") {
 		t.Fatalf("window switch failed: code=%d stderr=%q\n%s", code, stderr, out)
 	}
-	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-alpha" {
-		t.Fatalf("profiles.json changed after window-only /models: %+v", active)
+	if active := v040ActiveProfile(t); active.Name != "prof-b" || active.Model != "m-gamma" {
+		t.Fatalf("last selection not saved: %+v", active)
 	}
 
 	// 2. Pressing 'd' in /models picker switches window AND persists default in profiles.json.
-	code, out, stderr = runInteractiveCLI(t, []string{"-C", ws}, "/models\r\x1b[Bd/exit\r")
+	code, out, stderr = runInteractiveCLI(t, []string{"-C", ws}, "/models prof-a/m-alpha\r/models\r\x1b[Bd/exit\r")
 	if code != 0 {
 		t.Fatalf("'d' key failed: code=%d stderr=%q\n%s", code, stderr, out)
 	}

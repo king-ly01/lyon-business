@@ -347,7 +347,7 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = fmt.Fprint(w, `{"data":[{"id":"e2e-alpha","owned_by":"mock"},{"id":"e2e-beta","owned_by":"mock"}]}`)
-		case "/chat/completions":
+		case "/v1/chat/completions":
 			raw, _ := io.ReadAll(r.Body)
 			var body map[string]any
 			_ = json.Unmarshal(raw, &body)
@@ -587,8 +587,8 @@ func TestE2EModels404FallbackToPreset(t *testing.T) {
 		t.Fatalf("LoadProfiles: %v", err)
 	}
 	active, ok := pf.ActiveProfile()
-	if !ok || active.Model != "init-fallback" {
-		t.Errorf("active profile = %+v, want init-fallback unchanged after window-only switch", active)
+	if !ok || active.Model != "manual-e2e-model" {
+		t.Errorf("expected last model manual-e2e-model, got %+v", active)
 	}
 	assertNoForbiddenCLI(t, out)
 }

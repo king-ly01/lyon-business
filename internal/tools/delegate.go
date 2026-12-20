@@ -21,6 +21,9 @@ func (t *DelegateTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
+			"role": {"type":"string","enum":["explore","core","audit"],"description":"Use the configured role model on this endpoint; defaults to explore for reads, core for edits."},
+			"max_tool_calls": {"type":"integer","minimum":1},
+			"max_read_calls": {"type":"integer","minimum":0},
 			"prompt": {"type": "string", "description": "Clear task description for a single child agent (provide either prompt or tasks)."},
 			"tasks": {
 				"type": "array",
@@ -28,6 +31,9 @@ func (t *DelegateTool) Parameters() json.RawMessage {
 				"items": {
 					"type": "object",
 					"properties": {
+						"role": {"type":"string","enum":["explore","core","audit"]},
+						"max_tool_calls": {"type":"integer","minimum":1},
+						"max_read_calls": {"type":"integer","minimum":0},
 						"title": {"type": "string", "description": "Optional short label for this subtask."},
 						"prompt": {"type": "string", "description": "Clear task description for this subtask."},
 						"agent": {"type": "string", "description": "Optional custom agent name override."},
@@ -51,8 +57,6 @@ func normalizeDelegateMode(agent, mode string, worktree bool) (string, bool) {
 	switch {
 	case worktree || strings.EqualFold(trimmedMode, "worktree"):
 		return "worktree", true
-	case strings.EqualFold(trimmedMode, "auto"):
-		return "auto", false
 	case trimmedMode == "" && strings.TrimSpace(agent) != "":
 		return "", false
 	default:

@@ -720,41 +720,144 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	defer a.term.ShowActivity("")
 
 	var activityMu sync.Mutex
-	activeTools := make(map[string]bool) // CallID -> is delegate
-	activeAgents := 0
+	activeTools := make(map[string]string)
+	toolLabel := func(name string, args json.RawMessage) string {
+		label := name
+		switch name {
+		case "shell", "read_file", "write_file", "edit_file", "list_dir":
+			var preview struct{ Path, Command string }
+			if json.Unmarshal(args, &preview) == nil {
+				detail := preview.Path
+				if name == "shell" {
+					detail = preview.Command
+				}
+				if c := a.engine.CurrentClient(); c != nil && c.APIKey != "" {
+					detail = strings.ReplaceAll(detail, c.APIKey, "***")
+				}
+				label += " " + activityText(detail)
+			}
+		}
+		return dockText(label)
+	}
+	type activity struct {
+		title   string
+		started time.Time
+		tools   map[string]string
+	}
+	var agents []*activity
+	completed, failed := 0, 0
+	scheduler := a.engine.DelegateScheduler()
 	showActivity := func() {
-		if len(activeTools) == 0 {
+		if a.isTurnSuppressed(turnSeq) {
+			return
+		}
+		if len(activeTools) == 0 && len(agents) == 0 {
 			a.term.ShowActivity(thinking)
 			return
 		}
-		a.term.ShowActivity(fmt.Sprintf(activityFormat, activeAgents, len(activeTools)))
+		line := fmt.Sprintf(activityFormat, len(agents), len(activeTools))
+		if len(agents) > 0 || completed+failed > 0 {
+			cfg, _, waiting, target := scheduler.Snapshot()
+			line += fmt.Sprintf(" · %s slots=%d queued=%d done=%d failed=%d", cfg.Mode, target, waiting, completed, failed)
+		}
+		if len(agents) == 0 {
+			for _, label := range activeTools {
+				line += " · " + label
+				break
+			}
+		}
+		for i, item := range agents {
+			if i == 3 {
+				line += fmt.Sprintf(" / +%d", len(agents)-i)
+				break
+			}
+			tool := "…"
+			for _, label := range item.tools {
+				tool = label
+				break
+			}
+			line += fmt.Sprintf(" / %ds %.32s · %.28s", int(time.Since(item.started).Seconds()), tool, item.title)
+		}
+		a.term.ShowActivity(line)
 	}
+	stopClock := make(chan struct{})
+	clockDone := make(chan struct{})
+	go func() {
+		defer close(clockDone)
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopClock:
+				return
+			case <-ticker.C:
+				activityMu.Lock()
+				if len(agents) > 0 {
+					showActivity()
+				}
+				activityMu.Unlock()
+			}
+		}
+	}()
+	defer func() { close(stopClock); <-clockDone }()
 
 	hooks := agent.Hooks{
+		OnAgentStart: func(title string) (agent.Hooks, func(bool)) {
+			if c := a.engine.CurrentClient(); c != nil && c.APIKey != "" {
+				title = strings.ReplaceAll(title, c.APIKey, "***")
+			}
+			item := &activity{title: activityText(title), started: time.Now(), tools: make(map[string]string)}
+			activityMu.Lock()
+			agents = append(agents, item)
+			showActivity()
+			activityMu.Unlock()
+			return agent.Hooks{
+				OnToolCall: func(call agent.ToolCallEvent) {
+					activityMu.Lock()
+					defer activityMu.Unlock()
+					item.tools[call.CallID] = toolLabel(call.Name, call.Args)
+					showActivity()
+				},
+				OnToolResult: func(result agent.ToolOutcome) {
+					activityMu.Lock()
+					defer activityMu.Unlock()
+					delete(item.tools, result.CallID)
+					showActivity()
+				},
+			}, func(success bool) {
+				activityMu.Lock()
+				defer activityMu.Unlock()
+				if success {
+					completed++
+				} else {
+					failed++
+				}
+				for i, v := range agents {
+					if v == item {
+						agents = append(agents[:i], agents[i+1:]...)
+						break
+					}
+				}
+				showActivity()
+			}
+		},
 		OnToolCall: func(call agent.ToolCallEvent) {
 			activityMu.Lock()
 			defer activityMu.Unlock()
 			if _, exists := activeTools[call.CallID]; exists || a.isTurnSuppressed(turnSeq) {
 				return
 			}
-			delegate := call.Name == "delegate"
-			activeTools[call.CallID] = delegate
-			if delegate {
-				activeAgents++
-			}
+			activeTools[call.CallID] = toolLabel(call.Name, call.Args)
 			showActivity()
 		},
 		OnToolResult: func(result agent.ToolOutcome) {
 			activityMu.Lock()
 			defer activityMu.Unlock()
-			delegate, exists := activeTools[result.CallID]
+			_, exists := activeTools[result.CallID]
 			if !exists || a.isTurnSuppressed(turnSeq) {
 				return
 			}
 			delete(activeTools, result.CallID)
-			if delegate {
-				activeAgents--
-			}
 			showActivity()
 		},
 		OnThinkingDelta: func(delta string) {
@@ -796,13 +899,14 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 				return
 			}
 			tracker.capture(name, args)
-			sp.OnToolStart(name, string(args))
+			display := a.toolDisplay(string(args))
+			sp.OnToolStart(name, display)
 			needsTrailingNewline = false
 			if a.shareHost != nil {
 				a.shareHost.Broadcast(sharing.Event{
 					Type:     sharing.EventToolStart,
 					ToolName: name,
-					ToolArgs: string(args),
+					ToolArgs: display,
 				})
 			}
 		},
@@ -810,6 +914,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			if a.isTurnSuppressed(turnSeq) {
 				return
 			}
+			output, err = a.toolDisplay(output), a.toolDisplayError(err)
 			sp.OnToolEnd(name, output, err)
 			needsTrailingNewline = false
 			if a.shareHost != nil {
@@ -913,7 +1018,7 @@ func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permis
 	if a.shareHost == nil {
 		return a.approveTool(ctx, toolName, cap, args)
 	}
-	detail := argumentPreview(args)
+	detail := a.approvalPreview(args)
 	var localPrompt func(context.Context) (int, error)
 	if a.term != nil && a.term.TTY() {
 		localPrompt = func(appCtx context.Context) (int, error) {

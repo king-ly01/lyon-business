@@ -596,14 +596,14 @@ func TestResolveActiveConnection(t *testing.T) {
 		t.Setenv("LYONEX_API", "chat")
 
 		p, key, ok := ResolveActiveConnection(
-			"  https://override.example.invalid/v1  ",
+			"  https://saved.example.invalid:443/override  ",
 			"  override-model ",
 			"  RESPONSES ",
 		)
 		if !ok {
 			t.Fatalf("expected configured=true")
 		}
-		if p.BaseURL != "https://override.example.invalid/v1" {
+		if p.BaseURL != "https://saved.example.invalid:443/override" {
 			t.Errorf("BaseURL = %q", p.BaseURL)
 		}
 		if p.Model != "override-model" {

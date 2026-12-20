@@ -74,12 +74,10 @@ type Client struct {
 	// go straight to chat completions. It must not be copied by value, which
 	// makes Client non-copyable too: clone with CloneWithMaxRetries.
 	responsesUnsupported atomic.Bool
+	discoveredV1         atomic.Bool
 }
 
 func NewClient(baseURL, apiKey, api, lang string) *Client {
-	if api == "" {
-		api = "chat"
-	}
 	return &Client{
 		BaseURL:        NormalizeBaseURL(baseURL),
 		APIKey:         strings.TrimSpace(apiKey),
@@ -135,6 +133,7 @@ func (c *Client) CloneWithMaxRetries(maxRetries int) *Client {
 		MaxRetries:     maxRetries,
 		RetryBaseDelay: c.RetryBaseDelay,
 	}
+	clone.discoveredV1.Store(c.discoveredV1.Load())
 	if c.responsesUnsupported.Load() {
 		clone.responsesUnsupported.Store(true)
 	}
@@ -163,14 +162,11 @@ func (c *Client) ReasoningSource(modelName string) string {
 	if c == nil {
 		return ""
 	}
-	u, err := url.Parse(NormalizeBaseURL(c.BaseURL))
+	u, err := url.Parse(c.ModelBase())
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
 	}
-	api := strings.ToLower(strings.TrimSpace(c.API))
-	if api == "" {
-		api = "chat"
-	}
+	api := Protocol(c.API, modelName)
 	base := strings.ToLower(u.Scheme + "://" + u.Host + u.EscapedPath())
 	return base + "|" + api + "|" + strings.ToLower(strings.TrimSpace(modelName))
 }
@@ -212,18 +208,39 @@ func (c *Client) retryDelay(attempt int, retryAfterHeader string) time.Duration 
 	return retryBackoff(baseDelay, attempt, retryAfterHeader)
 }
 
+type rateLimitKey struct{}
+
+// WithRateLimitObserver sees even 429 responses absorbed by the retry loop.
+func WithRateLimitObserver(ctx context.Context, notify func()) context.Context {
+	return context.WithValue(ctx, rateLimitKey{}, notify)
+}
+
 func (c *Client) doAttemptWithRetry(
 	ctx context.Context,
 	buildReq func() (*http.Request, error),
 	consume func(resp *http.Response) (retry bool, err error),
 ) error {
 	switching, _ := ctx.Value(fallbackKey{}).(bool)
+	waitForRetry := func(delay time.Duration) error {
+		if b := turnBudget(ctx); b != nil {
+			switch b.StopReason(true) {
+			case "request_limit":
+				return ErrRequestLimit
+			case "token_limit":
+				return ErrTokenLimit
+			}
+		}
+		return sleepCtx(ctx, delay)
+	}
 	retries := c.retryLimitForAttempt(switching)
 	failures := 0
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {
 		req, err := buildReq()
 		if err != nil {
+			return err
+		}
+		if err := turnBudget(ctx).beforeAttempt(); err != nil {
 			return err
 		}
 		resp, err := c.HTTPClient.Do(req)
@@ -246,7 +263,7 @@ func (c *Client) doAttemptWithRetry(
 			}
 			lastErr = err
 			if attempt < retries {
-				if err := sleepCtx(ctx, c.retryDelay(attempt, "")); err != nil {
+				if err := waitForRetry(c.retryDelay(attempt, "")); err != nil {
 					return err
 				}
 				continue
@@ -255,6 +272,11 @@ func (c *Client) doAttemptWithRetry(
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			if resp.StatusCode == http.StatusTooManyRequests {
+				if notify, ok := ctx.Value(rateLimitKey{}).(func()); ok {
+					notify()
+				}
+			}
 			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 			_ = resp.Body.Close()
 
@@ -267,7 +289,7 @@ func (c *Client) doAttemptWithRetry(
 			failures = 0
 			if isTransientStatus(resp.StatusCode) && attempt < retries {
 				lastErr = parsedErr
-				if err := sleepCtx(ctx, c.retryDelay(attempt, resp.Header.Get("Retry-After"))); err != nil {
+				if err := waitForRetry(c.retryDelay(attempt, resp.Header.Get("Retry-After"))); err != nil {
 					return err
 				}
 				continue
@@ -294,7 +316,7 @@ func (c *Client) doAttemptWithRetry(
 		}
 		if retry && attempt < retries {
 			lastErr = err
-			if err := sleepCtx(ctx, c.retryDelay(attempt, "")); err != nil {
+			if err := waitForRetry(c.retryDelay(attempt, "")); err != nil {
 				return err
 			}
 			continue
@@ -466,7 +488,24 @@ func (c *Client) doStreamWithRetry(
 			gate = newStreamEventGate(onEvent)
 			emit = gate.emit
 		}
+		budget := turnBudget(ctx)
+		var reported Usage
+		if budget != nil && budget.limited {
+			forward := emit
+			emit = func(ev StreamEvent) {
+				if ev.Usage != nil {
+					reported = *ev.Usage
+				}
+				if forward != nil {
+					forward(ev)
+				}
+			}
+		}
 		res, err := parseResp(resp, emit)
+		if res != nil && res.Usage != (Usage{}) {
+			reported = res.Usage
+		}
+		budget.charge(reported)
 		if err != nil {
 			retry := isRetryableStreamErr(err) && (gate == nil || !gate.flushed)
 			return retry, err
@@ -613,6 +652,31 @@ func (c *Client) setHeaders(req *http.Request) {
 	}
 }
 
+func Protocol(api, id string) string {
+	if api = strings.ToLower(strings.TrimSpace(api)); api != "" && api != "auto" {
+		return api
+	}
+	id = strings.ToLower(id)
+	for _, family := range []string{"gpt-5", "gpt-6", "o3", "o4", "codex"} {
+		if strings.Contains(id, family) {
+			return "responses"
+		}
+	}
+	return "chat"
+}
+
+// AdoptV1 records only a path decision; discovery cannot override the origin.
+func (c *Client) AdoptV1(v1 bool) {
+	c.discoveredV1.Store(v1 && isBareHostPath(NormalizeBaseURL(c.BaseURL)))
+}
+func (c *Client) ModelBase() string {
+	base := NormalizeBaseURL(c.BaseURL)
+	if c.discoveredV1.Load() {
+		return base + "/v1"
+	}
+	return base
+}
+
 // ListModels discovers available models from <base>/models, retrying <base>/v1/models on 404 for bare hosts.
 func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	base := NormalizeBaseURL(c.BaseURL)
@@ -620,9 +684,16 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	if err != nil {
 		var apiErr *APIError
 		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound && isBareHostPath(base) {
-			return c.fetchModelsURL(ctx, base+"/v1/models")
+			models, err = c.fetchModelsURL(ctx, base+"/v1/models")
+			if err == nil && len(models) > 0 {
+				c.AdoptV1(true)
+			}
+			return models, err
 		}
 		return nil, err
+	}
+	if len(models) > 0 {
+		c.AdoptV1(false)
 	}
 	return models, nil
 }
@@ -661,7 +732,7 @@ func (c *Client) fetchModelsURL(ctx context.Context, endpoint string) ([]ModelIn
 // answer is remembered on the client and falls back to chat completions at
 // once; every later call on this client skips /responses.
 func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
-	if c.API == "responses" && !c.responsesUnsupported.Load() {
+	if Protocol(c.API, req.Model) == "responses" && !c.responsesUnsupported.Load() {
 		resp, err := c.streamResponses(ctx, req, onEvent, progress)
 		if !isResponsesUnsupported(err) {
 			return resp, err
@@ -692,7 +763,7 @@ func (r ChatRequest) reasoningEffort() string {
 }
 
 func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
-	endpoint := NormalizeBaseURL(c.BaseURL) + "/chat/completions"
+	endpoint := c.ModelBase() + "/chat/completions"
 	curSource := c.ReasoningSource(req.Model)
 
 	// Wire messages are built field by field: lyon_thinking, lyon_elapsed_ms
@@ -987,7 +1058,7 @@ func parseChatStream(r io.Reader, onEvent func(StreamEvent), lang string, progre
 // message fields (lyon_thinking, lyon_elapsed_ms, reasoning_source) stay home;
 // previous reasoning is not replayed on this API at all.
 func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
-	endpoint := NormalizeBaseURL(c.BaseURL) + "/responses"
+	endpoint := c.ModelBase() + "/responses"
 
 	inputItems := make([]map[string]any, 0, len(req.Messages))
 	var instructions strings.Builder

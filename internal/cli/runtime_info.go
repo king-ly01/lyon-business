@@ -32,7 +32,7 @@ func cachedVisionStatus(cache map[string]probeResult, p config.Profile, id strin
 }
 
 func printRuntimeInfo(opts cliOptions, perms *permissions.Manager, out, stderr io.Writer) int {
-	profile := config.RuntimeProfile(opts.BaseURL, opts.Model, opts.API)
+	profile := config.SelectedRuntimeProfile(opts.Profile, opts.BaseURL, opts.Model, opts.API)
 	model, api := profile.Model, profile.API
 	vision := cachedVisionStatus(readProbes(probePath(true)), profile, cmp.Or(opts.VisionModel, model))
 	if strings.EqualFold(strings.TrimSpace(api), "responses") {

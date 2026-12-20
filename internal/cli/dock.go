@@ -1,7 +1,10 @@
 package cli
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -31,9 +34,45 @@ func dockText(s string) string {
 	}, ui.StripANSI(s)))
 }
 
+var sensitiveActivity = regexp.MustCompile(`(?i)authorization|bearer\s|password|passwd|token[\s:="']|secret|api[-_ ]?key|key=|cookie|private key|sk-[a-z0-9_-]{12,}|ghp_|github_pat_|akia|eyjhb|xoxb-|credential|--key\s|密钥|密码`)
+
+func activityText(text string) string {
+	text = dockText(text)
+	if sensitiveActivity.MatchString(text) {
+		return "[redacted]"
+	}
+	return text
+}
+
+func (a *app) toolDisplay(text string) string {
+	if a.engine != nil {
+		if c := a.engine.CurrentClient(); c != nil && c.APIKey != "" && strings.Contains(text, c.APIKey) {
+			return "[redacted]"
+		}
+	}
+	if sensitiveActivity.MatchString(text) {
+		return "[redacted]"
+	}
+	return text
+}
+
+func (a *app) approvalPreview(args json.RawMessage) string {
+	if a.toolDisplay(string(args)) == "[redacted]" {
+		return "[redacted]"
+	}
+	return a.toolDisplay(argumentPreview(args))
+}
+
+func (a *app) toolDisplayError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.New(a.toolDisplay(err.Error()))
+}
+
 func (o cliOptions) displayMode(p *permissions.Manager) string {
 	mode := p.EffectiveMode()
-	if o.AcceptEdits && mode == permissions.ModeAuto && p.EffectiveSummary()[permissions.CapWrite] == permissions.Allow {
+	if p.AcceptsEdits() && mode == permissions.ModeAuto {
 		return "accept-edits"
 	}
 	return string(mode)

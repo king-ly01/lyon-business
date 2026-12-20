@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.12.0"
+const Version = "0.13.0"
 
 var newModelClient = model.NewClient
 
@@ -58,6 +58,7 @@ type cliOptions struct {
 	AllowMCP     bool
 	Auto         bool
 	Model        string
+	Profile      string
 	BaseURL      string
 	API          string
 	Effort       string
@@ -222,6 +223,7 @@ func (a *app) parkActiveTurnForSwitch() bool {
 	if oldEng != nil {
 		oldSID = oldEng.SessionID
 		fresh := &agent.Engine{
+			Scheduler:        oldEng.DelegateScheduler(),
 			Client:           oldEng.CurrentClient(),
 			HooksManager:     oldEng.HooksManager,
 			Agents:           oldEng.Agents,
@@ -392,28 +394,39 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 	}
 
 	perms, err := permissions.NewManager(workspace, permissions.CLIOverrides{
-		Plan:       opts.Plan,
-		Sandbox:    sandbox.Mode(opts.Sandbox),
-		AllowWrite: opts.AllowWrite || opts.Auto,
-		AllowShell: opts.AllowShell || opts.Auto,
-		AllowWeb:   opts.AllowWeb || opts.Auto,
-		AllowMCP:   opts.AllowMCP || opts.Auto,
+		AcceptEdits: opts.AcceptEdits,
+		Plan:        opts.Plan,
+		Sandbox:     sandbox.Mode(opts.Sandbox),
+		AllowWrite:  opts.AllowWrite || opts.Auto,
+		AllowShell:  opts.AllowShell || opts.Auto,
+		AllowWeb:    opts.AllowWeb || opts.Auto,
+		AllowMCP:    opts.AllowMCP || opts.Auto,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "error: initialize permissions: %v\n", err)
 		return 1
 	}
 
+	if opts.Profile != "" || (opts.Model != "" && opts.BaseURL == "") {
+		if err := selectModel(&opts); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	if opts.RuntimeInfo {
 		return printRuntimeInfo(opts, perms, stdout, stderr)
 	}
 
 	telemetry.SpawnDailyPing(Version)
 	lang := config.LoadLanguage()
-	profile, apiKey, configured := config.ResolveActiveConnection(opts.BaseURL, opts.Model, opts.API)
+	profile, apiKey, configured := config.SelectedConnection(opts.Profile, opts.BaseURL, opts.Model, opts.API)
+	if !configured && strings.TrimSpace(profile.BaseURL) != "" && strings.TrimSpace(profile.Model) != "" {
+		fmt.Fprintln(stderr, errModelCredential)
+		return 1
+	}
 	var client *model.Client
 	if configured {
-		client = newModelClient(profile.BaseURL, apiKey, profile.API, lang)
+		client = modelClient(profile, apiKey, lang)
 	}
 
 	st, err := store.Open()
@@ -468,7 +481,12 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 		modelName = meta.Model
 	}
 
+	schedule, scheduleErr := config.LoadSchedule()
+	if scheduleErr != nil {
+		fmt.Fprintf(stderr, "agent-scheduler.json: %v (using auto)\n", scheduleErr)
+	}
 	engine := &agent.Engine{
+		Scheduler:       agent.NewScheduler(schedule),
 		Client:          client,
 		MaxStepOverride: opts.MaxSteps, MaxToolCallsOverride: opts.MaxToolCalls, MaxReadCalls: opts.MaxReadCalls, PlanOnly: opts.Plan,
 		HooksManager:    hooksMgr,
@@ -560,6 +578,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.BoolVar(&opts.Auto, "auto", false, "auto-allow write, shell, web, and MCP tools for this process only; does not disable the sandbox")
 	fs.BoolVar(&opts.Auto, "yolo", false, "alias for --auto")
 	fs.BoolVar(&opts.Auto, "dangerously-skip-permissions", false, "alias for --auto")
+	fs.StringVar(&opts.Profile, "profile", "", "select a saved model profile")
 	fs.StringVar(&opts.Model, "m", "", "model override")
 	fs.StringVar(&opts.Model, "model", "", "model override")
 	fs.StringVar(&opts.BaseURL, "base-url", "", "base URL override")
@@ -635,7 +654,6 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 			return opts, 2, true
 		}
 		opts.AcceptEdits = true
-		opts.AllowWrite = true
 	default:
 		fmt.Fprintf(stderr, "invalid --mode %q: expected auto, plan, or accept-edits\n", execution)
 		return opts, 2, true
@@ -737,6 +755,7 @@ func printHelp(w io.Writer) {
 	option("-c, --continue", "继续最近一次会话", "Continue the most recent session")
 	option("-p, --prompt <PROMPT>", "以非交互方式执行一次提示并输出回复", "Run one prompt headlessly and print the response")
 	option("--base-url <BASE_URL>", "指定服务提供商的基础 URL", "Override the provider base URL")
+	option("--profile <PROFILE>", "指定模型配置", "Select a saved model profile")
 	option("-m, --model <MODEL>", "指定模型 ID", "Override the model ID")
 	option("--vision-model <VISION_MODEL>", "指定当前端点的视觉模型", "Select a vision model on the current endpoint")
 	option("--review-model <REVIEW_MODEL>", "指定当前端点的审查模型", "Select a review model on the current endpoint")
@@ -753,8 +772,8 @@ func printHelp(w io.Writer) {
 		"Auto-allow write, shell, web, and MCP for this process only. Does not disable the sandbox or override --plan. [aliases: --auto, --yolo]")
 	option("--effort <none|low|medium|high>", "设置推理强度", "Set reasoning effort")
 	option("--mode <EXECUTION>",
-		"设置执行模式：auto（默认）保留现有权限，plan 等同于 --plan，accept-edits 是 --allow-write 的别名",
-		"Set execution mode: auto (default) preserves permissions, plan is equivalent to --plan, and accept-edits is an alias for --allow-write")
+		"设置执行模式：auto（默认）保留现有权限，plan 等同于 --plan，accept-edits 自动批准待询问的写入，不覆盖拒绝",
+		"Set execution mode: auto (default) preserves permissions, plan is equivalent to --plan, and accept-edits approves writes unless denied")
 	option("--plan", "以只读计划模式启动", "Start in read-only plan mode")
 	option("--sandbox <workspace-write|read-only|off>", "设置文件系统沙箱策略", "Set the filesystem sandbox policy")
 	option("--show-thinking", "显示模型的完整思考内容", "Show full model thinking output")
@@ -780,8 +799,8 @@ func printHelp(w io.Writer) {
   /btw /rename /handoff /timeline /context /usage /add-dir /boost /review
   /models [refresh | default [<profile>/<model> | <model>] | <profile>/<model> | <model>]`)
 	fmt.Fprintln(w, text(
-		"      跨配置选择缓存的模型，刷新模型缓存（model-cache.json），保存全局默认值，或仅为当前窗口切换配置和模型。",
-		"      Pick cached models across profiles, refresh the model cache (model-cache.json), save global defaults, or switch profile and model for this window."))
+		"      跨配置选择缓存的模型，刷新模型缓存（model-cache.json），切换并记住上次模型，或显式设置默认配置。",
+		"      Pick cached models across profiles, refresh the model cache (model-cache.json), remember the last selection, or set a default profile."))
 }
 
 func resolveWorkspace(workdir string) (string, error) {
@@ -840,6 +859,12 @@ func cachedVisionFallback(profile config.Profile, primary string, fallback []str
 		return ""
 	}
 	cache := readProbes(probePath(true))
+	scope := profile.ModelScope()
+	for id, result := range cache {
+		if scope == "" || result.Scope != scope {
+			delete(cache, id)
+		}
+	}
 	if cachedVisionStatus(cache, profile, primary) != "mismatch" {
 		return ""
 	}
@@ -978,12 +1003,12 @@ func (a *app) runHeadless(prompt string) int {
 		},
 		OnToolStart: func(name string, args json.RawMessage) {
 			if !isJSON {
-				sp.OnToolStart(name, string(args))
+				sp.OnToolStart(name, a.toolDisplay(string(args)))
 			}
 		},
 		OnToolEnd: func(name, output string, err error) {
 			if !isJSON {
-				sp.OnToolEnd(name, output, err)
+				sp.OnToolEnd(name, a.toolDisplay(output), a.toolDisplayError(err))
 			}
 		},
 		OnToolCall: func(call agent.ToolCallEvent) {
@@ -992,7 +1017,11 @@ func (a *app) runHeadless(prompt string) int {
 			}
 			toolStartTimes[call.CallID] = time.Now()
 			var parsed any
-			_ = json.Unmarshal(call.Args, &parsed)
+			if display := a.toolDisplay(string(call.Args)); display == "[redacted]" {
+				parsed = map[string]string{"detail": display}
+			} else {
+				_ = json.Unmarshal(call.Args, &parsed)
+			}
 			emitJSON(map[string]any{"type": "tool_call", "call_id": call.CallID, "name": call.Name, "args": parsed})
 		},
 		OnToolResult: func(result agent.ToolOutcome) {
@@ -1012,10 +1041,10 @@ func (a *app) runHeadless(prompt string) int {
 				"status":     result.Status,
 				"ok":         result.Status == agent.ToolSucceeded,
 				"elapsed_ms": elapsedMS,
-				"output":     agent.TrimHeadTail(result.Output, 4096),
+				"output":     agent.TrimHeadTail(a.toolDisplay(result.Output), 4096),
 			}
 			if result.Err != nil {
-				ev["error"] = result.Err.Error()
+				ev["error"] = a.toolDisplay(result.Err.Error())
 			}
 			emitJSON(ev)
 		},
@@ -1294,7 +1323,7 @@ func (a *app) runAgentTurnDirect(userPrompt string) {
 }
 
 func (a *app) approveTool(_ context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (agent.ApprovalChoice, error) {
-	detail := argumentPreview(args)
+	detail := a.approvalPreview(args)
 	choice, err := a.term.SelectApproval(toolName, cap, detail, a.lang)
 	if err != nil {
 		return agent.ApproveDeny, err

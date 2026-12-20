@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,14 +13,16 @@ import (
 	"syscall"
 
 	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
 
 type Mode string
 
 const (
-	ModeAuto Mode = "auto"
-	ModePlan Mode = "plan"
+	ModeAuto        Mode = "auto"
+	ModeAcceptEdits Mode = "accept-edits"
+	ModePlan        Mode = "plan"
 )
 
 type Decision string
@@ -57,25 +60,63 @@ type PolicyFile struct {
 }
 
 type CLIOverrides struct {
-	Plan       bool
-	AllowWrite bool
-	AllowShell bool
-	AllowWeb   bool
-	AllowMCP   bool
-	Sandbox    sandbox.Mode
+	AcceptEdits bool
+	Plan        bool
+	AllowWrite  bool
+	AllowShell  bool
+	AllowWeb    bool
+	AllowMCP    bool
+	Sandbox     sandbox.Mode
 }
 
 const defaultSessionID = "__default__"
 
 type Manager struct {
-	mu        sync.RWMutex
-	workspace string
-	global    PolicyFile
-	project   PolicyFile
-	cli       PolicyFile
-	sessionID string
-	sessions  map[string]PolicyFile
-	session   PolicyFile
+	autoApprovePath string
+	grants          map[grant]bool
+	acceptEdits     bool
+	mu              sync.RWMutex
+	workspace       string
+	global          PolicyFile
+	project         PolicyFile
+	cli             PolicyFile
+	sessionID       string
+	sessions        map[string]PolicyFile
+	session         PolicyFile
+}
+
+type grant struct {
+	session string
+	cap     Capability
+	tool    string
+}
+
+func (m *Manager) GrantSession(cap Capability, tool string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if cap != CapMCP {
+		tool = ""
+	}
+	if m.grants == nil {
+		m.grants = make(map[grant]bool)
+	}
+	m.grants[grant{m.sessionID, cap, tool}] = true
+}
+
+func (m *Manager) EvaluateTool(cap Capability, tool string) (Decision, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	d, plan := m.evaluateRLocked(cap)
+	if d == Ask && cap == CapWrite && m.acceptsEditsLocked() {
+		switch tool {
+		case "write_file", "edit_file", "apply_patch":
+			return Allow, false
+		}
+	}
+	if d == Ask && cap == CapMCP && m.grants[grant{m.sessionID, cap, tool}] {
+		return Allow, false
+	}
+	return d, plan
 }
 
 func DefaultPolicy() PolicyFile {
@@ -160,8 +201,9 @@ func failClosedPolicy() PolicyFile {
 // policy would fall back to the permissive defaults.
 func NewManager(workspace string, cli CLIOverrides) (*Manager, error) {
 	m := &Manager{
-		workspace: workspace,
-		cli:       PolicyFile{Rules: make(map[Capability]Decision)},
+		acceptEdits: cli.AcceptEdits,
+		workspace:   workspace,
+		cli:         PolicyFile{Rules: make(map[Capability]Decision)},
 	}
 	m.SetSessionID(defaultSessionID)
 
@@ -175,6 +217,7 @@ func NewManager(workspace string, cli CLIOverrides) (*Manager, error) {
 		return nil, fmt.Errorf("load global permissions %s: %w", globalPath, err)
 	}
 	m.global = global
+	m.autoApprovePath = filepath.Join(cfgDir, "auto-approve")
 	if workspace != "" {
 		projectPath := filepath.Join(workspace, ".lyonex", "permissions.json")
 		project, err := loadPolicyFile(projectPath)
@@ -206,6 +249,40 @@ func NewManager(workspace string, cli CLIOverrides) (*Manager, error) {
 	}
 
 	return m, nil
+}
+
+// Read the current opt-in on each ask so revocation reaches existing windows and delegates.
+func (m *Manager) GlobalAutoApprove() bool {
+	f, err := osport.Open(m.autoApprovePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	const enabled = "on\n"
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(enabled)) {
+		return false
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(len(enabled)+1)))
+	return err == nil && string(data) == enabled
+}
+
+func (m *Manager) SetGlobalAutoApprove(enabled bool) error {
+	value := "off\n"
+	if enabled {
+		value = "on\n"
+	}
+	path := m.autoApprovePath
+	return config.WithTargetLock(path, func() error {
+		if info, err := os.Lstat(path); err == nil {
+			if !info.Mode().IsRegular() {
+				return fmt.Errorf("refusing non-regular auto-approve file: %s", path)
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return config.WriteFileSecureUnlocked(path, []byte(value))
+	})
 }
 
 // SetSessionID selects a session, restoring its previous overrides if any.
@@ -248,10 +325,6 @@ func validDecision(d Decision) bool {
 	return d == Allow || d == Ask || d == Deny
 }
 
-func validMode(mode Mode) bool {
-	return mode == ModeAuto || mode == ModePlan
-}
-
 // decisionStrictness returns a relative ordering where higher values are more restrictive.
 func decisionStrictness(d Decision) int {
 	switch d {
@@ -272,24 +345,13 @@ func stricterDecision(a, b Decision) Decision {
 	return b
 }
 
-// stricterMode returns whichever valid mode is more restrictive: plan > auto.
-func stricterMode(a, b Mode) Mode {
-	if a == ModePlan || b == ModePlan {
-		return ModePlan
-	}
-	return ModeAuto
-}
-
 // isUntrustedWorkspace reports whether project policy must be clamped to the baseline:
 // a non-empty workspace that is not in the trusted list. Trust lookup failures fail closed.
 func (m *Manager) isUntrustedWorkspace() bool {
 	return m.workspace != "" && !m.IsTrusted()
 }
 
-// EffectiveMode returns the resolved mode using precedence:
-// valid Session > CLI > Project vs valid Global/Default (auto). Invalid values are ignored.
-// A trusted project overrides the global mode; an untrusted non-empty workspace may only
-// tighten it (plan > auto).
+// A plan restriction at any scope takes precedence over automatic edits.
 func (m *Manager) EffectiveMode() Mode {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -297,23 +359,10 @@ func (m *Manager) EffectiveMode() Mode {
 }
 
 func (m *Manager) effectiveModeRLocked() Mode {
-	if validMode(m.session.Mode) {
-		return m.session.Mode
+	if m.cli.Mode == ModePlan || m.global.Mode == ModePlan || m.project.Mode == ModePlan || m.session.Mode == ModePlan {
+		return ModePlan
 	}
-	if validMode(m.cli.Mode) {
-		return m.cli.Mode
-	}
-	baseline := ModeAuto
-	if validMode(m.global.Mode) {
-		baseline = m.global.Mode
-	}
-	if !validMode(m.project.Mode) {
-		return baseline
-	}
-	if m.isUntrustedWorkspace() {
-		return stricterMode(m.project.Mode, baseline)
-	}
-	return m.project.Mode
+	return ModeAuto
 }
 
 // SetSessionMode sets the mode for the current session.
@@ -335,7 +384,40 @@ func (m *Manager) EffectiveRule(cap Capability) Decision {
 	return m.effectiveRuleRLocked(cap)
 }
 
+func (m *Manager) AcceptsEdits() bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.acceptsEditsLocked() && m.effectiveModeRLocked() != ModePlan
+}
+
+func (m *Manager) acceptsEditsLocked() bool {
+	return m.session.Mode == ModeAcceptEdits || (m.session.Mode == "" && m.acceptEdits)
+}
+
 func (m *Manager) effectiveRuleRLocked(cap Capability) Decision {
+	rule := m.ruleBeforeAutoApproveRLocked(cap)
+	if rule == Ask && m.GlobalAutoApprove() {
+		return Allow
+	}
+	return rule
+}
+
+// RuleBeforeAutoApprove keeps the editor from saving an automatic approval as a rule.
+func (m *Manager) RuleBeforeAutoApprove(cap Capability) Decision {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.ruleBeforeAutoApproveRLocked(cap)
+}
+
+func (m *Manager) ruleBeforeAutoApproveRLocked(cap Capability) Decision {
+	rule := m.configuredRuleRLocked(cap)
+	if rule == Ask && cap != CapMCP && m.grants[grant{m.sessionID, cap, ""}] {
+		return Allow
+	}
+	return rule
+}
+
+func (m *Manager) configuredRuleRLocked(cap Capability) Decision {
 	if d, ok := m.session.Rules[cap]; ok && validDecision(d) {
 		return d
 	}
@@ -370,6 +452,9 @@ func (m *Manager) ReloadWorkspace(workspace string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	if m.workspace != workspace {
+		m.grants = nil
+	}
 	m.workspace = workspace
 	m.project = PolicyFile{}
 	if workspace == "" {
@@ -419,13 +504,13 @@ func (m *Manager) CloneForDelegate(workspace string, forcePlanMode, allowWorktre
 		case m.global.Rules[cap] == Deny:
 			rules[cap] = Deny
 		case allowWorktreeWrite && cap == CapWrite:
-			if m.effectiveRuleRLocked(CapWrite) == Deny || parentMode == ModePlan {
+			if m.ruleBeforeAutoApproveRLocked(CapWrite) == Deny || parentMode == ModePlan {
 				rules[CapWrite] = Deny
 			} else {
 				rules[CapWrite] = Allow
 			}
 		default:
-			rules[cap] = m.effectiveRuleRLocked(cap)
+			rules[cap] = m.ruleBeforeAutoApproveRLocked(cap)
 		}
 	}
 	mode := parentMode
@@ -434,11 +519,12 @@ func (m *Manager) CloneForDelegate(workspace string, forcePlanMode, allowWorktre
 	}
 
 	child := &Manager{
-		workspace: workspace,
-		global:    m.global,
-		cli:       PolicyFile{Sandbox: m.effectiveSandboxRLocked()},
-		sessionID: m.sessionID,
-		session:   PolicyFile{Mode: mode, Rules: rules},
+		autoApprovePath: m.autoApprovePath,
+		workspace:       workspace,
+		global:          m.global,
+		cli:             PolicyFile{Sandbox: m.effectiveSandboxRLocked()},
+		sessionID:       m.sessionID,
+		session:         PolicyFile{Mode: mode, Rules: rules},
 	}
 	child.global.Rules = maps.Clone(m.global.Rules)
 	child.syncSessionLocked()
@@ -449,6 +535,11 @@ func (m *Manager) CloneForDelegate(workspace string, forcePlanMode, allowWorktre
 func (m *Manager) SetRule(scope Scope, cap Capability, dec Decision) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for g := range m.grants {
+		if g.cap == cap && (scope != ScopeSession || g.session == m.sessionID) {
+			delete(m.grants, g)
+		}
+	}
 
 	return m.updateScopePolicyLocked(scope, func(pf *PolicyFile) error {
 		if pf.Rules == nil {
@@ -512,6 +603,9 @@ func (m *Manager) EffectiveSummary() map[Capability]Decision {
 	out := make(map[Capability]Decision, len(AllCapabilities))
 	for _, c := range AllCapabilities {
 		d, _ := m.evaluateRLocked(c)
+		if c == CapWrite && d == Ask && m.acceptsEditsLocked() {
+			d = Allow
+		}
 		out[c] = d
 	}
 	return out

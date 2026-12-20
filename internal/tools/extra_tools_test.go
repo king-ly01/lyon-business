@@ -761,6 +761,11 @@ func TestDelegateTool(t *testing.T) {
 		wantSteps    int
 	}{
 		{
+			name:     "model_cannot_request_shared_workspace",
+			args:     map[string]any{"prompt": "scan repo", "mode": " Auto "},
+			wantMode: "readonly",
+		},
+		{
 			name:         "default_readonly",
 			args:         map[string]any{"prompt": "scan repo"},
 			wantMode:     "readonly",

@@ -70,7 +70,14 @@ func wrapText(s string, width int) []string {
 func filterIndices(items []SelectItem, query string) []int {
 	q := strings.ToLower(strings.TrimSpace(query))
 	all := make([]int, 0, len(items))
+	// Profile-bound model values use NUL between the profile and the model ID.
+	// Keep the case-sensitive ID first when two catalog entries differ only by case.
+	exact := []int{}
 	for i, item := range items {
+		if _, id, ok := strings.Cut(item.Value, "\x00"); ok && query != "" && (item.Label == query || id == query) {
+			exact = append(exact, i)
+			continue
+		}
 		if q == "" ||
 			strings.Contains(strings.ToLower(item.Label), q) ||
 			strings.Contains(strings.ToLower(item.Description), q) ||
@@ -78,7 +85,7 @@ func filterIndices(items []SelectItem, query string) []int {
 			all = append(all, i)
 		}
 	}
-	return all
+	return append(exact, all...)
 }
 
 func (t *Terminal) SelectOne(title string, items []SelectItem, allowFilter bool) (idx int, item SelectItem, canceled bool, err error) {
@@ -140,6 +147,11 @@ func (t *Terminal) SelectOneWithAction(title string, items []SelectItem, allowFi
 		}
 		if n, perr := strconv.Atoi(num); perr == nil && n >= 1 && n <= len(items) {
 			return n - 1, items[n-1], action, false, nil
+		}
+		for i, it := range items {
+			if _, id, ok := strings.Cut(it.Value, "\x00"); ok && (it.Label == line || id == line) {
+				return i, it, 0, false, nil
+			}
 		}
 		for i, it := range items {
 			if strings.EqualFold(it.Label, line) || strings.EqualFold(it.Value, line) {
@@ -400,6 +412,15 @@ func (t *Terminal) SelectApprovalContext(ctx context.Context, toolName string, c
 		i18n.T(lang, "approval_once"),
 		i18n.T(lang, "approval_session"),
 		i18n.T(lang, "approval_deny"),
+	}
+	if cap == permissions.CapMCP {
+		options[1] = "2. Allow only this MCP tool for this session"
+		if lang == "zh-CN" {
+			options[1] = "2. 本会话仅允许此 MCP 工具"
+		}
+		if lang == "zh-TW" {
+			options[1] = "2. 本工作階段僅允許此 MCP 工具"
+		}
 	}
 	cursor := 0
 	for {

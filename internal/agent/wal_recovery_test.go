@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -97,17 +98,21 @@ func TestWALProcessKilledAfterWrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_ = syscall.Kill(os.Getpid(), syscall.SIGKILL)
+			self, err := os.FindProcess(os.Getpid())
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = self.Kill()
 		}})
 		t.Fatalf("child survived write: %v", err)
 	}
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWALProcessKilledAfterWrite$")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "LYONEX_TEST_WAL_CHILD=1", "TMPDIR="+dir)
+	cmd.Env = append(os.Environ(), "LYONEX_TEST_WAL_CHILD=1", "TMPDIR="+dir, "TMP="+dir, "TEMP="+dir)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
+	if !errors.As(err, &exit) || (runtime.GOOS != "windows" && exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL) {
 		t.Fatalf("expected killed child, got %v: %s", err, out)
 	}
 	st, err := store.OpenDir(filepath.Join(dir, "sessions"))

@@ -123,7 +123,7 @@ func (e *Engine) newLedger(limit int) *turnLedger {
 		}
 	}
 	if e.Perms != nil {
-		d, _ := e.Perms.Evaluate(permissions.CapWrite)
+		d, _ := e.Perms.EvaluateTool(permissions.CapWrite, "write_file")
 		writable = writable && d != permissions.Deny
 		d, _ = e.Perms.Evaluate(permissions.CapShell)
 		canVerify = canVerify && d != permissions.Deny

@@ -17,6 +17,7 @@ import (
 
 	"github.com/king-ly01/lyonex/internal/agents"
 	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
 	"github.com/king-ly01/lyonex/internal/tools"
 )
@@ -50,17 +51,18 @@ func expandDelegateTasks(raw tools.DelegateRequest) []tools.DelegateRequest {
 	out := make([]tools.DelegateRequest, len(raw.Tasks))
 	for i, task := range raw.Tasks {
 		sub := tools.DelegateRequest{
-			Prompt:   task.Prompt,
-			Agent:    task.Agent,
-			Mode:     task.Mode,
-			Worktree: task.Worktree,
-			MaxSteps: task.MaxSteps,
+			Role:         cmp.Or(task.Role, raw.Role),
+			MaxToolCalls: positiveMin(raw.MaxToolCalls, task.MaxToolCalls),
+			MaxReadCalls: readMin(raw.MaxReadCalls, task.MaxReadCalls),
+			Title:        task.Title,
+			Prompt:       task.Prompt,
+			Agent:        task.Agent,
+			Mode:         task.Mode,
+			Worktree:     task.Worktree,
+			MaxSteps:     positiveMin(raw.MaxSteps, task.MaxSteps),
 		}
 		if strings.TrimSpace(sub.Agent) == "" {
 			sub.Agent = raw.Agent
-		}
-		if sub.MaxSteps <= 0 {
-			sub.MaxSteps = raw.MaxSteps
 		}
 		if !sub.Worktree && strings.TrimSpace(sub.Mode) == "" && hasExplicitTopMode {
 			sub.Mode = topMode
@@ -91,9 +93,7 @@ func (e *Engine) resolveDelegateReq(raw tools.DelegateRequest) (tools.DelegateRe
 		if !req.Worktree && strings.TrimSpace(req.Mode) == "" && def.Mode != "" {
 			req.Mode = def.Mode
 		}
-		if req.MaxSteps == 0 && def.MaxSteps > 0 {
-			req.MaxSteps = def.MaxSteps
-		}
+		req.MaxSteps = positiveMin(req.MaxSteps, def.MaxSteps)
 	}
 	return req, matched, nil
 }
@@ -234,7 +234,7 @@ func (e *Engine) approveWorktreeDelegate(ctx context.Context, req tools.Delegate
 		}
 		switch choice {
 		case ApproveSession:
-			_ = e.Perms.SetRule(permissions.ScopeSession, permissions.CapWrite, permissions.Allow)
+			e.Perms.GrantSession(permissions.CapWrite, "delegate")
 			return context.WithValue(ctx, worktreeApprovedKey{}, true), nil
 		case ApproveOnce:
 			return context.WithValue(ctx, worktreeApprovedKey{}, true), nil
@@ -248,46 +248,33 @@ func (e *Engine) approveWorktreeDelegate(ctx context.Context, req tools.Delegate
 type delegateSlotKey struct{}
 
 type delegateSlot struct {
-	sem    chan struct{}
-	mu     sync.Mutex
-	held   bool
-	nested int
-}
-
-func (e *Engine) getDelegateSem() chan struct{} {
-	if e == nil {
-		return make(chan struct{}, maxConcurrentDelegates)
-	}
-	e.delegateSemOnce.Do(func() {
-		if e.delegateSem == nil {
-			e.delegateSem = make(chan struct{}, maxConcurrentDelegates)
-		}
-	})
-	return e.delegateSem
+	gate               *Scheduler
+	exclusive, success bool
+	mu                 sync.Mutex
+	held               bool
+	nested             int
 }
 
 func (e *Engine) acquireDelegateSlot(ctx context.Context) (func(), error) {
-	slot, err := e.acquireDelegateSlotHandle(ctx)
+	slot, err := e.acquireDelegateSlotHandle(ctx, false)
 	if err != nil {
 		return nil, err
 	}
 	return slot.release, nil
 }
 
-func (e *Engine) acquireDelegateSlotHandle(ctx context.Context) (*delegateSlot, error) {
+func (e *Engine) acquireDelegateSlotHandle(ctx context.Context, exclusive bool) (*delegateSlot, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	sem := e.getDelegateSem()
-	select {
-	case sem <- struct{}{}:
-		return &delegateSlot{sem: sem, held: true}, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	gate := e.DelegateScheduler()
+	if err := gate.acquire(ctx, exclusive); err != nil {
+		return nil, err
 	}
+	return &delegateSlot{gate: gate, exclusive: exclusive, held: true}, nil
 }
 
 func (s *delegateSlot) release() {
@@ -297,7 +284,7 @@ func (s *delegateSlot) release() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.held {
-		<-s.sem
+		s.gate.release(s.success)
 		s.held = false
 	}
 }
@@ -310,7 +297,7 @@ func (s *delegateSlot) yield() {
 	defer s.mu.Unlock()
 	s.nested++
 	if s.nested == 1 && s.held {
-		<-s.sem
+		s.gate.release(false)
 		s.held = false
 	}
 }
@@ -332,15 +319,14 @@ func (s *delegateSlot) resume(ctx context.Context) {
 			return
 		}
 		s.mu.Unlock()
-		select {
-		case s.sem <- struct{}{}:
+		if s.gate.acquire(ctx, s.exclusive) == nil {
 			s.mu.Lock()
 			if s.nested == 0 && !s.held {
 				s.held = true
 			} else {
-				<-s.sem
+				s.gate.release(false)
 			}
-		case <-ctx.Done():
+		} else {
 			return
 		}
 	}
@@ -355,6 +341,9 @@ func (e *Engine) delegate(ctx context.Context, rawReq tools.DelegateRequest) (st
 		parentSlot.yield()
 		defer parentSlot.resume(ctx)
 	}
+	if wave, _ := ctx.Value(delegateWaveKey{}).(*delegateWave); wave == nil {
+		ctx = withDelegateWave(ctx)
+	}
 	if len(rawReq.Tasks) > 0 {
 		return e.delegateBatch(ctx, rawReq)
 	}
@@ -362,6 +351,10 @@ func (e *Engine) delegate(ctx context.Context, rawReq tools.DelegateRequest) (st
 }
 
 func (e *Engine) delegateBatch(ctx context.Context, rawReq tools.DelegateRequest) (string, error) {
+	cfg, _, _, _ := e.DelegateScheduler().Snapshot()
+	if len(rawReq.Tasks) > cfg.Batch {
+		return "", fmt.Errorf("delegate batch exceeds %d tasks; split into smaller batches", cfg.Batch)
+	}
 	subReqs := expandDelegateTasks(rawReq)
 	anyWorktree := false
 	for _, sub := range subReqs {
@@ -436,6 +429,9 @@ func (e *Engine) delegateBatch(ctx context.Context, rawReq tools.DelegateRequest
 		}
 		return b.String(), fmt.Errorf("all %d delegated tasks failed", len(outcomes))
 	}
+	if successCount < len(outcomes) {
+		return b.String(), fmt.Errorf("%d of %d delegated tasks failed", len(outcomes)-successCount, len(outcomes))
+	}
 	return b.String(), nil
 }
 
@@ -483,7 +479,7 @@ func (e *Engine) inspectWorktreeState(wtDir, baseHead string) worktreeState {
 	}
 }
 
-func (e *Engine) finalizePreservedWorktree(wtDir, branch, baseHead string, state worktreeState, canceled bool) string {
+func (e *Engine) finalizePreservedWorktree(wtDir, branch, baseHead string, state worktreeState, canceled, failed bool) string {
 	var (
 		diffStat string
 		diff     string
@@ -494,9 +490,13 @@ func (e *Engine) finalizePreservedWorktree(wtDir, branch, baseHead string, state
 	if state.stateCheckErr != nil {
 		warnings = append(warnings, fmt.Sprintf("worktree state check failed (%v); treating worktree as possibly dirty and preserving it without cleanup or auto-commit", state.stateCheckErr))
 		notes = append(notes, "uncommitted or unverified files remain preserved in the worktree directory")
+	} else if failed && !canceled {
+		notes = append(notes, "auto-commit skipped after failure; uncommitted files remain preserved in the worktree directory")
 	} else {
-		if _, err := e.runGitBounded(wtDir, "add", "-N", "--", "."); err != nil {
-			warnings = append(warnings, fmt.Sprintf("git add -N failed: %v", err))
+		if !canceled {
+			if _, err := e.runGitBounded(wtDir, "add", "-N", "--", "."); err != nil {
+				warnings = append(warnings, fmt.Sprintf("git add -N failed: %v", err))
+			}
 		}
 		var diffStatErr error
 		diffStat, diffStatErr = e.runGitBounded(wtDir, "diff", "--stat", baseHead)
@@ -587,7 +587,7 @@ func (e *Engine) finalizePreservedWorktree(wtDir, branch, baseHead string, state
 		b.WriteString("\n")
 	}
 
-	if !canceled && state.stateCheckErr == nil {
+	if !canceled && !failed && state.stateCheckErr == nil {
 		b.WriteString("Diff:\n")
 		if strings.TrimSpace(diff) == "" {
 			b.WriteString("(no changes)")
@@ -596,6 +596,43 @@ func (e *Engine) finalizePreservedWorktree(wtDir, branch, baseHead string, state
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+type agentActivityKey struct{}
+
+func positiveMin(a, b int) int {
+	if a == 0 {
+		return b
+	}
+	if b == 0 {
+		return a
+	}
+	return min(a, b)
+}
+func readMin(a, b *int) *int {
+	if a == nil || (b != nil && *b < *a) {
+		return b
+	}
+	return a
+}
+
+func childError(res *TurnResult, err error) error {
+	if err != nil {
+		return err
+	}
+	if res == nil {
+		return errors.New("child agent returned no result")
+	}
+	if res.StopReason != "" {
+		return fmt.Errorf("child stopped: %s", res.StopReason)
+	}
+	if res.Verification == "FAILED" {
+		return errors.New("child verification failed")
+	}
+	if strings.TrimSpace(res.Response) == "" {
+		return errors.New("child agent returned empty response")
+	}
+	return nil
 }
 
 func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateRequest) (string, error) {
@@ -608,6 +645,53 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 	}
 	isWorktree := isWorktreeRequest(req)
 	isAuto := strings.EqualFold(strings.TrimSpace(req.Mode), "auto")
+	if req.MaxSteps < 0 || req.MaxToolCalls < 0 || (req.MaxReadCalls != nil && *req.MaxReadCalls < 0) {
+		return "", errors.New("invalid child budget")
+	}
+	cfg, _, _, _ := e.DelegateScheduler().Snapshot()
+	if req.Role == "" {
+		req.Role = "explore"
+		if isWorktree || isAuto {
+			req.Role = "core"
+		}
+	}
+	var roleModel string
+	switch req.Role {
+	case "explore":
+		roleModel = cfg.Explore
+	case "core":
+		roleModel = cfg.Core
+	case "audit":
+		roleModel = cfg.Audit
+	default:
+		return "", fmt.Errorf("invalid delegate role %q", req.Role)
+	}
+	if customAgent != nil {
+		roleModel = cmp.Or(strings.TrimSpace(customAgent.Model), roleModel)
+	}
+	e.modelMu.RLock()
+	modelID := cmp.Or(roleModel, e.Model)
+	client := e.Client
+	e.modelMu.RUnlock()
+	key := ""
+	if !isAuto && !isWorktree {
+		data, err := json.Marshal(req)
+		if err != nil {
+			return "", err
+		}
+		key = fmt.Sprintf("%p:%q:%s", client, modelID, data)
+	}
+	run := func() (string, error) { return e.runChild(ctx, req, customAgent, client, modelID) }
+	if wave, _ := ctx.Value(delegateWaveKey{}).(*delegateWave); wave != nil {
+		return wave.run(ctx, key, run)
+	}
+	return run()
+}
+
+func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, customAgent *agents.AgentDef, client *model.Client, modelID string) (output string, runErr error) {
+	var err error
+	isWorktree := isWorktreeRequest(req)
+	isAuto := strings.EqualFold(strings.TrimSpace(req.Mode), "auto")
 
 	if isWorktree {
 		ctx, err = e.approveWorktreeDelegate(ctx, req)
@@ -616,25 +700,38 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 		}
 	}
 
-	slot, err := e.acquireDelegateSlotHandle(ctx)
+	slot, err := e.acquireDelegateSlotHandle(ctx, isAuto && !isWorktree)
 	if err != nil {
 		return "", err
 	}
-	defer slot.release()
+	defer func() { slot.success = runErr == nil; slot.release() }()
 	childCtx := context.WithValue(ctx, delegateSlotKey{}, slot)
-
-	childSteps := defaultChildSteps
-	if req.MaxSteps > 0 && req.MaxSteps < childSteps {
-		childSteps = req.MaxSteps
+	childCtx = model.WithRateLimitObserver(childCtx, slot.gate.limited)
+	childCtx = context.WithValue(childCtx, delegateWaveKey{}, (*delegateWave)(nil))
+	if client != nil {
+		client = client.CloneWithMaxRetries(client.MaxRetries)
 	}
+	var childHooks Hooks
+	if start, ok := ctx.Value(agentActivityKey{}).(func(string) (Hooks, func(bool))); ok {
+		title := strings.TrimSpace(req.Title)
+		if title == "" {
+			title, _, _ = strings.Cut(strings.TrimSpace(req.Prompt), "\n")
+		}
+		var done func(bool)
+		childHooks, done = start(title)
+		defer func() { done(runErr == nil) }()
+	}
+
+	childSteps := positiveMin(defaultChildSteps, positiveMin(req.MaxSteps, e.MaxStepOverride))
+	childTools := positiveMin(64, positiveMin(req.MaxToolCalls, e.MaxToolCallsOverride))
+	childReads := readMin(req.MaxReadCalls, e.MaxReadCalls)
 
 	childReg := tools.NewRegistry()
 	if e.Registry != nil {
 		childReg = e.Registry.CloneWithout("delegate", "task", "ask_question")
 	}
-	var modelOverride, effortOverride, childSys string
+	var effortOverride, childSys string
 	if customAgent != nil {
-		modelOverride = strings.TrimSpace(customAgent.Model)
 		effortOverride = strings.TrimSpace(customAgent.Effort)
 		childSys = customAgent.SystemPrompt
 		if len(customAgent.Tools) > 0 {
@@ -666,8 +763,8 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 			}
 		}
 		child := &Engine{
-			Client:          e.CurrentClient(),
-			Model:           cmp.Or(modelOverride, e.CurrentModel()),
+			Client:          client,
+			Model:           modelID,
 			ReasoningEffort: effortOverride,
 			Workspace:       e.Workspace,
 			Lang:            e.Lang,
@@ -681,17 +778,14 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 			Approve:         e.Approve,
 			DelegateDepth:   e.DelegateDepth + 1,
 			MaxStepOverride: childSteps,
-			delegateSem:     e.getDelegateSem(),
+			Scheduler:       slot.gate, MaxToolCallsOverride: childTools, MaxReadCalls: childReads, PlanOnly: e.PlanOnly,
 		}
 		defer func() { e.AddUsage(child.SnapshotUsage()) }()
-		res, err := child.RunTurn(childCtx, req.Prompt, Hooks{})
-		if err != nil {
-			return "", err
-		}
+		res, err := child.RunTurn(childCtx, req.Prompt, childHooks)
 		if res == nil {
-			return "", errors.New("child agent returned no result")
+			return "", childError(res, err)
 		}
-		return res.Response, nil
+		return res.Response, childError(res, err)
 	}
 
 	if strings.TrimSpace(e.Workspace) == "" {
@@ -751,7 +845,8 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 		}
 	}()
 
-	childPerms := e.Perms.CloneForDelegate(wtDir, false, true)
+	// Only an explicit worktree approval may outlive a global auto-approve toggle.
+	childPerms := e.Perms.CloneForDelegate(wtDir, false, ctx.Value(worktreeApprovedKey{}) != nil)
 	if childPerms == nil {
 		childPerms, err = permissions.NewManager(wtDir, permissions.CLIOverrides{})
 		if err != nil {
@@ -762,8 +857,8 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 	defer childTasks.KillAll()
 
 	child := &Engine{
-		Client:          e.CurrentClient(),
-		Model:           cmp.Or(modelOverride, e.CurrentModel()),
+		Client:          client,
+		Model:           modelID,
 		ReasoningEffort: effortOverride,
 		Workspace:       wtDir,
 		Lang:            e.Lang,
@@ -778,11 +873,12 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 		Tasks:           childTasks,
 		DelegateDepth:   e.DelegateDepth + 1,
 		MaxStepOverride: childSteps,
-		delegateSem:     e.getDelegateSem(),
+		Scheduler:       slot.gate, MaxToolCallsOverride: childTools, MaxReadCalls: childReads, PlanOnly: e.PlanOnly,
 	}
 	defer func() { e.AddUsage(child.SnapshotUsage()) }()
 
-	res, turnErr := child.RunTurn(childCtx, req.Prompt, Hooks{})
+	res, turnErr := child.RunTurn(childCtx, req.Prompt, childHooks)
+	turnErr = childError(res, turnErr)
 	canceled := ctx.Err() != nil || errors.Is(turnErr, context.Canceled)
 	state := e.inspectWorktreeState(wtDir, baseHead)
 	confirmedClean := state.stateCheckErr == nil && !state.hasChanges
@@ -801,7 +897,7 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 	}
 
 	preserveWorktree = true
-	notice := e.finalizePreservedWorktree(wtDir, branch, baseHead, state, canceled)
+	notice := e.finalizePreservedWorktree(wtDir, branch, baseHead, state, canceled, turnErr != nil)
 
 	if turnErr != nil || canceled {
 		cause := turnErr

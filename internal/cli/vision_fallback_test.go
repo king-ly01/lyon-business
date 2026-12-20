@@ -20,7 +20,7 @@ func seedVisionFallback(t *testing.T, endpoint string) config.Profile {
 	cache := make(map[string]probeResult)
 	add := func(profile config.Profile, id, status string, age time.Duration) {
 		row := listedModel{Profile: profile.Name, BaseURL: config.CanonicalModelEndpoint(profile.BaseURL), Model: id, profile: profile}
-		cache[row.key()] = probeResult{Status: status, Checked: time.Now().Add(-age)}
+		cache[row.key()] = probeResult{Scope: profile.ModelScope(), Status: status, Checked: time.Now().Add(-age)}
 	}
 	add(p, "main", "mismatch", 0)
 	add(p, "stale", "ok", 25*time.Hour)

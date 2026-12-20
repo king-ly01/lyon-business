@@ -82,6 +82,7 @@ type ToolOutcome struct {
 }
 
 type Hooks struct {
+	OnAgentStart    func(title string) (Hooks, func(bool))
 	OnThinkingDelta func(delta string)
 	OnThinkingDone  func(totalChars int, elapsed time.Duration)
 	OnTextDelta     func(delta string)
@@ -143,12 +144,12 @@ type Engine struct {
 	CompactTimeout       time.Duration
 
 	// modelMu guards live changes to Client, Model and ReasoningEffort.
-	modelMu         sync.RWMutex
-	extraDirsMu     sync.RWMutex
-	usageMu         sync.Mutex
-	delegateSemOnce sync.Once
-	delegateSem     chan struct{}
-	gitRunner       func(ctx context.Context, dir string, args ...string) (string, error)
+	modelMu       sync.RWMutex
+	extraDirsMu   sync.RWMutex
+	usageMu       sync.Mutex
+	schedulerOnce sync.Once
+	Scheduler     *Scheduler
+	gitRunner     func(ctx context.Context, dir string, args ...string) (string, error)
 }
 
 var ErrReadOnlySession = errors.New("attached terminal cannot modify shared session history")
@@ -881,6 +882,7 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 	var wave []parallelToolCall
 	var waveKind permissions.Capability
 	var waveDelegate bool
+	delegateCount := 0
 	targets := make(map[string]bool)
 	for _, tc := range calls {
 		tool, ok := e.lookupTool(tc.Function.Name)
@@ -890,7 +892,7 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 		args := normalizeToolArgs(tc.Function.Arguments)
 		kind := e.effectiveCapability(tool, args)
 		if e.Perms != nil {
-			if decision, _ := e.Perms.Evaluate(kind); decision != permissions.Allow {
+			if decision, _ := e.Perms.EvaluateTool(kind, tc.Function.Name); decision != permissions.Allow {
 				break
 			}
 		}
@@ -901,6 +903,15 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 		}
 		if name == "delegate" {
 			if len(wave) > 0 && !waveDelegate {
+				break
+			}
+			var req tools.DelegateRequest
+			if json.Unmarshal(args, &req) != nil {
+				break
+			}
+			cfg, _, _, _ := e.DelegateScheduler().Snapshot()
+			delegateCount += max(1, len(req.Tasks))
+			if delegateCount > cfg.Batch {
 				break
 			}
 			waveDelegate = true
@@ -975,6 +986,9 @@ func (e *Engine) executeToolCall(ctx context.Context, tool tools.Tool, rawArgs j
 
 // RunTurn runs a single user turn through the model and tool loop.
 func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnRes *TurnResult, turnErr error) {
+	if cb.OnAgentStart != nil {
+		ctx = context.WithValue(ctx, agentActivityKey{}, cb.OnAgentStart)
+	}
 	if e.ReadOnlyHistory {
 		return nil, ErrReadOnlySession
 	}
@@ -1002,6 +1016,17 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			maxToolCalls = 2000
 		}
 	}
+	cfg, _, _, _ := e.DelegateScheduler().Snapshot()
+	ctx, httpBudget := model.WithTurnBudget(ctx, cfg.Requests, cfg.Tokens)
+	shared, _ := ctx.Value(turnBudgetKey{}).(*turnBudget)
+	if shared == nil {
+		shared = &turnBudget{tools: maxToolCalls, reads: -1}
+		if e.MaxReadCalls != nil {
+			shared.reads = *e.MaxReadCalls
+		}
+		ctx = context.WithValue(ctx, turnBudgetKey{}, shared)
+	}
+	ctx = withDelegateWave(ctx)
 	toolCallsUsed := 0
 	seenToolCalls := make(map[string]bool)
 	ledger := e.newLedger(maxToolCalls)
@@ -1011,6 +1036,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	unknownShellCommands := make(map[string]bool)
 	wroteCode := false
 	failedChecks := make(map[string]bool)
+	failedDelegates := make(map[string]bool)
 	guardedEmpty := false
 	guardedShellFail := false
 	guardedPendingTasks := false
@@ -1028,12 +1054,24 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	defer func() {
 		// Limit reports and final reviews can change the verdict before return.
 		if turnRes != nil {
+			if stop := httpBudget.StopReason(false); stop != "" {
+				turnRes.StopReason = stop
+			}
+			if turnRes.StopReason == "" && e.DelegateDepth > 0 && len(failedChecks) > 0 {
+				turnRes.StopReason = "child_check_failed"
+			}
+			if turnRes.StopReason == "" && len(failedDelegates) > 0 {
+				turnRes.StopReason = "delegate_failed"
+			}
 			if turnRes.StopReason == "" && ledger.budgetBlocked {
 				turnRes.StopReason = "budget_guard"
 			}
 			turnRes.Verification = "UNVERIFIED"
 			if accept != nil {
 				turnRes.Verification = accept.verdict()
+			}
+			if len(failedDelegates) > 0 {
+				turnRes.Verification = "FAILED"
 			}
 		}
 		if e.HooksManager != nil {
@@ -1069,8 +1107,13 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		turnRules += fmt.Sprintf("\nRead budget: %d calls this turn (including shell reads).", *ledger.readLimit)
 	}
 	turnRules += accept.rules()
+	if e.DelegateDepth == 0 && e.Registry != nil {
+		if _, ok := e.Registry.Get("delegate"); ok {
+			turnRules += fmt.Sprintf("\nDelegate only independent work, up to %d tasks per batch. Use role explore for reads, core for implementation, audit for review. Use worktree for edits. Report failed tasks explicitly; retry the same request only if safe.", cfg.Batch)
+		}
+	}
 	readLimitWarned := false
-	if e.Workspace != "" && e.MaxReadCalls == nil && !strings.Contains(userInput, "=== @") {
+	if e.DelegateDepth == 0 && e.Workspace != "" && e.MaxReadCalls == nil && !strings.Contains(userInput, "=== @") {
 		if inlined := inlineBareWorkspaceFiles(e.Workspace, userInput); inlined != userInput {
 			if e.inlinedUsers == nil {
 				e.inlinedUsers = make(map[int]string)
@@ -1185,6 +1228,10 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		})
 		finishThinking()
 		if err != nil {
+			if errors.Is(err, model.ErrRequestLimit) || errors.Is(err, model.ErrTokenLimit) {
+				e.clearWAL()
+				return e.limitReport(ctx, ledger, step, httpBudget.StopReason(true), err.Error(), userInput, cb)
+			}
 			if !errors.Is(err, context.Canceled) && !errors.Is(err, model.ErrTruncatedStream) {
 				_ = e.appendMessage(model.Message{
 					Role:    "assistant",
@@ -1256,6 +1303,14 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			return nil, err
 		}
 		assistantIdx := len(e.Messages) - 1
+		if stop := httpBudget.StopReason(len(resp.ToolCalls) > 0); stop != "" {
+			message := "Shared parent/child budget exhausted: " + stop
+			if err := e.skipToolCalls(resp.ToolCalls, message, cb); err != nil {
+				return nil, err
+			}
+			e.clearWAL()
+			return e.limitReport(ctx, ledger, step+1, stop, message, userInput, cb)
+		}
 
 		if len(resp.ToolCalls) == 0 {
 			if followUp != "" {
@@ -1356,6 +1411,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 					return nil, interrupt(err)
 				}
 				accept.observe(tc, activities[i], out, reason)
+				if out.name == "delegate" || out.name == "task" {
+					failedDelegates[out.sig] = true
+				}
 				i++
 				continue
 			}
@@ -1372,6 +1430,22 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				if a.read {
 					reads++
 				}
+			}
+			n, stop := shared.reserve(activities[i : i+max(1, len(wave))])
+			if n == 0 {
+				message := "Shared parent/child budget exhausted: " + stop
+				if err := e.skipToolCalls(calls[i:], message, cb); err != nil {
+					return nil, interrupt(err)
+				}
+				if err := e.publishImages(ctx, pendingImages, userInput, accept, cb); err != nil {
+					e.clearWAL()
+					return nil, err
+				}
+				e.clearWAL()
+				return e.limitReport(ctx, ledger, step+1, stop, message, userInput, cb)
+			}
+			if n < len(wave) {
+				wave = wave[:n]
 			}
 			if len(wave) > 1 {
 				outcomes, err := e.runParallelToolBatch(ctx, wave, cb, &pendingImages)
@@ -1423,6 +1497,12 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		}
 		for _, out := range stepOutcomes {
 			switch out.name {
+			case "delegate", "task":
+				if out.failed {
+					failedDelegates[out.sig] = true
+				} else {
+					delete(failedDelegates, out.sig)
+				}
 			case "write_file", "edit_file", "apply_patch":
 				if !out.failed {
 					wroteCode = true
@@ -1472,7 +1552,7 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 			capabilities = append(capabilities, permissions.CapWrite)
 		}
 		for _, capability := range capabilities {
-			decision, blockedByPlan := e.Perms.Evaluate(capability)
+			decision, blockedByPlan := e.Perms.EvaluateTool(capability, permToolName)
 			switch decision {
 			case permissions.Deny:
 				if blockedByPlan {
@@ -1504,7 +1584,7 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 				}
 				switch choice {
 				case ApproveSession:
-					_ = e.Perms.SetRule(permissions.ScopeSession, capability, permissions.Allow)
+					e.Perms.GrantSession(capability, permToolName)
 				case ApproveOnce:
 					if isWorktreeDelegate {
 						execCtx = context.WithValue(ctx, worktreeApprovedKey{}, true)
@@ -1564,6 +1644,9 @@ func toolInterrupted(err error) bool {
 
 func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool tools.Tool, args json.RawMessage) toolExecResult {
 	name := tc.Function.Name
+	if wave, _ := ctx.Value(delegateWaveKey{}).(*delegateWave); wave != nil && name != "delegate" {
+		wave.invalidate()
+	}
 	result := toolExecResult{ToolOutcome: ToolOutcome{CallID: tc.ID, Name: name}}
 	preErr := e.HooksManager.RunPreTool(ctx, name, args, e.Workspace)
 	if preErr != nil {
@@ -1637,6 +1720,9 @@ func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hoo
 }
 
 func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolCall, hooks Hooks, pendingImages *[]model.Message) ([]toolCallOutcome, error) {
+	if len(batch) > 0 && batch[0].tool.Name() == "delegate" && ctx.Value(delegateWaveKey{}) == nil {
+		ctx = withDelegateWave(ctx)
+	}
 	for _, call := range batch {
 		if err := e.recordToolStart(call.tc, call.rawArgs); err != nil {
 			return nil, err

@@ -160,7 +160,13 @@ func v040Endpoint(baseURL, profile string, ids ...string) config.EndpointModelCa
 func v040WriteCache(t *testing.T, cfgDir string, age time.Duration, entries ...config.EndpointModelCache) {
 	t.Helper()
 	cache := &config.ModelCache{Endpoints: map[string]config.EndpointModelCache{}}
+	pf, _ := config.LoadProfiles()
 	for _, entry := range entries {
+		for _, p := range pf.Profiles {
+			if p.Name == entry.Profile {
+				entry.Endpoint = p.ModelScope()
+			}
+		}
 		entry.UpdatedAt = time.Now().UTC().Add(-age)
 		cache.Endpoints[entry.Endpoint] = entry
 	}
@@ -178,6 +184,13 @@ func v040CachedIDs(t *testing.T, baseURL string) []string {
 		t.Fatalf("LoadModelCache: %v", err)
 	}
 	var ids []string
+	pf, _ := config.LoadProfiles()
+	for _, p := range pf.Profiles {
+		if p.BaseURL == baseURL {
+			baseURL = p.ModelScope()
+			break
+		}
+	}
 	for _, m := range cache.ModelsForEndpoint(baseURL) {
 		ids = append(ids, m.ID)
 	}
@@ -275,8 +288,8 @@ func TestV040ModelsPickerListsOtherProviders(t *testing.T) {
 	if providerA.listingCount() != 0 || providerB.listingCount() != 0 {
 		t.Errorf("listing requests = a:%d b:%d, want none for a fresh cache", providerA.listingCount(), providerB.listingCount())
 	}
-	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-alpha" {
-		t.Errorf("active profile = %+v, want prof-a/m-alpha unchanged after window-only switch", active)
+	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-beta" {
+		t.Errorf("last selection = %+v, want prof-a/m-beta", active)
 	}
 	assertNoForbiddenCLI(t, out)
 }
@@ -307,8 +320,8 @@ func TestV040ModelsRefreshFromPickerReopensMenu(t *testing.T) {
 	if got := v040CachedIDs(t, providerA.URL()); !slices.Equal(got, []string{"m-alpha", "m-beta", "m-delta"}) {
 		t.Errorf("provider A models = %v, want [m-alpha m-beta m-delta]", got)
 	}
-	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-alpha" {
-		t.Errorf("active profile = %+v, want prof-a/m-alpha unchanged after window-only switch", active)
+	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-delta" {
+		t.Errorf("last selection = %+v, want prof-a/m-delta", active)
 	}
 	assertNoForbiddenCLI(t, out)
 }
@@ -341,8 +354,8 @@ func TestV040ModelsSwitchMovesSessionAcrossProviders(t *testing.T) {
 	if chats := providerA.chatRequests(); len(chats) != 0 {
 		t.Errorf("provider A chats = %+v, want none", chats)
 	}
-	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-alpha" {
-		t.Errorf("active profile after window-only switch = %+v, want prof-a/m-alpha unchanged", active)
+	if active := v040ActiveProfile(t); active.Name != "prof-b" || active.Model != "m-gamma" {
+		t.Errorf("last selection = %+v, want prof-b/m-gamma", active)
 	}
 
 	// Switch to prof-b/m-gamma, then bare <model> m-alpha in the same session:
@@ -362,7 +375,7 @@ func TestV040ModelsSwitchMovesSessionAcrossProviders(t *testing.T) {
 		t.Errorf("provider B chats = %+v, want one per run", chats)
 	}
 	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-alpha" {
-		t.Errorf("active profile after window-only switches = %+v, want prof-a/m-alpha unchanged", active)
+		t.Errorf("last selection = %+v, want prof-a/m-alpha", active)
 	}
 	assertNoForbiddenCLI(t, out)
 }
@@ -390,8 +403,8 @@ func TestV040ModelsSlashDisambiguationStaysOnActiveProvider(t *testing.T) {
 	if chats := providerVendor.chatRequests(); len(chats) != 0 {
 		t.Errorf("vendor profile should not receive request: %+v", chats)
 	}
-	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-alpha" {
-		t.Errorf("active profile = %+v, want prof-a/m-alpha unchanged after window-only switch", active)
+	if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "vendor/m-nested" {
+		t.Errorf("last selection = %+v, want prof-a/vendor/m-nested", active)
 	}
 	assertNoForbiddenCLI(t, out)
 }
@@ -513,8 +526,8 @@ func TestV040BackgroundModelRefresh(t *testing.T) {
 				t.Errorf("picker refresh printed %q (stderr=%q)", unwanted, stderr)
 			}
 		}
-		if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-alpha" {
-			t.Errorf("active profile = %+v, want prof-a/m-alpha unchanged after window-only switch", active)
+		if active := v040ActiveProfile(t); active.Name != "prof-a" || active.Model != "m-beta" {
+			t.Errorf("last selection = %+v, want prof-a/m-beta", active)
 		}
 		assertNoForbiddenCLI(t, out)
 	})
@@ -617,7 +630,7 @@ func TestV040CorruptPermissionsFailClosed(t *testing.T) {
 func TestV040VersionAndHelp(t *testing.T) {
 	v040SetupEnv(t)
 	code, out, stderr := runHeadlessCLI(t, []string{"--version"})
-	wantVersion := fmt.Sprintf("Lyonex 0.12.0 (%s/%s)", runtime.GOOS, runtime.GOARCH)
+	wantVersion := fmt.Sprintf("Lyonex 0.13.0 (%s/%s)", runtime.GOOS, runtime.GOARCH)
 	if code != 0 || !strings.Contains(out, wantVersion) {
 		t.Fatalf("--version: code=%d out=%q stderr=%q, want %q", code, out, stderr, wantVersion)
 	}
@@ -626,7 +639,7 @@ func TestV040VersionAndHelp(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--help: code=%d stderr=%q", code, stderr)
 	}
-	for _, want := range []string{"Lyonex 0.12.0 - AI coding agent CLI", "/models [refresh | default [<profile>/<model> | <model>] | <profile>/<model> | <model>]", "model-cache.json"} {
+	for _, want := range []string{"Lyonex 0.13.0 - AI coding agent CLI", "/models [refresh | default [<profile>/<model> | <model>] | <profile>/<model> | <model>]", "model-cache.json"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("--help output missing %q:\n%s", want, out)
 		}
@@ -654,7 +667,7 @@ func TestV040LastSelectionPersistenceAndContinueOrder(t *testing.T) {
 	_ = providerA
 	_ = providerB
 
-	// Window-only /models leaves profiles.json untouched; /models default persists last_profile/last_model.
+	// A switch remembers the route without changing the configured default.
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/models prof-b/m-beta\r/exit\r")
 	if code != 0 {
 		t.Fatalf("switch exit=%d stderr=%q\n%s", code, stderr, out)
@@ -663,8 +676,8 @@ func TestV040LastSelectionPersistenceAndContinueOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pf.LastProfile != "" || pf.LastModel != "" {
-		t.Fatalf("window-only switch persisted last selection = (%q, %q), want empty", pf.LastProfile, pf.LastModel)
+	if pf.LastProfile != "prof-b" || pf.LastModel != "m-beta" || pf.Active != "prof-a" {
+		t.Fatalf("unexpected selection/default: %+v", pf)
 	}
 
 	code, out, stderr = runInteractiveCLI(t, []string{"-C", ws}, "/models default prof-b/m-beta\r/exit\r")
@@ -834,7 +847,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 		switch r.URL.Path {
 		case "/latest":
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"tag_name":"v0.12.1","assets":[{"name":%q,"size":%d,"browser_download_url":%q},{"name":"SHA256SUMS","size":%d,"browser_download_url":%q}]}`,
+			fmt.Fprintf(w, `{"tag_name":"v0.13.1","assets":[{"name":%q,"size":%d,"browser_download_url":%q},{"name":"SHA256SUMS","size":%d,"browser_download_url":%q}]}`,
 				assetName, len(newBinary), srv.URL+"/bin", len(sumHex)+len(assetName)+3, srv.URL+"/sums")
 		case "/sums":
 			fmt.Fprintf(w, "%s  %s\n", sumHex, assetName)
@@ -860,7 +873,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 	// Interactive commands must execute immediately while /bin download is still blocked.
 	sess.send(t, "/status\r")
 	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(sess.out.String(), "Version: 0.12.0") {
+	for !strings.Contains(sess.out.String(), "Version: 0.13.0") {
 		if time.Now().After(deadline) {
 			t.Fatalf("/status blocked while async /update apply was in progress:\n%s", sess.out.String())
 		}
@@ -873,7 +886,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q\n%s", code, stderr, out)
 	}
-	if !strings.Contains(out, "Updated Lyonex 0.12.0 -> 0.12.1") {
+	if !strings.Contains(out, "Updated Lyonex 0.13.0 -> 0.13.1") {
 		t.Fatalf("expected completion notice before exit:\n%s", out)
 	}
 	if got, err := os.ReadFile(oldBackup); err != nil || string(got) != "user-backup" {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/king-ly01/lyonex/internal/osport"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"syscall"
 
 	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyonex/internal/model"
 )
 
 const (
@@ -113,6 +115,7 @@ func BuiltinProviders() []ProviderPreset {
 }
 
 type Profile struct {
+	AutoAPI   bool              `json:"-"`
 	Env       map[string]string `json:"env,omitempty"`
 	TmpDir    string            `json:"tmpdir,omitempty"`
 	Fallback  []string          `json:"fallback,omitempty"`
@@ -449,6 +452,43 @@ func (pf *ProfilesFile) profileByName(name string) *Profile {
 	return nil
 }
 
+// RememberModel updates only the last selection. Preserve unknown profile fields
+// and never create a profile for an ad-hoc --base-url connection.
+func RememberModel(p Profile) error {
+	path, err := profilesPath()
+	if err != nil {
+		return err
+	}
+	return WithTargetLock(path, func() error {
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var pf ProfilesFile
+		if err = json.Unmarshal(data, &pf); err != nil {
+			return err
+		}
+		saved := pf.profileByName(p.Name)
+		if saved == nil || CanonicalModelEndpoint(saved.BaseURL) != CanonicalModelEndpoint(p.BaseURL) || (pf.LastProfile == p.Name && pf.LastModel == p.Model) {
+			return nil
+		}
+		var raw map[string]json.RawMessage
+		if err = json.Unmarshal(data, &raw); err != nil {
+			return err
+		}
+		raw["last_profile"], _ = json.Marshal(p.Name)
+		raw["last_model"], _ = json.Marshal(p.Model)
+		data, err = json.MarshalIndent(raw, "", "  ")
+		if err != nil {
+			return err
+		}
+		return WriteFileSecureUnlocked(path, append(data, '\n'))
+	})
+}
+
 // RecordLastSelection remembers the selection and updates a matching profile.
 func (pf *ProfilesFile) RecordLastSelection(profileName, modelID string) {
 	if pf == nil {
@@ -489,8 +529,8 @@ func (pf *ProfilesFile) UpsertProfile(p Profile) {
 	if pf == nil {
 		return
 	}
-	if p.API == "" {
-		p.API = "chat"
+	if p.AutoAPI {
+		p.API = ""
 	}
 	pf.Active = p.Name
 	pf.LastProfile = p.Name
@@ -638,7 +678,11 @@ func LoadMCPConfigs(workspace string) (map[string]MCPServerConfig, error) {
 // RuntimeProfile resolves overrides without looking up keys or inferring a
 // provider from secret environment variables. Do not print the profile itself.
 func RuntimeProfile(baseURL, model, api string) Profile {
-	return resolveProfile(baseURL, model, api, false)
+	return SelectedRuntimeProfile("", baseURL, model, api)
+}
+
+func SelectedRuntimeProfile(name, baseURL, model, api string) Profile {
+	return resolveProfile(name, baseURL, model, api, false)
 }
 
 // RuntimeModel reports the selected model and protocol without looking up keys.
@@ -647,10 +691,14 @@ func RuntimeModel(baseURL, model, api string) (string, string) {
 	return p.Model, p.API
 }
 
-func resolveProfile(overrideBaseURL, overrideModel, overrideAPI string, inferFromKeys bool) Profile {
+func resolveProfile(name, overrideBaseURL, overrideModel, overrideAPI string, inferFromKeys bool) Profile {
 	var p Profile
 	if pf, err := LoadProfiles(); err == nil {
-		if act, ok := pf.ActiveProfile(); ok {
+		if name != "" {
+			if saved := pf.profileByName(name); saved != nil {
+				p = *saved
+			}
+		} else if act, ok := pf.ActiveProfile(); ok {
 			p = *act
 		}
 	}
@@ -693,8 +741,6 @@ func resolveProfile(overrideBaseURL, overrideModel, overrideAPI string, inferFro
 	if p.API == "" {
 		if v := strings.TrimSpace(os.Getenv("LYONEX_API")); v != "" {
 			p.API = v
-		} else {
-			p.API = "chat"
 		}
 	}
 
@@ -710,6 +756,8 @@ func resolveProfile(overrideBaseURL, overrideModel, overrideAPI string, inferFro
 	if strings.TrimSpace(overrideAPI) != "" {
 		p.API = strings.ToLower(strings.TrimSpace(overrideAPI))
 	}
+	p.AutoAPI = p.API == "" || p.API == "auto"
+	p.API = model.Protocol(p.API, p.Model)
 	if p.Name == "" && p.Provider != "" {
 		p.Name = p.Provider
 	}
@@ -720,27 +768,77 @@ func resolveProfile(overrideBaseURL, overrideModel, overrideAPI string, inferFro
 // ResolveActiveConnection resolves the effective profile and API key from profiles.json,
 // environment fallbacks, and explicit CLI flag overrides.
 func ResolveActiveConnection(overrideBaseURL, overrideModel, overrideAPI string) (Profile, string, bool) {
-	p := resolveProfile(overrideBaseURL, overrideModel, overrideAPI, true)
-	key := ""
-	if strings.TrimSpace(overrideBaseURL) != "" {
-		if k := strings.TrimSpace(os.Getenv("LYONEX_API_KEY")); k != "" {
-			key = k
-		} else if k := strings.TrimSpace(os.Getenv("OPENAI_API_KEY")); k != "" {
-			key = k
+	return SelectedConnection("", overrideBaseURL, overrideModel, overrideAPI)
+}
+
+func SameOrigin(a, b string) bool {
+	origin := func(raw string) string {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+			return ""
 		}
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
+		}
+		return u.Scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port
 	}
-	if key == "" && p.Name != "" {
+	left := origin(a)
+	return left != "" && left == origin(b)
+}
+
+// ModelCredential distinguishes anonymous endpoints from unavailable credentials.
+// LastProfile is a routing preference, never authorization to use the default key.
+func (p Profile) ModelCredential() (string, bool) {
+	pf, err := LoadProfiles()
+	if err != nil {
+		return "", false
+	}
+	saved := pf.profileByName(p.Name)
+	// An inferred provider name must not pick up an orphaned keys/<name>.key.
+	key := strings.TrimSpace(os.Getenv(p.APIKeyEnv))
+	if saved != nil && key == "" {
 		key = ResolveAPIKey(p)
 	}
+	if key != "" {
+		if saved != nil && !SameOrigin(saved.BaseURL, p.BaseURL) {
+			return "", false
+		}
+		return key, true
+	}
+	if p.APIKeyEnv != "" {
+		return "", false
+	}
+	key = strings.TrimSpace(os.Getenv("LYONEX_API_KEY"))
 	if key == "" {
-		key = strings.TrimSpace(os.Getenv("LYONEX_API_KEY"))
+		return "", true
 	}
-	if key == "" && p.APIKeyEnv != "" {
-		key = strings.TrimSpace(os.Getenv(p.APIKeyEnv))
+	if base := strings.TrimSpace(os.Getenv("LYONEX_BASE_URL")); base != "" && !SameOrigin(base, p.BaseURL) {
+		return "", false
 	}
+	if len(pf.Profiles) != 0 {
+		owner := pf.profileByName(pf.Active)
+		if owner == nil {
+			owner = &pf.Profiles[0]
+		}
+		if owner.Name != p.Name || !SameOrigin(owner.BaseURL, p.BaseURL) {
+			return "", false
+		}
+	}
+	return key, true
+}
+
+func (p Profile) ModelKey() string {
+	key, _ := p.ModelCredential()
+	return key
+}
+
+func SelectedConnection(name, overrideBaseURL, overrideModel, overrideAPI string) (Profile, string, bool) {
+	p := resolveProfile(name, overrideBaseURL, overrideModel, overrideAPI, true)
+	key, available := p.ModelCredential()
 
 	configured := strings.TrimSpace(p.BaseURL) != "" && strings.TrimSpace(p.Model) != ""
-	return p, key, configured
+	return p, key, configured && available
 }
 
 type PinnedFile struct {

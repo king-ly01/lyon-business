@@ -774,8 +774,8 @@ func TestV030LiveModelSwitchKeepsSessionE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if active, ok := pf.ActiveProfile(); !ok || active.Model != "mock-model" {
-		t.Errorf("profiles.json changed after window-only switch: %+v", active)
+	if active, ok := pf.ActiveProfile(); !ok || active.Model != "beta" {
+		t.Errorf("expected last model beta, got %+v", active)
 	}
 	st, err := store.Open()
 	if err != nil {
@@ -1446,7 +1446,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.12.0"},
+		"clientInfo": map[string]any{"name": "lyonex", "version": "0.13.0"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{

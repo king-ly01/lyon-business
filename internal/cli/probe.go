@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,11 +19,17 @@ import (
 )
 
 type probeResult struct {
+	Scope   string    `json:"scope,omitempty"`
 	Status  string    `json:"status,omitempty"`
 	Checked time.Time `json:"checked_at"`
 }
 
 type listedModel struct {
+	API     string `json:"api"`
+	Current bool   `json:"current"`
+	Default bool   `json:"default"`
+	Display string `json:"display"`
+	Key     string `json:"key"`
 	Profile string `json:"profile"`
 	Model   string `json:"model"`
 	BaseURL string `json:"base_url"`
@@ -30,13 +37,17 @@ type listedModel struct {
 	Vision  string `json:"vision,omitempty"`
 	Cached  bool   `json:"cached,omitempty"`
 	profile config.Profile
+	scope   string
 }
 
 func (m listedModel) probeAPI() string {
+	if m.profile.AutoAPI {
+		return model.Protocol("", m.Model)
+	}
 	if m.profile.API != "" {
 		return m.profile.API
 	}
-	return cmp.Or(strings.TrimSpace(os.Getenv("LYONEX_API")), "chat")
+	return cmp.Or(strings.TrimSpace(os.Getenv("LYONEX_API")), model.Protocol("", m.Model))
 }
 
 func (m listedModel) key() string {
@@ -48,7 +59,7 @@ func configuredModels(profiles []config.Profile) []listedModel {
 	rows := []listedModel{}
 	for _, p := range profiles {
 		ids := append([]string{p.Model}, p.Fallback...)
-		for _, entry := range cache.ModelsForEndpoint(p.BaseURL) {
+		for _, entry := range cache.ModelsForEndpoint(p.ModelScope()) {
 			ids = append(ids, entry.ID)
 		}
 		seen := map[string]bool{}
@@ -70,11 +81,44 @@ func printModels(opts cliOptions, out, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	active, ok := cfg.ActiveProfile()
+	if ok && active.Model != "" {
+		for i, p := range cfg.Profiles {
+			if p.Name == active.Name && p.Model != active.Model {
+				cfg.Profiles[i].Fallback = append(p.Fallback, active.Model)
+			}
+		}
+	}
 	rows := configuredModels(cfg.Profiles)
+	for i := range rows {
+		row := &rows[i]
+		row.API = row.probeAPI()
+		row.Current = ok && active.Name == row.Profile && active.Model == row.Model
+		row.Default = cfg.Active == row.Profile && row.Model == row.profile.Model
+		row.Display = row.Model
+		row.Key = "@" + row.Profile + "/" + row.Model
+	}
 	if opts.Probe {
 		probeModels(rows, opts.Vision, stderr)
 	}
 	if opts.JSONOutput || opts.OutputFormat == "json" || opts.OutputFormat == "stream-json" {
+		for i := range rows {
+			u, err := url.Parse(rows[i].BaseURL)
+			rows[i].BaseURL = ""
+			if err == nil && u.Host != "" {
+				rows[i].BaseURL = u.Scheme + "://" + u.Host
+			}
+		}
+		if opts.OutputFormat == "stream-json" {
+			enc := json.NewEncoder(out)
+			for _, row := range rows {
+				if err := enc.Encode(row); err != nil {
+					fmt.Fprintln(stderr, err)
+					return 1
+				}
+			}
+			return 0
+		}
 		if err := json.NewEncoder(out).Encode(rows); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
@@ -146,7 +190,12 @@ func probeModels(rows []listedModel, vision bool, stderr io.Writer) {
 	dirty := false
 	for i := range rows {
 		row := &rows[i]
-		if result, ok := cache[row.key()]; ok {
+		row.scope = row.profile.ModelScope()
+		if row.scope == "" {
+			row.Status = "missing_key"
+			continue
+		}
+		if result, ok := cache[row.key()]; ok && result.Scope == row.scope {
 			row.Status = result.Status
 			row.Cached = true
 			continue
@@ -167,8 +216,8 @@ func probeModels(rows []listedModel, vision bool, stderr io.Writer) {
 	err := config.WithTargetLock(path, func() error {
 		current := readProbes(path)
 		for _, row := range rows {
-			if !row.Cached {
-				current[row.key()] = probeResult{Status: row.Status, Checked: time.Now()}
+			if !row.Cached && row.scope != "" && row.Status != "missing_key" {
+				current[row.key()] = probeResult{Scope: row.scope, Status: row.Status, Checked: time.Now()}
 			}
 		}
 		data, err := json.Marshal(current)
@@ -191,6 +240,9 @@ func probeOne(row listedModel, vision bool) string {
 	defer cancel()
 	row.profile.API = row.probeAPI()
 	client := (&app{lang: "en"}).clientFor(row.profile).CloneWithMaxRetries(0)
+	if client == nil || (row.scope != "" && config.ModelScope(client.BaseURL, client.APIKey) != row.scope) {
+		return "missing_key"
+	}
 	var err error
 	if vision {
 		var matched bool
@@ -225,7 +277,7 @@ func suggestAlternative(w io.Writer, p config.Profile, fallback []string) {
 		if row.Model == p.Model {
 			continue
 		}
-		if result, ok := cache[row.key()]; ok {
+		if result, ok := cache[row.key()]; ok && result.Scope != "" && result.Scope == p.ModelScope() {
 			if result.Status == "ok" {
 				candidate = row.Model
 				break

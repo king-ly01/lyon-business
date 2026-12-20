@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/king-ly01/lyonex/internal/agents"
 	"github.com/king-ly01/lyonex/internal/config"
@@ -348,7 +349,13 @@ func (a *app) resetActiveAgent() {
 }
 
 func (a *app) cmdAgents(arg string) error {
+	if strings.IndexFunc(arg, unicode.IsControl) >= 0 {
+		return errors.New("control characters are not allowed in agent settings")
+	}
 	trimmed := strings.TrimSpace(arg)
+	if trimmed == "" {
+		a.printSchedule()
+	}
 	if trimmed != "" {
 		switch strings.ToLower(trimmed) {
 		case "off", "reset", "none":
@@ -357,6 +364,25 @@ func (a *app) cmdAgents(arg string) error {
 		}
 		def, ok := agents.Find(a.agents, trimmed)
 		if !ok {
+			args := strings.Fields(trimmed)
+			// Model IDs can contain repeated spaces. Preserve the remainder verbatim.
+			start := 0
+			if args[0] == "schedule" || args[0] == "scheduler" || args[0] == "settings" {
+				start = 1
+			}
+			if len(args) > start+2 && args[start] == "model" {
+				id := trimmed
+				for _, word := range args[:start+2] {
+					id = strings.TrimSpace(strings.TrimPrefix(id, word))
+				}
+				args = append(args[:start+2], id)
+			}
+			switch strings.ToLower(args[0]) {
+			case "scheduler", "schedule", "settings":
+				return a.cmdSchedule(args[1:])
+			case "auto", "eco", "balanced", "performance", "turbo", "manual", "batch", "tasks", "requests", "tokens", "model", "status":
+				return a.cmdSchedule(args)
+			}
 			names := make([]string, 0, len(a.agents))
 			for _, ag := range a.agents {
 				names = append(names, ag.Name)
@@ -377,7 +403,7 @@ func (a *app) cmdAgents(arg string) error {
 	}
 	if len(a.agents) == 0 {
 		fmt.Fprintln(a.stdout, "  No custom agents loaded (checked .lyonex/agents, .lyon/agents, and global agents).")
-		return nil
+		return a.scheduleMenu()
 	}
 	var items []ui.SelectItem
 	for _, def := range a.agents {
@@ -406,7 +432,7 @@ func (a *app) cmdAgents(arg string) error {
 	if a.activeAgent != "" {
 		items = append(items, ui.SelectItem{Label: "Reset to default main agent (/agents off)", Value: "__reset__"})
 	}
-	items = append(items, ui.SelectItem{Label: "Done", Value: "__done__"})
+	items = append(items, ui.SelectItem{Label: "Scheduler / 调度设置", Value: "__scheduler__"}, ui.SelectItem{Label: "Done", Value: "__done__"})
 	idx, item, action, canceled, err := a.term.SelectOneWithAction("Custom Agents (Enter: activate & view, v: view prompt only)", items, false, 'v')
 	if err != nil || canceled || item.Value == "__done__" {
 		return err
@@ -414,6 +440,9 @@ func (a *app) cmdAgents(arg string) error {
 	if item.Value == "__reset__" {
 		a.resetActiveAgent()
 		return nil
+	}
+	if item.Value == "__scheduler__" {
+		return a.scheduleMenu()
 	}
 	if idx >= 0 && idx < len(a.agents) {
 		def := a.agents[idx]

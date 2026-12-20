@@ -2,8 +2,10 @@ package config
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -53,6 +55,7 @@ func (m *CachedModelInfo) UnmarshalJSON(data []byte) error {
 // EndpointModelCache stores cached models and metadata for a canonical endpoint.
 type EndpointModelCache struct {
 	Endpoint  string            `json:"endpoint"`
+	V1        bool              `json:"v1,omitempty"`
 	Provider  string            `json:"provider,omitempty"`
 	Profile   string            `json:"profile,omitempty"`
 	Models    []CachedModelInfo `json:"models"`
@@ -80,6 +83,7 @@ func (e *EndpointModelCache) UnmarshalJSON(data []byte) error {
 	}
 	var raw struct {
 		Endpoint  string            `json:"endpoint"`
+		V1        bool              `json:"v1,omitempty"`
 		Provider  string            `json:"provider,omitempty"`
 		Profile   string            `json:"profile,omitempty"`
 		Models    []CachedModelInfo `json:"models"`
@@ -94,6 +98,7 @@ func (e *EndpointModelCache) UnmarshalJSON(data []byte) error {
 	}
 	*e = EndpointModelCache{
 		Endpoint:  strings.TrimSpace(raw.Endpoint),
+		V1:        raw.V1,
 		Provider:  strings.TrimSpace(raw.Provider),
 		Profile:   strings.TrimSpace(raw.Profile),
 		Models:    filterCachedModels(raw.Models),
@@ -408,15 +413,48 @@ func accessModelCache(update func(*ModelCache)) (*ModelCache, error) {
 	return cache, nil
 }
 
-// MergeEndpointModels append-only merges discovered models into the cached entry
-// for CanonicalModelEndpoint(baseURL) and persists model-cache.json with 0600 permissions.
+// ModelScope keeps an authenticated model listing bound to its actual credential.
+func ModelScope(base, key string) string {
+	endpoint := CanonicalModelEndpoint(base)
+	if endpoint == "" || key == "" {
+		return endpoint
+	}
+	return fmt.Sprintf("auth-%x", sha256.Sum256([]byte(endpoint+"\x00"+key)))
+}
+
+func (p Profile) ModelScope() string {
+	key, ok := p.ModelCredential()
+	if !ok {
+		return ""
+	}
+	return ModelScope(p.BaseURL, key)
+}
+
+// MergeEndpointModels supports incremental imports from older cache formats.
 func MergeEndpointModels(baseURL, provider, profileName string, discovered []CachedModelInfo) (*EndpointModelCache, error) {
+	return storeModels(baseURL, provider, profileName, discovered, false, false)
+}
+
+// ReplaceModels commits only a complete, nonempty discovery snapshot.
+func ReplaceModels(scope, provider, profileName string, discovered []CachedModelInfo, v1 bool) (*EndpointModelCache, error) {
+	discovered = filterCachedModels(discovered)
+	if len(discovered) == 0 {
+		return nil, errors.New("empty model listing")
+	}
+	return storeModels(scope, provider, profileName, discovered, true, v1)
+}
+
+func storeModels(baseURL, provider, profileName string, discovered []CachedModelInfo, replace, v1 bool) (*EndpointModelCache, error) {
 	endpoint := CanonicalModelEndpoint(baseURL)
 	if endpoint == "" {
 		return nil, errors.New("empty model endpoint")
 	}
 	cache, err := accessModelCache(func(cache *ModelCache) {
 		entry := cache.Endpoints[endpoint]
+		if replace {
+			entry.Models = nil
+			entry.V1 = v1
+		}
 		entry.Endpoint = endpoint
 		if p := strings.TrimSpace(provider); p != "" {
 			entry.Provider = p
