@@ -811,7 +811,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			agents = append(agents, item)
 			showActivity()
 			activityMu.Unlock()
-			return agent.Hooks{
+			childHooks := agent.Hooks{
 				OnToolCall: func(call agent.ToolCallEvent) {
 					activityMu.Lock()
 					defer activityMu.Unlock()
@@ -824,7 +824,8 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 					delete(item.tools, result.CallID)
 					showActivity()
 				},
-			}, func(success bool) {
+			}
+			return childHooks, func(success bool) {
 				activityMu.Lock()
 				defer activityMu.Unlock()
 				if success {

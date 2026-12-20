@@ -23,7 +23,8 @@ jobs:
 
       - name: Verify formatting, vet, and tests
         run: |
-          test -z "$(gofmt -l .)"
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
           export LYONEX_CHROME_BIN="$(command -v google-chrome)"
           test -x "$LYONEX_CHROME_BIN"
           go vet ./...
