@@ -11,7 +11,7 @@ import (
 const seatbelt = "/usr/bin/sandbox-exec"
 
 func DetectABI() (int, error) { _, err := os.Stat(seatbelt); return 0, err }
-func Supported() bool         { _, err := DetectABI(); return err == nil }
+func Supported() bool         { return ActiveBackend() == "seatbelt" }
 func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {
