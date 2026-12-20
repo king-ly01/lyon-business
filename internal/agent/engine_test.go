@@ -587,6 +587,9 @@ type budgetStop struct {
 
 func assertStoppedOnToolBudget(t *testing.T, e *Engine, fs *fakeServer, res *TurnResult, want budgetStop) {
 	t.Helper()
+	if res.StopReason != "tool_limit" {
+		t.Errorf("stop reason = %q, want tool_limit", res.StopReason)
+	}
 	if got := i18n.T("en", "max_tool_calls_reached", want.limit); res.Response != got {
 		t.Errorf("Response = %q, want %q", res.Response, got)
 	}

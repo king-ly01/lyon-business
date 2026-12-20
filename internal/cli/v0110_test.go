@@ -203,6 +203,7 @@ func TestQualityAndVerifyFlags(t *testing.T) {
 }
 
 func TestYoloAlias(t *testing.T) {
+	setupEnv(t, "en")
 	for _, args := range [][]string{{"--auto"}, {"--yolo"}, {"--auto", "--yolo=false"}, {"--yolo", "--auto=false"}} {
 		opts, code, done := parseFlags(args, io.Discard, io.Discard)
 		if done || code != 0 || opts.Auto != (len(args) == 1) || opts.SandboxSet {

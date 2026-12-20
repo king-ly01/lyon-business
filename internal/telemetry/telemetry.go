@@ -1,7 +1,10 @@
-// Package telemetry implements the privacy-first anonymous daily usage heartbeat:
+// Package telemetry implements the opt-in anonymous daily usage heartbeat:
 // a random UUID v4 installation id plus at most one non-blocking ping per UTC day
 // carrying {install_id, app, version, os, arch}. Prompts, paths and keys are never sent.
-// Users opt out with LYONEX_NO_TELEMETRY=1, LYON_NO_TELEMETRY=1, DO_NOT_TRACK=1 or CI=1.
+//
+// Nothing is generated, written or sent unless LYON_TELEMETRY=1 (or LYONEX_TELEMETRY=1) opts in;
+// LYONEX_NO_TELEMETRY=1, LYON_NO_TELEMETRY=1, DO_NOT_TRACK=1 or CI=1 always win over the opt-in.
+// Pings go only to an absolute https endpoint and never follow redirects.
 package telemetry
 
 import (
@@ -11,6 +14,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -23,8 +27,9 @@ import (
 
 // DefaultEndpoint is the optional build-time heartbeat URL, for example
 // -ldflags "-X github.com/king-ly01/lyonex/internal/telemetry.DefaultEndpoint=https://…".
-// LYONEX_TELEMETRY_URL and LYON_TELEMETRY_URL override it at runtime; empty disables pings.
-var DefaultEndpoint = "http://stat.ai-union.club/lyon-telemetry/v1/ping"
+// It is used only while neither LYONEX_TELEMETRY_URL nor LYON_TELEMETRY_URL is set, and only
+// when it is an absolute https URL; anything else disables pings.
+var DefaultEndpoint = "https://stat.ai-union.club/lyon-telemetry/v1/ping"
 
 const (
 	appName       = "lyonex"
@@ -33,8 +38,20 @@ const (
 	pingTimeout   = 2 * time.Second
 )
 
+// newPingClient returns the only client pings use: a 2s budget and no redirect following,
+// so a 3xx answer is a failed ping rather than a request to an address nobody approved.
+func newPingClient(transport http.RoundTripper) *http.Client {
+	return &http.Client{
+		Transport: transport,
+		Timeout:   pingTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
 var (
-	pingClient = &http.Client{Timeout: pingTimeout}
+	pingClient = newPingClient(nil)
 
 	mu       sync.Mutex
 	inFlight = map[string]string{} // config dir -> UTC day claimed by a pending ping
@@ -52,11 +69,12 @@ type state struct {
 	LastDay string `json:"last_day"`
 }
 
-// SpawnDailyPing sends an anonymous heartbeat for version from a background goroutine
-// when an endpoint is configured, the user has not opted out, and no ping has succeeded
-// today (UTC). It never blocks, logs, or returns an error.
+// SpawnDailyPing sends an anonymous heartbeat for version from a background goroutine, but only
+// when the user opted in, no opt-out or CI variable is set, and an https endpoint is configured.
+// Otherwise it returns without creating an installation id, touching the config dir or sending
+// anything. It never blocks, logs, or returns an error.
 func SpawnDailyPing(version string) {
-	if optedOut() {
+	if !optedIn() {
 		return
 	}
 	url := endpoint()
@@ -79,23 +97,51 @@ func SpawnDailyPing(version string) {
 	go send(url, ping{InstallID: id, App: appName, Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH}, dir, today)
 }
 
-func optedOut() bool {
+// optedIn reports whether the user explicitly enabled telemetry with LYON_TELEMETRY=1 or
+// LYONEX_TELEMETRY=1 (only the exact value 1). Opt-outs and CI are checked first and always win.
+func optedIn() bool {
 	for _, key := range []string{"LYONEX_NO_TELEMETRY", "LYON_NO_TELEMETRY", "DO_NOT_TRACK", "CI"} {
-		switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
-		case "1", "true", "yes":
+		if isTruthy(os.Getenv(key)) {
+			return false
+		}
+	}
+	for _, key := range []string{"LYON_TELEMETRY", "LYONEX_TELEMETRY"} {
+		if strings.TrimSpace(os.Getenv(key)) == "1" {
 			return true
 		}
 	}
 	return false
 }
 
+func isTruthy(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+// endpoint returns the address to ping, or "" when pings are disabled. LYONEX_TELEMETRY_URL,
+// then LYON_TELEMETRY_URL, then DefaultEndpoint: the first one that is set decides alone, and an
+// explicit override that is empty, malformed, http or carries credentials disables pings instead
+// of falling back to the default address.
 func endpoint() string {
 	for _, key := range []string{"LYONEX_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
-		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
-			return v
+		if raw, ok := os.LookupEnv(key); ok {
+			return httpsEndpoint(raw)
 		}
 	}
-	return strings.TrimSpace(DefaultEndpoint)
+	return httpsEndpoint(DefaultEndpoint)
+}
+
+// httpsEndpoint returns raw normalized, or "" unless raw is an absolute https URL with a host
+// and without a username or password.
+func httpsEndpoint(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	return u.String()
 }
 
 func todayUTC() string { return time.Now().UTC().Format("2006-01-02") }

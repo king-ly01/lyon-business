@@ -22,6 +22,7 @@ const (
 	WALStatusRunning     = "running"
 	WALStatusOK          = "ok"
 	WALStatusError       = "error"
+	WALStatusUnknown     = "unknown"
 	WALStatusInterrupted = "interrupted"
 )
 
@@ -36,7 +37,7 @@ const walPreviewMaxRunes = 160
 
 // WALEntry is the durable record of one tool call, kept in <id>.wal.jsonl
 // next to the session transcript. A running entry is written before the tool
-// executes; the ok/error update replaces it in place and may omit ToolName
+// executes; the final update replaces it in place and may omit ToolName
 // and Args, which are then carried over from the running entry.
 type WALEntry struct {
 	ToolCallID string    `json:"tool_call_id"`
@@ -68,7 +69,7 @@ func (s *Store) RecordWAL(id string, entry WALEntry) error {
 		return errors.New("wal entry requires a tool call id")
 	}
 	switch entry.Status {
-	case WALStatusRunning, WALStatusOK, WALStatusError:
+	case WALStatusRunning, WALStatusOK, WALStatusError, WALStatusUnknown:
 	default:
 		return fmt.Errorf("invalid wal status %q", entry.Status)
 	}
@@ -367,6 +368,8 @@ func findUnansweredCalls(msgs []model.Message) []model.ToolCall {
 	return calls
 }
 
+const unknownRecoveryAdvice = "Check for partial side effects. Do not retry automatically."
+
 // repairContent is the tool result written for an unanswered call: name is
 // the tool, entry the WAL record for it when one exists.
 func repairContent(name string, entry WALEntry, recorded bool) string {
@@ -380,7 +383,7 @@ func repairContent(name string, entry WALEntry, recorded bool) string {
 			return subject + " completed before session ended (no output)."
 		}
 		return subject + " completed before session ended.\n\n" + entry.Output
-	case WALStatusError:
+	case WALStatusError, WALStatusUnknown:
 		errText := entry.Error
 		if strings.TrimSpace(errText) == "" {
 			errText = "(no error details)"
@@ -389,7 +392,11 @@ func repairContent(name string, entry WALEntry, recorded bool) string {
 		if strings.TrimSpace(output) == "" {
 			output = "(no output)"
 		}
-		return subject + " failed before session ended.\n\nError: " + errText + "\n\nOutput: " + output
+		details := "\n\nError: " + errText + "\n\nOutput: " + output
+		if entry.Status == WALStatusUnknown {
+			return subject + " was interrupted; outcome unknown. " + unknownRecoveryAdvice + details
+		}
+		return subject + " failed before session ended." + details
 	default:
 		return subject + " was running when session ended (possible partial side effects)."
 	}
@@ -417,7 +424,11 @@ func summarizeEntries(header string, entries []WALEntry) string {
 		b.WriteString(" (")
 		b.WriteString(e.ToolCallID)
 		b.WriteString(") ")
-		b.WriteString(e.Status)
+		if e.Status == WALStatusUnknown {
+			b.WriteString(WALStatusUnknown + ". " + unknownRecoveryAdvice)
+		} else {
+			b.WriteString(e.Status)
+		}
 		if p := preview(e.Args); p != "" {
 			b.WriteString("; args: " + p)
 		}

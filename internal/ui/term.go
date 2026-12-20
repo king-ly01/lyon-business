@@ -632,6 +632,9 @@ func truncateWidth(s string, maxWidth int) string {
 // Terminal wraps input/output streams and optional TTY file descriptors.
 type Terminal struct {
 	density, theme string
+	statusLeft     string
+	statusReady    string
+	screenRows     int
 	in             io.Reader
 	out            io.Writer
 	inFD           uintptr
@@ -725,6 +728,22 @@ func (t *Terminal) TTY() bool {
 	t.setTTYMu.Lock()
 	defer t.setTTYMu.Unlock()
 	return t.tty
+}
+
+// FullScreen requires a real terminal on both ends, independently of NO_COLOR.
+func (t *Terminal) FullScreen() bool {
+	if !t.realFD || !t.TTY() || !IsTTY(t.outFD) || strings.EqualFold(strings.TrimSpace(os.Getenv("TERM")), "dumb") {
+		return false
+	}
+	density, _ := t.Display()
+	return density != "plain"
+}
+
+// SetStatus supplies the two ends of the dock's status line.
+func (t *Terminal) SetStatus(left, ready string) {
+	t.stateMu.Lock()
+	t.statusLeft, t.statusReady = left, ready
+	t.stateMu.Unlock()
 }
 
 func (t *Terminal) Color() bool {

@@ -95,6 +95,9 @@ type readStamp struct {
 	paths  []string
 }
 type turnLedger struct {
+	guarded                                     int
+	budgetBlocked, writeBlocked                 bool
+	canVerify                                   bool
 	acceptance                                  *acceptance
 	limit, reads, writes                        int
 	readLimit                                   *int
@@ -108,7 +111,9 @@ type turnLedger struct {
 
 func (e *Engine) newLedger(limit int) *turnLedger {
 	writable := !e.PlanOnly && e.Registry != nil
+	canVerify := false
 	if writable {
+		_, canVerify = e.Registry.Get("shell")
 		writable = false
 		for _, name := range []string{"edit_file", "write_file", "apply_patch"} {
 			if _, ok := e.Registry.Get(name); ok {
@@ -120,8 +125,10 @@ func (e *Engine) newLedger(limit int) *turnLedger {
 	if e.Perms != nil {
 		d, _ := e.Perms.Evaluate(permissions.CapWrite)
 		writable = writable && d != permissions.Deny
+		d, _ = e.Perms.Evaluate(permissions.CapShell)
+		canVerify = canVerify && d != permissions.Deny
 	}
-	return &turnLedger{limit: limit, readLimit: e.MaxReadCalls, planOnly: e.PlanOnly, enforce: limit >= 32 && writable, seen: make(map[string]readStamp), edits: make(map[string][32]byte)}
+	return &turnLedger{limit: limit, readLimit: e.MaxReadCalls, planOnly: e.PlanOnly, canVerify: canVerify, enforce: limit >= 4 && writable, seen: make(map[string]readStamp), edits: make(map[string][32]byte)}
 }
 
 // used and reads include the accepted prefix of the current parallel wave.
@@ -136,7 +143,10 @@ func (l *turnLedger) block(a activity, used, reads int) string {
 		if a.acceptance || a.check && !a.read || a.cleanup && !a.read {
 			return ""
 		}
-		if l.limit >= 6 && used >= l.limit-l.acceptance.reserve(l.limit) && (!a.write || l.writes > 0 && len(l.acceptance.failures) == 0) {
+		if l.acceptance.mode == "code" && l.limit >= 4 && used == l.limit-1 && l.writes > 0 && l.canVerify && !l.verified {
+			return "Last call reserved for a foreground test or build."
+		}
+		if l.acceptance.mode != "code" && l.limit >= 6 && used >= l.limit-l.acceptance.reserve(l.limit) && (!a.write || l.writes > 0 && len(l.acceptance.failures) == 0) {
 			return "Remaining calls reserved for acceptance checks, screenshots and cleanup."
 		}
 	}
@@ -180,6 +190,10 @@ func (l *turnLedger) observe(a activity, out toolCallOutcome, text string) {
 	if out.failed {
 		return
 	}
+	if a.write {
+		l.writeBlocked = false
+	}
+	l.budgetBlocked = l.writeBlocked
 	if a.read {
 		paths := a.paths
 		if a.write {

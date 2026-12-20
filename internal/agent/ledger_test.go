@@ -37,7 +37,7 @@ func TestReadBudgetWithinBatch(t *testing.T) {
 			e.Registry.Register(&tools.WriteFileTool{})
 			var started []string
 			res, err := e.RunTurn(context.Background(), "use tools", Hooks{OnToolStart: func(name string, _ json.RawMessage) { started = append(started, name) }})
-			if err != nil || res.Response != "done" {
+			if err != nil || res.Response != "done" || res.StopReason != "" {
 				t.Fatalf("turn=%+v err=%v", res, err)
 			}
 			if len(started) != limit+1 || started[limit] != "write_file" {
@@ -113,6 +113,24 @@ func TestLedgerReport(t *testing.T) {
 	l.observe(activity{write: true}, toolCallOutcome{}, "")
 	if got := l.report(base); !strings.Contains(got, "changes: 1") {
 		t.Errorf("pathless write: %q", got)
+	}
+}
+
+func TestSmallBudgetReservesWriteAndVerification(t *testing.T) {
+	l := &turnLedger{limit: 8, enforce: true, canVerify: true, acceptance: &acceptance{mode: "code"}}
+	if !strings.Contains(l.guidance(4), "Half the tool budget") || l.block(activity{read: true}, 6, 6) == "" {
+		t.Fatal("missing early exploration guard")
+	}
+	if l.block(activity{write: true}, 6, 6) != "" {
+		t.Fatal("cannot save the first edit")
+	}
+	l.writes++
+	if l.block(activity{write: true}, 7, 6) == "" || l.block(activity{check: true}, 7, 6) != "" {
+		t.Fatal("last slot must remain available for verification")
+	}
+	l.canVerify = false
+	if l.block(activity{write: true}, 7, 6) != "" {
+		t.Fatal("reserved an unusable shell slot")
 	}
 }
 

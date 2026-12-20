@@ -78,8 +78,72 @@ func TestAcceptanceEvidence(t *testing.T) {
 	require("FAILED")
 	shot("continue", 2)
 	require("PASS")
+	if len(a.unverifiedImages) != 2 { // Only the test-floor and direct-spawn images lack captures.
+		t.Fatal(a.checklist())
+	}
 	observe("edit_file", `{"path":"game.js"}`, "changed", toolCallOutcome{})
 	require("IMPLEMENTED")
+}
+
+func TestAcceptanceBrowserSandbox(t *testing.T) {
+	for _, msg := range []string{"tool error: no usable browser sandbox: select a supported browser", "browser: OS sandbox unavailable"} {
+		a := (&Engine{Verify: "visual"}).newAcceptance("verify")
+		observe := func(name, args, text string, failed bool, want string) {
+			t.Helper()
+			call := makeToolCall("1", name, args)
+			a.observe(call, classify(call), toolCallOutcome{failed: failed}, text)
+			if a.verdict() != want {
+				t.Fatalf("want %s: %s", want, a.checklist())
+			}
+		}
+		const nav = `{"action":"navigate","url":"http://app/"}`
+		const click = `{"action":"click","selector":"#start"}`
+		observe("shell", `{"command":"npm test"}`, "exit code 1\n"+msg, true, "FAILED")
+		observe("shell", `{"command":"npm test"}`, "ok", false, "PARTIAL")
+		observe("browser", nav, msg, true, "BLOCKED")
+		observe("write_file", `{"path":"qa.js"}`, "ok", false, "BLOCKED")
+		observe("browser", click, "found=false", false, "FAILED")
+		observe("browser", click, "found=true", false, "BLOCKED")
+		if a.guard() != "" {
+			t.Fatal("follow-up requested while blocked")
+		}
+		observe("browser", nav, "ok", false, "PARTIAL")
+		observe("browser", nav, msg, false, "BLOCKED")
+	}
+}
+
+func TestAcceptanceUnverifiedImages(t *testing.T) {
+	e := &Engine{Verify: "visual"}
+	a := e.newAcceptance("verify")
+	read := func(name, path string, img tools.ImageAttachment) {
+		t.Helper()
+		call := makeToolCall("1", name, fmt.Sprintf(`{"path":%q}`, path))
+		a.observe(call, classify(call), toolCallOutcome{images: []tools.ImageAttachment{img}}, "ok")
+	}
+	if a.guard() == "" {
+		t.Fatal("missing initial follow-up")
+	}
+	img := acceptanceFrame(t, 1)
+	read("view_image", "a.png", img)
+	read("read_file", "copy.png", img)
+	read("read_file", "a.png", acceptanceFrame(t, 2))
+	read("view_image", "blank.png", acceptanceFrame(t, 0))
+	read("read_file", "bad.png", tools.ImageAttachment{MIMEType: "image/png", Base64Data: "bad"})
+	other := acceptanceFrame(t, 3)
+	other.MIMEType = "image/jpeg"
+	read("view_image", "other.jpg", other)
+	if a.verdict() != "UNVERIFIED" || a.guard() != "" || !strings.Contains(a.checklist(), "unverified images: 2") {
+		t.Fatal(a.checklist())
+	}
+	write := makeToolCall("2", "write_file", `{"path":"qa.js"}`)
+	a.observe(write, classify(write), toolCallOutcome{}, "ok")
+	read("view_image", "again.png", img)
+	if a.verdict() != "IMPLEMENTED" || len(a.unverifiedImages) != 2 || len(a.frames) != 0 || len(a.captures) != 0 {
+		t.Fatal(a.checklist())
+	}
+	if len(e.newAcceptance("verify").unverifiedImages) != 0 {
+		t.Fatal("image history leaked across turns")
+	}
 }
 
 func TestAcceptanceRejectsShellCaptures(t *testing.T) {
@@ -93,7 +157,7 @@ func TestAcceptanceRejectsShellCaptures(t *testing.T) {
 		img := acceptanceFrame(t, byte(i+1))
 		a.observe(view, classify(view), toolCallOutcome{images: []tools.ImageAttachment{img}}, "ok")
 	}
-	if !a.checked || a.e2e || len(a.captures) != 0 || len(a.frames) != 0 || a.verdict() == "PASS" {
+	if !a.checked || a.e2e || len(a.captures) != 0 || len(a.frames) != 0 || len(a.unverifiedImages) != 2 || a.verdict() == "PASS" {
 		t.Fatal(a.checklist())
 	}
 }
@@ -119,7 +183,7 @@ func TestAcceptanceRequiresMatchingBrowserDigest(t *testing.T) {
 			t.Fatalf("accepted %q: %s", tc.saved, a.checklist())
 		}
 		if tc.mismatch {
-			if a.verdict() != "FAILED" {
+			if a.verdict() != "FAILED" || len(a.unverifiedImages) != 0 {
 				t.Fatalf("digest mismatch not reported: %s", a.checklist())
 			}
 		} else if len(a.captures) != 0 {

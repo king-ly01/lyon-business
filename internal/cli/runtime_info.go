@@ -40,7 +40,7 @@ func printRuntimeInfo(opts cliOptions, perms *permissions.Manager, out, stderr i
 	} else {
 		api = "chat"
 	}
-	mode, policy := perms.EffectiveMode(), perms.EffectiveSandbox()
+	mode, policy := opts.displayMode(perms), perms.EffectiveSandbox()
 	executor := "off"
 	if policy != sandbox.ModeOff {
 		executor = sandbox.ActiveBackend()
@@ -48,6 +48,13 @@ func printRuntimeInfo(opts cliOptions, perms *permissions.Manager, out, stderr i
 	rules := perms.EffectiveSummary()
 	var err error
 	if opts.JSONOutput || opts.OutputFormat == "json" || opts.OutputFormat == "stream-json" {
+		assurance := "PARTIAL"
+		switch executor {
+		case "off":
+			assurance = "DISABLED"
+		case "unavailable", "":
+			assurance = "UNAVAILABLE"
+		}
 		// Only expose explicit fields, never a profile, client or environment.
 		err = json.NewEncoder(out).Encode(map[string]any{
 			"runtime": "lyonex-go", "version": Version,
@@ -55,6 +62,7 @@ func printRuntimeInfo(opts cliOptions, perms *permissions.Manager, out, stderr i
 			"executor": executor, "sandbox": policy, "mode": mode, "permissions": rules,
 			"quality": opts.Quality, "verify": opts.Verify,
 			"vision_model": opts.VisionModel, "review_model": opts.ReviewModel,
+			"sandbox_backend": executor, "sandbox_assurance": assurance,
 		})
 	} else {
 		var summary []string

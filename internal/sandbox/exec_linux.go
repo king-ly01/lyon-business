@@ -1,20 +1,25 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/osport"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"syscall"
+
+	"github.com/king-ly01/lyonex/internal/osport"
 )
 
 // InternalExecFlag is passed as argv[1] when self-execing to apply Landlock before the shell.
 const InternalExecFlag = "__sandbox-exec"
 
-// buildShellCommand constructs an exec.Cmd configured to run command under mode inside workspace.
-// A non-off mode the kernel cannot enforce fails here, before anything is spawned; it never
+var errBwrapMissing = errors.New("bubblewrap not found")
+
+// buildShellCommand constructs an exec.Cmd configured to run command under mode inside
+// workspace: the chosen backend's argv for a non-off mode, or the plain shell for ModeOff.
+// A non-off mode no backend can enforce fails here, before anything is spawned; it never
 // silently degrades to ModeOff.
 func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
@@ -40,6 +45,10 @@ func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 		}
 		cmd = exec.Command(exe, InternalExecFlag, string(mode), absWorkspace, command)
 		if backend == "bwrap" {
+			bin, ok := bwrapBinary()
+			if !ok {
+				return nil, unavailableError(errBwrapMissing)
+			}
 			root, err := filepath.EvalSymlinks(absWorkspace)
 			if err != nil {
 				return nil, err
@@ -48,7 +57,7 @@ func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 			if err != nil {
 				return nil, err
 			}
-			cmd = exec.Command(exe, InternalExecFlag, string(mode), root, command, "bwrap", id)
+			cmd = exec.Command(exe, InternalExecFlag, string(mode), root, command, "bwrap", id, bin)
 		}
 	}
 	cmd.Dir = workspace
@@ -64,15 +73,17 @@ func directoryID(path string) (string, error) {
 	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
 }
 
-func execBwrap(mode Mode, root, command, expected string) error {
-	id, err := directoryID(".")
-	if err != nil {
+// execBwrap replaces the process with bubblewrap at bin, the executable the parent
+// selected, after checking that the working directory is still the inode the parent
+// verified (expected is "<dev>:<inode>").
+func execBwrap(mode Mode, root, command, expected, bin string) error {
+	if !filepath.IsAbs(bin) {
+		return errors.New("sandbox: missing bubblewrap path")
+	}
+	if err := directoryMatches(expected); err != nil {
 		return err
 	}
-	if id != expected {
-		return fmt.Errorf("workspace changed before sandbox startup")
-	}
-	args := []string{bwrapPath, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev"}
+	args := append([]string{bin}, bwrapBase()...)
 	if mode == ModeWorkspaceWrite {
 		// The process cwd pins the verified inode even if the workspace is renamed.
 		fd, err := syscall.Open(".", linuxOPath|syscall.O_DIRECTORY, 0)
@@ -84,7 +95,18 @@ func execBwrap(mode Mode, root, command, expected string) error {
 	}
 	args = append(args, "--chdir", root, "--")
 	args = append(args, osport.Shell(command).Args...)
-	return syscall.Exec(bwrapPath, args, os.Environ())
+	return syscall.Exec(bin, args, os.Environ())
+}
+
+func directoryMatches(expected string) error {
+	id, err := directoryID(".")
+	if err != nil {
+		return err
+	}
+	if id != expected {
+		return fmt.Errorf("workspace changed before sandbox startup")
+	}
+	return nil
 }
 
 func init() {
@@ -94,8 +116,8 @@ func init() {
 	// Landlock restricts the calling thread. Stay on it through exec.
 	runtime.LockOSThread()
 	mode, err := ParseMode(os.Args[2])
-	if err == nil && len(os.Args) == 7 && os.Args[5] == "bwrap" {
-		err = execBwrap(mode, os.Args[3], os.Args[4], os.Args[6])
+	if err == nil && len(os.Args) == 8 && os.Args[5] == "bwrap" {
+		err = execBwrap(mode, os.Args[3], os.Args[4], os.Args[6], os.Args[7])
 	} else if err == nil {
 		err = ApplyLandlock(mode, os.Args[3])
 	}

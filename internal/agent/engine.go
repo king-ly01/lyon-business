@@ -58,6 +58,29 @@ const (
 
 type ApproveFunc func(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (ApprovalChoice, error)
 
+type ToolStatus string
+
+const (
+	ToolSucceeded ToolStatus = "succeeded"
+	ToolFailed    ToolStatus = "failed"
+	ToolBlocked   ToolStatus = "blocked"
+	ToolUnknown   ToolStatus = "unknown"
+)
+
+type ToolCallEvent struct {
+	CallID string
+	Name   string
+	Args   json.RawMessage
+}
+
+type ToolOutcome struct {
+	CallID string
+	Name   string
+	Status ToolStatus
+	Output string
+	Err    error
+}
+
 type Hooks struct {
 	OnThinkingDelta func(delta string)
 	OnThinkingDone  func(totalChars int, elapsed time.Duration)
@@ -65,13 +88,18 @@ type Hooks struct {
 	OnToolStart     func(name string, args json.RawMessage)
 	OnToolEnd       func(name string, output string, err error)
 	OnUsage         func(u model.Usage)
+	// Serialized in request order, including calls rejected before execution.
+	OnToolCall   func(ToolCallEvent)
+	OnToolResult func(ToolOutcome)
 }
 
 type TurnResult struct {
-	Response  string
-	Reasoning string
-	Steps     int
-	Usage     model.Usage
+	StopReason   string
+	Response     string
+	Reasoning    string
+	Verification string
+	Steps        int
+	Usage        model.Usage
 }
 
 type Engine struct {
@@ -417,7 +445,7 @@ func (e *Engine) appendMessage(msg model.Message) error {
 	return nil
 }
 
-func (e *Engine) ensureToolResponses(assistantIdx int, calls []model.ToolCall) error {
+func (e *Engine) ensureToolResponses(assistantIdx int, calls []model.ToolCall, cb Hooks) error {
 	if len(calls) == 0 || assistantIdx < 0 || assistantIdx >= len(e.Messages) {
 		return nil
 	}
@@ -431,12 +459,7 @@ func (e *Engine) ensureToolResponses(assistantIdx int, calls []model.ToolCall) e
 		if answered[tc.ID] {
 			continue
 		}
-		if err := e.appendMessage(model.Message{
-			Role:       "tool",
-			ToolCallID: tc.ID,
-			Name:       tc.Function.Name,
-			Content:    "Tool execution interrupted before completion.",
-		}); err != nil {
+		if _, err := e.rejectTool(tc, ToolUnknown, "Tool execution interrupted before completion.", cb); err != nil {
 			return err
 		}
 	}
@@ -449,8 +472,13 @@ func (e *Engine) clearWAL() {
 	}
 }
 
-func (e *Engine) interruptTools(idx int, calls []model.ToolCall, cause error) error {
-	if err := e.ensureToolResponses(idx, calls); err != nil {
+func (e *Engine) interruptTools(idx int, calls []model.ToolCall, cause error, cb Hooks) error {
+	// Only cancellation leaves undispatched calls to report. Persistence errors
+	// can occur after the structured result has already been delivered.
+	if !toolInterrupted(cause) {
+		cb = Hooks{}
+	}
+	if err := e.ensureToolResponses(idx, calls, cb); err != nil {
 		return errors.Join(cause, err)
 	}
 	if errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) {
@@ -461,14 +489,9 @@ func (e *Engine) interruptTools(idx int, calls []model.ToolCall, cause error) er
 
 // skipToolCalls answers calls with a skip notice instead of running them, so
 // the assistant message stays fully paired with tool replies.
-func (e *Engine) skipToolCalls(calls []model.ToolCall, maxToolCalls int) error {
+func (e *Engine) skipToolCalls(calls []model.ToolCall, reason string, cb Hooks) error {
 	for _, tc := range calls {
-		if err := e.appendMessage(model.Message{
-			Role:       "tool",
-			ToolCallID: tc.ID,
-			Name:       tc.Function.Name,
-			Content:    fmt.Sprintf("Skipped: reached maximum tool call limit (%d) for this turn.", maxToolCalls),
-		}); err != nil {
+		if _, err := e.rejectTool(tc, ToolBlocked, reason, cb); err != nil {
 			return err
 		}
 	}
@@ -762,11 +785,50 @@ func imageMessage(toolName string, images []tools.ImageAttachment) model.Message
 }
 
 type toolExecResult struct {
-	ok     bool
-	text   string
+	ToolOutcome
+	ok     bool // compatibility with isToolFailure
 	rich   tools.RichOutput
-	err    error
 	walErr error
+}
+
+func (out ToolOutcome) forLedger(args json.RawMessage) toolCallOutcome {
+	return toolCallOutcome{
+		name:    out.Name,
+		sig:     toolFailureSignature(out.Name, args),
+		failed:  out.Status != ToolSucceeded,
+		blocked: out.Status == ToolBlocked,
+		unknown: out.Status == ToolUnknown,
+	}
+}
+
+func (result toolExecResult) forLedger(args json.RawMessage) toolCallOutcome {
+	out := result.ToolOutcome.forLedger(args)
+	out.images = result.rich.Images
+	return out
+}
+
+func (h Hooks) toolCall(tc model.ToolCall, args json.RawMessage) {
+	if h.OnToolCall != nil {
+		h.OnToolCall(ToolCallEvent{CallID: tc.ID, Name: tc.Function.Name, Args: args})
+	}
+}
+
+func (h Hooks) toolStart(tc model.ToolCall, args json.RawMessage) {
+	h.toolCall(tc, args)
+	if h.OnToolStart != nil {
+		h.OnToolStart(tc.Function.Name, args)
+	}
+}
+
+// Rejections have no execution or WAL entry, but still answer the model call.
+func (e *Engine) rejectTool(tc model.ToolCall, status ToolStatus, reason string, cb Hooks) (toolCallOutcome, error) {
+	args := normalizeToolArgs(tc.Function.Arguments)
+	out := ToolOutcome{CallID: tc.ID, Name: tc.Function.Name, Status: status, Output: reason, Err: errors.New(reason)}
+	cb.toolCall(tc, args)
+	if cb.OnToolResult != nil {
+		cb.OnToolResult(out)
+	}
+	return out.forLedger(args), e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: out.Name, Content: reason})
 }
 
 type parallelToolCall struct {
@@ -781,6 +843,35 @@ func normalizeToolArgs(arguments string) json.RawMessage {
 		rawArgs = json.RawMessage(`{}`)
 	}
 	return rawArgs
+}
+
+// Reject the entire batch before persisting or dispatching any call.
+func uniqueToolCalls(calls []model.ToolCall, seen map[string]bool) error {
+	for _, tc := range calls {
+		if strings.TrimSpace(tc.ID) == "" {
+			return errors.New("blank tool call ID")
+		}
+		if seen[tc.ID] {
+			return fmt.Errorf("duplicate tool call ID %q", tc.ID)
+		}
+		seen[tc.ID] = true
+	}
+	return nil
+}
+
+const unknownShellWarning = "Shell outcome unknown; check side effects before retrying. Do not repeat this command in this turn."
+
+func shellCommand(tc model.ToolCall) string {
+	if tc.Function.Name != "shell" {
+		return ""
+	}
+	var args struct {
+		Command string `json:"command"`
+	}
+	if json.Unmarshal([]byte(tc.Function.Arguments), &args) != nil {
+		return ""
+	}
+	return args.Command
 }
 
 func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
@@ -804,8 +895,8 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 			}
 		}
 		name := tool.Name()
-		// Browser actions share a page and must execute in request order.
-		if name == "browser" {
+		// Preserve browser page order and check shell retries after each result.
+		if name == "browser" || shellCommand(tc) != "" {
 			break
 		}
 		if name == "delegate" {
@@ -912,10 +1003,12 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		}
 	}
 	toolCallsUsed := 0
+	seenToolCalls := make(map[string]bool)
 	ledger := e.newLedger(maxToolCalls)
 	accept := e.newAcceptance(userInput)
 	ledger.acceptance = accept
 	breaker := newCircuitBreakerState()
+	unknownShellCommands := make(map[string]bool)
 	wroteCode := false
 	failedChecks := make(map[string]bool)
 	guardedEmpty := false
@@ -933,6 +1026,16 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	}
 
 	defer func() {
+		// Limit reports and final reviews can change the verdict before return.
+		if turnRes != nil {
+			if turnRes.StopReason == "" && ledger.budgetBlocked {
+				turnRes.StopReason = "budget_guard"
+			}
+			turnRes.Verification = "UNVERIFIED"
+			if accept != nil {
+				turnRes.Verification = accept.verdict()
+			}
+		}
 		if e.HooksManager != nil {
 			stopCtx := ctx
 			if stopCtx == nil || stopCtx.Err() != nil {
@@ -940,9 +1043,11 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			}
 			payload := map[string]any{
 				"session_id": e.SessionID,
+				"ok":         turnErr == nil && turnRes != nil && turnRes.StopReason == "",
 			}
 			if turnRes != nil {
 				payload["steps"] = turnRes.Steps
+				payload["stop_reason"] = turnRes.StopReason
 				payload["response"] = turnRes.Response
 			}
 			if turnErr != nil {
@@ -1119,6 +1224,10 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			resp.ToolCalls = nil
 		}
 		if len(resp.ToolCalls) > 0 {
+			if err := uniqueToolCalls(resp.ToolCalls, seenToolCalls); err != nil {
+				e.clearWAL()
+				return nil, err
+			}
 			assistantMsg.ToolCalls = resp.ToolCalls
 		}
 		var followUp string
@@ -1198,34 +1307,55 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		var pendingImages []model.Message
 		var stepOutcomes []toolCallOutcome
 		calls := resp.ToolCalls
+		interrupt := func(err error) error {
+			return e.interruptTools(assistantIdx, calls, err, cb)
+		}
 		activities := make([]activity, len(calls))
 		for j, call := range calls {
 			activities[j] = e.classifyCall(call)
 		}
 		for i := 0; i < len(calls); {
 			if err := ctx.Err(); err != nil {
-				return nil, e.interruptTools(assistantIdx, calls, err)
+				return nil, interrupt(err)
 			}
-			if toolCallsUsed >= maxToolCalls {
-				if err := e.skipToolCalls(calls[i:], maxToolCalls); err != nil {
-					return nil, e.interruptTools(assistantIdx, calls, err)
+			tc := calls[i]
+			command := shellCommand(tc)
+			reason := ledger.block(activities[i], toolCallsUsed, ledger.reads)
+			if unknownShellCommands[command] {
+				reason = unknownShellWarning
+			} else if reason != "" && !(ledger.planOnly && (activities[i].write || activities[i].exec)) {
+				ledger.guarded++
+				ledger.budgetBlocked = true
+				ledger.writeBlocked = ledger.writeBlocked || activities[i].write
+			}
+			const maxGuardRefusals = 8
+			if toolCallsUsed >= maxToolCalls || ledger.guarded > maxGuardRefusals {
+				stop := "tool_limit"
+				message := i18n.T(e.Lang, "max_tool_calls_reached", maxToolCalls)
+				skip := fmt.Sprintf("Skipped: reached maximum tool call limit (%d) for this turn.", maxToolCalls)
+				if ledger.guarded > maxGuardRefusals {
+					stop = "guard_limit"
+					message = "Repeated tool budget refusals; turn stopped."
+					skip = message
+				}
+				if err := e.skipToolCalls(calls[i:], skip, cb); err != nil {
+					return nil, interrupt(err)
 				}
 				if err := e.publishImages(ctx, pendingImages, userInput, accept, cb); err != nil {
 					e.clearWAL()
 					return nil, err
 				}
 				e.clearWAL()
-				return e.limitReport(ctx, ledger, step+1, i18n.T(e.Lang, "max_tool_calls_reached", maxToolCalls), userInput, cb)
+				return e.limitReport(ctx, ledger, step+1, stop, message, userInput, cb)
 			}
 
 			remaining := calls[i:min(len(calls), i+maxToolCalls-toolCallsUsed)]
-			tc := calls[i]
-			reason := ledger.block(activities[i], toolCallsUsed, ledger.reads)
 			if reason != "" {
-				accept.observe(tc, activities[i], toolCallOutcome{failed: true, blocked: true}, reason)
-				if err := e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: reason}); err != nil {
-					return nil, e.interruptTools(assistantIdx, calls, err)
+				out, err := e.rejectTool(tc, ToolBlocked, reason, cb)
+				if err != nil {
+					return nil, interrupt(err)
 				}
+				accept.observe(tc, activities[i], out, reason)
 				i++
 				continue
 			}
@@ -1233,7 +1363,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			reads := ledger.reads
 			for j := range wave {
 				a := activities[i+j]
-				if ledger.block(a, toolCallsUsed+j, reads) != "" {
+				// Split the last edit out so the first write's result can reserve verification.
+				lastEdit := j > 0 && a.write && toolCallsUsed+j == maxToolCalls-1 && accept != nil && accept.mode == "code" && ledger.canVerify
+				if lastEdit || ledger.block(a, toolCallsUsed+j, reads) != "" {
 					wave = wave[:j]
 					break
 				}
@@ -1244,7 +1376,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			if len(wave) > 1 {
 				outcomes, err := e.runParallelToolBatch(ctx, wave, cb, &pendingImages)
 				if err != nil {
-					return nil, e.interruptTools(assistantIdx, calls, err)
+					return nil, interrupt(err)
 				}
 				for j, out := range outcomes {
 					text := e.Messages[len(e.Messages)-len(outcomes)+j].Content
@@ -1259,20 +1391,12 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			rawArgs := normalizeToolArgs(tc.Function.Arguments)
 			tool, ok := e.lookupTool(tc.Function.Name)
 			if !ok {
-				if err := e.appendMessage(model.Message{
-					Role:       "tool",
-					ToolCallID: tc.ID,
-					Name:       tc.Function.Name,
-					Content:    "unknown tool: " + tc.Function.Name,
-				}); err != nil {
-					return nil, e.interruptTools(assistantIdx, calls, err)
+				out, err := e.rejectTool(tc, ToolFailed, "unknown tool: "+tc.Function.Name, cb)
+				if err != nil {
+					return nil, interrupt(err)
 				}
 				accept.observe(tc, activities[i], toolCallOutcome{failed: true, blocked: true}, "unknown tool")
-				stepOutcomes = append(stepOutcomes, toolCallOutcome{
-					name:   tc.Function.Name,
-					sig:    toolFailureSignature(tc.Function.Name, rawArgs),
-					failed: true,
-				})
+				stepOutcomes = append(stepOutcomes, out)
 				toolCallsUsed++
 				i++
 				continue
@@ -1281,7 +1405,10 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			toolCallsUsed++
 			outcome, err := e.runSequentialToolCall(ctx, tc, tool, rawArgs, cb, &pendingImages)
 			if err != nil {
-				return nil, e.interruptTools(assistantIdx, calls, err)
+				return nil, interrupt(err)
+			}
+			if outcome.unknown && command != "" {
+				unknownShellCommands[command] = true
 			}
 			text := e.Messages[len(e.Messages)-1].Content
 			ledger.observe(activities[i], outcome, text)
@@ -1302,17 +1429,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				}
 			case "shell":
 				if out.failed {
-					denied := false
-					for j := len(e.Messages) - 1; j >= 0; j-- {
-						if e.Messages[j].Role == "tool" && e.Messages[j].Name == "shell" {
-							low := strings.ToLower(e.Messages[j].Content)
-							if strings.Contains(low, "denied") || strings.Contains(low, "permission") || strings.Contains(low, "not allowed") {
-								denied = true
-							}
-							break
-						}
-					}
-					if !denied {
+					if !out.blocked {
 						failedChecks[out.sig] = true
 					}
 				} else {
@@ -1331,12 +1448,10 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	}
 
 	e.clearWAL()
-	return e.limitReport(ctx, ledger, maxSteps, i18n.T(e.Lang, "max_steps_reached", maxSteps), userInput, cb)
+	return e.limitReport(ctx, ledger, maxSteps, "step_limit", i18n.T(e.Lang, "max_steps_reached", maxSteps), userInput, cb)
 }
 
 func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, tool tools.Tool, rawArgs json.RawMessage, hooks Hooks, pendingImages *[]model.Message) (toolCallOutcome, error) {
-	sig := toolFailureSignature(tc.Function.Name, rawArgs)
-	blocked := false
 	execCtx := ctx
 	isWorktreeDelegate := e.isDelegateWorktree(tool, rawArgs)
 
@@ -1363,27 +1478,25 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 				if blockedByPlan {
 					denyMsg = i18n.T(e.Lang, "plan_mode_blocked", planLabel)
 				}
-				if err := e.appendMessage(model.Message{
-					Role:       "tool",
-					ToolCallID: tc.ID,
-					Name:       tc.Function.Name,
-					Content:    denyMsg,
-				}); err != nil {
-					return toolCallOutcome{}, err
-				}
-				blocked = true
+				return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
 			case permissions.Ask:
 				choice := ApproveDeny
 				if err := e.HooksManager.RunToolEvent(ctx, "pre_approval", permToolName, rawArgs, e.Workspace); err != nil {
-					if appendErr := e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: "Approval blocked by pre_approval hook."}); appendErr != nil {
-						return toolCallOutcome{}, appendErr
+					if ctx.Err() != nil {
+						return toolCallOutcome{}, ctx.Err()
 					}
-					return toolCallOutcome{name: tc.Function.Name, sig: sig, failed: true, blocked: true}, nil
+					if toolInterrupted(err) {
+						return e.rejectTool(tc, ToolUnknown, err.Error(), hooks)
+					}
+					return e.rejectTool(tc, ToolBlocked, "Approval blocked by pre_approval hook.", hooks)
 				} else if e.Approve != nil {
 					var err error
 					choice, err = e.Approve(ctx, permToolName, capability, rawArgs)
+					if ctx.Err() != nil {
+						return toolCallOutcome{}, ctx.Err()
+					}
 					if err != nil {
-						if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+						if toolInterrupted(err) {
 							return toolCallOutcome{}, err
 						}
 						choice = ApproveDeny
@@ -1397,42 +1510,21 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 						execCtx = context.WithValue(ctx, worktreeApprovedKey{}, true)
 					}
 				default:
-					if err := e.appendMessage(model.Message{
-						Role:       "tool",
-						ToolCallID: tc.ID,
-						Name:       tc.Function.Name,
-						Content:    i18n.T(e.Lang, "approval_denied_msg", permToolName),
-					}); err != nil {
-						return toolCallOutcome{}, err
-					}
-					blocked = true
+					return e.rejectTool(tc, ToolBlocked, i18n.T(e.Lang, "approval_denied_msg", permToolName), hooks)
 				}
 			}
-			if blocked {
-				break
-			}
 		}
-	}
-	if blocked {
-		return toolCallOutcome{name: tc.Function.Name, sig: sig, failed: true, blocked: true}, nil
 	}
 
 	if err := e.recordToolStart(tc, rawArgs); err != nil {
 		return toolCallOutcome{}, err
 	}
-	if hooks.OnToolStart != nil {
-		hooks.OnToolStart(tc.Function.Name, rawArgs)
-	}
+	hooks.toolStart(tc, rawArgs)
 	result := e.runApprovedTool(execCtx, tc, tool, rawArgs)
 	if err := e.publishToolResult(tc, result, hooks, pendingImages); err != nil {
 		return toolCallOutcome{}, err
 	}
-	return toolCallOutcome{
-		name:   tc.Function.Name,
-		sig:    sig,
-		failed: isToolFailure(result, blocked),
-		images: result.rich.Images,
-	}, ctx.Err()
+	return result.forLedger(rawArgs), ctx.Err()
 }
 
 func (e *Engine) recordToolStart(tc model.ToolCall, args json.RawMessage) error {
@@ -1447,55 +1539,93 @@ func (e *Engine) recordToolStart(tc model.ToolCall, args json.RawMessage) error 
 	})
 }
 
-func (e *Engine) recordToolEnd(id, output string, execErr error) error {
-	if e.Store == nil || e.SessionID == "" || strings.TrimSpace(id) == "" {
+func (e *Engine) recordToolEnd(out ToolOutcome) error {
+	if e.Store == nil || e.SessionID == "" || strings.TrimSpace(out.CallID) == "" {
 		return nil
 	}
-	entry := store.WALEntry{ToolCallID: id, Status: store.WALStatusOK, Output: truncateUTF8Bytes(output, 8<<10)}
-	if execErr != nil {
+	entry := store.WALEntry{ToolCallID: out.CallID, Status: store.WALStatusOK, Output: truncateUTF8Bytes(out.Output, 8<<10)}
+	if out.Status != ToolSucceeded {
 		entry.Status = store.WALStatusError
-		entry.Error = truncateUTF8Bytes(execErr.Error(), 8<<10)
+		if out.Status == ToolUnknown {
+			entry.Status = store.WALStatusUnknown
+		}
+		if out.Err != nil {
+			entry.Error = truncateUTF8Bytes(out.Err.Error(), 8<<10)
+		}
 	}
 	return e.Store.RecordWAL(e.SessionID, entry)
 }
 
+func toolInterrupted(err error) bool {
+	var timeout interface{ Timeout() bool }
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &timeout) && timeout.Timeout())
+}
+
 func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool tools.Tool, args json.RawMessage) toolExecResult {
-	var result toolExecResult
 	name := tc.Function.Name
+	result := toolExecResult{ToolOutcome: ToolOutcome{CallID: tc.ID, Name: name}}
 	preErr := e.HooksManager.RunPreTool(ctx, name, args, e.Workspace)
 	if preErr != nil {
-		result.err = fmt.Errorf("blocked by pre_tool hook: %w", preErr)
+		result.Err = fmt.Errorf("blocked by pre_tool hook: %w", preErr)
 	} else {
-		result.text, result.rich, result.err = e.executeToolCall(ctx, tool, args)
+		result.Output, result.rich, result.Err = e.executeToolCall(ctx, tool, args)
 	}
-	result.ok = result.err == nil && !result.rich.IsError
+	// ShellTool returns both IsError and a Go error only on timeout/cancel;
+	// an ordinary nonzero exit sets IsError alone. Never parse command output.
+	_, shell := tool.(*tools.ShellTool)
+	execErr := result.Err
+	switch {
+	case ctx.Err() != nil || toolInterrupted(execErr) || (shell && result.rich.IsError && execErr != nil):
+		result.Status = ToolUnknown
+		if result.Err == nil {
+			result.Err = ctx.Err()
+		}
+	case preErr != nil:
+		result.Status = ToolBlocked
+	case execErr != nil || result.rich.IsError:
+		result.Status = ToolFailed
+		if result.Err == nil {
+			result.Err = errors.New("tool reported failure")
+		}
+	default:
+		result.Status = ToolSucceeded
+	}
+	result.ok = result.Status == ToolSucceeded
 	if !result.ok {
 		_ = e.HooksManager.RunToolEvent(ctx, "tool_error", name, nil, e.Workspace)
 	}
-	result.walErr = e.recordToolEnd(tc.ID, result.text, result.err)
-	result.text = formatToolResult(result.text, result.err)
+	result.walErr = e.recordToolEnd(result.ToolOutcome)
+	// Preserve the original rich output without appending a synthetic error.
+	result.Output = formatToolResult(result.Output, execErr)
 	if preErr == nil {
-		notes := e.HooksManager.RunPostTool(ctx, name, args, result.text, result.err, e.Workspace)
+		notes := e.HooksManager.RunPostTool(ctx, name, args, result.Output, result.Err, e.Workspace)
 		if len(notes) > 0 {
-			result.text = TrimHeadTail(result.text+"\n[post_tool hook]\n"+strings.Join(notes, "\n"), DefaultMaxToolOutputChars)
+			result.Output = TrimHeadTail(result.Output+"\n[post_tool hook]\n"+strings.Join(notes, "\n"), DefaultMaxToolOutputChars)
 		}
+	}
+	if name == "shell" && result.Status == ToolUnknown {
+		result.Output += "\n" + unknownShellWarning
 	}
 	return result
 }
 
 func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hooks Hooks, pendingImages *[]model.Message) error {
+	if hooks.OnToolResult != nil {
+		hooks.OnToolResult(result.ToolOutcome)
+	}
 	if result.walErr != nil {
 		return result.walErr
 	}
 	if hooks.OnToolEnd != nil {
-		hooks.OnToolEnd(tc.Function.Name, result.text, result.err)
+		hooks.OnToolEnd(tc.Function.Name, result.Output, result.Err)
 	}
 
 	if err := e.appendMessage(model.Message{
 		Role:       "tool",
 		ToolCallID: tc.ID,
 		Name:       tc.Function.Name,
-		Content:    result.text,
+		Content:    result.Output,
 	}); err != nil {
 		return err
 	}
@@ -1512,10 +1642,8 @@ func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolC
 			return nil, err
 		}
 	}
-	if hooks.OnToolStart != nil {
-		for _, call := range batch {
-			hooks.OnToolStart(call.tc.Function.Name, call.rawArgs)
-		}
+	for _, call := range batch {
+		hooks.toolStart(call.tc, call.rawArgs)
 	}
 
 	results := make([]toolExecResult, len(batch))
@@ -1533,14 +1661,16 @@ func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolC
 	outcomes := make([]toolCallOutcome, 0, len(batch))
 	for k, call := range batch {
 		if err := e.publishToolResult(call.tc, results[k], hooks, pendingImages); err != nil {
+			// All workers finished. A persistence failure must not orphan the
+			// remaining stream events or drop them from the final counts.
+			if hooks.OnToolResult != nil {
+				for _, result := range results[k+1:] {
+					hooks.OnToolResult(result.ToolOutcome)
+				}
+			}
 			return nil, err
 		}
-		outcomes = append(outcomes, toolCallOutcome{
-			name:   call.tc.Function.Name,
-			sig:    toolFailureSignature(call.tc.Function.Name, call.rawArgs),
-			failed: isToolFailure(results[k], false),
-			images: results[k].rich.Images,
-		})
+		outcomes = append(outcomes, results[k].forLedger(call.rawArgs))
 	}
 	return outcomes, ctx.Err()
 }

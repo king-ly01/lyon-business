@@ -71,7 +71,9 @@ func addPathRule(ruleset uintptr, path string, access uint64) error {
 }
 
 // ApplyLandlock permanently restricts the calling OS thread. Call runtime.LockOSThread
-// first and keep the goroutine pinned until it exits or replaces the process.
+// first and keep the goroutine pinned until it exits or replaces the process. An ABI
+// below MinLandlockABI is refused, not partially applied: a policy that leaves
+// truncate or rename unconfined would be reported as enforced while it is not.
 func ApplyLandlock(mode Mode, workspace string) error {
 	mode, err := ParseMode(string(mode))
 	if err != nil || mode == ModeOff {
@@ -84,13 +86,11 @@ func ApplyLandlock(mode Mode, workspace string) error {
 	if err != nil {
 		return unavailableError(err)
 	}
-	fsAll := uint64(fsRefer - 1)
-	if abi >= 2 {
-		fsAll |= fsRefer
+	if abi < MinLandlockABI {
+		return unavailableError(fmt.Errorf("landlock ABI %d < %d: truncate and refer would not be confined", abi, MinLandlockABI))
 	}
-	if abi >= 3 {
-		fsAll |= fsTruncate
-	}
+	// Every access ABI 3 defines is handled; ABI 4 only adds network bits we do not request.
+	fsAll := uint64(fsRefer-1) | fsRefer | fsTruncate
 	attr := struct{ handledAccessFS, handledAccessNet uint64 }{handledAccessFS: fsAll}
 	size := uintptr(8)
 	if abi >= 4 {

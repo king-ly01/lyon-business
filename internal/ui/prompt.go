@@ -198,6 +198,14 @@ func applyLineEdit(buf []rune, cursor int, ke KeyEvent) (newBuf []rune, newCurso
 // column for the cursor. All widths are display-width aware.
 func (t *Terminal) buildInputLine(label string, buf []rune, cursor int, secret bool) (string, int) {
 	cols, _ := t.Size()
+	label, visible, col := layoutInputLine(label, buf, cursor, secret, cols)
+	if t.Color() {
+		label = "\x1b[1;36m" + label + "\x1b[0m"
+	}
+	return label + visible, col
+}
+
+func layoutInputLine(label string, buf []rune, cursor int, secret bool, cols int) (string, string, int) {
 	maxLine := cols - 1
 	if maxLine < 1 {
 		maxLine = 1
@@ -262,11 +270,7 @@ func (t *Terminal) buildInputLine(label string, buf []rune, cursor int, secret b
 	if cursorCol > maxLine {
 		cursorCol = maxLine
 	}
-	shownLabel := label
-	if t.Color() {
-		shownLabel = "\x1b[1;36m" + label + "\x1b[0m"
-	}
-	return shownLabel + visible, cursorCol
+	return label, visible, cursorCol
 }
 
 func (t *Terminal) renderPromptMenu(matches []SlashCommand, sel int) []string {
@@ -310,25 +314,25 @@ func (t *Terminal) renderPromptMenu(matches []SlashCommand, sel int) []string {
 // ReadPrompt reads one line of input with interactive editing and an inline
 // fuzzy slash-command menu.
 func (t *Terminal) ReadPrompt(promptLabel string, cmds []SlashCommand, history []string, lang string) (line string, canceled bool, eof bool, err error) {
-	return t.readPromptContext(context.Background(), promptLabel, "", cmds, history, lang)
+	return t.readPromptContext(context.Background(), promptLabel, "", cmds, history, lang, false)
 }
 
 // ReadPromptContext reads one line with interactive editing and an inline slash menu,
 // aborting cleanly with (draft, true, false, ctx.Err()) when ctx cancels.
 func (t *Terminal) ReadPromptContext(ctx context.Context, promptLabel string, cmds []SlashCommand, history []string, lang string) (line string, canceled bool, eof bool, err error) {
-	return t.readPromptContext(ctx, promptLabel, "", cmds, history, lang)
+	return t.readPromptContext(ctx, promptLabel, "", cmds, history, lang, false)
 }
 
 // ReadPromptDraft works like ReadPromptContext but pre-populates the buffer with initial text.
 func (t *Terminal) ReadPromptDraft(ctx context.Context, promptLabel, initial string, cmds []SlashCommand, history []string, lang string) (line string, canceled bool, eof bool, err error) {
-	return t.readPromptContext(ctx, promptLabel, initial, cmds, history, lang)
+	docked := promptLabel == dockLabel && t.FullScreen()
+	return t.readPromptContext(ctx, promptLabel, initial, cmds, history, lang, docked)
 }
 
-func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial string, cmds []SlashCommand, history []string, lang string) (line string, canceled bool, eof bool, err error) {
+func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial string, cmds []SlashCommand, history []string, lang string, docked bool) (line string, canceled bool, eof bool, err error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	_ = lang
 	if !t.isInteractive() {
 		l, _, rerr := t.readPlainLine()
 		if rerr != nil {
@@ -347,17 +351,22 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 	defer restore()
 
 	rs := NewRenderState(t)
-	defer rs.Clear()
+	dock := promptDock{t: t, lang: lang}
+	clear := func() error {
+		_ = rs.Clear()
+		return dock.clear()
+	}
+	defer clear()
 
 	buf := []rune(initial)
 	cursor := len(buf)
 	histIdx := len(history)
 	histSaved := []rune{}
 	menuSel := 0
+	menuDismissed := false
 
 	for {
-		lineText, cursorCol := t.buildInputLine(promptLabel, buf, cursor, false)
-		menuOpen := strings.HasPrefix(string(buf), "/") && !strings.ContainsAny(string(buf), " \t\r\n")
+		menuOpen := !menuDismissed && strings.HasPrefix(string(buf), "/") && !strings.ContainsAny(string(buf), " \t\r\n")
 		var matches []SlashCommand
 		if menuOpen {
 			matches = FuzzyMatchCommands(string(buf), cmds)
@@ -369,17 +378,45 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 		} else {
 			menuSel = 0
 		}
-		lines := []string{lineText}
-		lines = append(lines, t.renderPromptMenu(matches, menuSel)...)
-		if rerr := rs.RenderWithCursor(lines, 0, cursorCol); rerr != nil {
+		var cols, rows int
+		if docked {
+			cols, rows = t.Size()
+		}
+		var rerr error
+		if rows >= dockRows+2 && cols >= 4 {
+			_ = rs.Clear()
+			rerr = dock.render(buf, cursor, matches, menuSel, cols, rows)
+		} else {
+			if err := dock.clear(); err != nil {
+				return "", false, false, err
+			}
+			lineText, cursorCol := t.buildInputLine(promptLabel, buf, cursor, false)
+			lines := append([]string{lineText}, t.renderPromptMenu(matches, menuSel)...)
+			rerr = rs.RenderWithCursor(lines, 0, cursorCol)
+		}
+		if rerr != nil {
 			return "", false, false, rerr
 		}
 
 		ke, kerr := t.ReadKeyContext(ctx)
+		if kerr == nil && docked && len(matches) > 0 {
+			switch ke.Kind {
+			case KeyEsc:
+				menuDismissed = true
+				continue
+			case KeyPageUp, KeyPageDown:
+				_, rows := t.Size()
+				pageSize := max(1, min(6, rows-6))
+				if ke.Kind == KeyPageUp {
+					menuSel = max(0, menuSel-pageSize)
+				} else {
+					menuSel = min(len(matches)-1, menuSel+pageSize)
+				}
+				continue
+			}
+		}
 		if kerr != nil || ke.Kind == KeyCtrlC || ke.Kind == KeyEsc || (ke.Kind == KeyCtrlD && len(buf) == 0) {
 			draft := string(buf)
-			buf, cursor, histSaved, menuSel = nil, 0, nil, 0
-			_ = rs.Clear()
 			if ctx.Err() != nil && errors.Is(kerr, ctx.Err()) {
 				return draft, true, false, kerr
 			}
@@ -403,15 +440,20 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 			if menuOpen && len(matches) > 0 && menuSel >= 0 && menuSel < len(matches) {
 				submit = canonicalCommandName(matches[menuSel].Name)
 			}
-			_ = rs.Clear()
-			outLabel := promptLabel
-			if t.Color() {
+			if err := clear(); err != nil {
+				return submit, false, false, err
+			}
+			outLabel, echoText := promptLabel, submit
+			if docked {
+				outLabel = paint(outLabel, 4, t.Color())
+				echoText = NormalizePastedText(submit)
+			} else if t.Color() {
 				outLabel = "\x1b[1;36m" + outLabel + "\x1b[0m"
 			}
-			echo := outLabel + submit + "\n"
+			echo := outLabel + echoText + "\n"
 			d, _ := t.Display()
 			if d == "plain" {
-				echo = submit + "\n"
+				echo = echoText + "\n"
 			} else if d == "rich" && !strings.HasPrefix(submit, "/") && submit != "" {
 				w, _ := t.Size()
 				label := "你    "
@@ -419,7 +461,7 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 					label = "You   "
 				}
 				var b strings.Builder
-				for _, line := range strings.Split(cleanText(submit), "\n") {
+				for _, line := range strings.Split(cleanText(echoText), "\n") {
 					for {
 						v := fit(line, max(2, w-9))
 						body := label + v
@@ -497,6 +539,7 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 			}
 		}
 		if edited {
+			menuDismissed = false
 			menuSel = 0
 			histIdx = len(history)
 			histSaved = cloneRunes(buf)

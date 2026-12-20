@@ -58,6 +58,7 @@ type toolCallOutcome struct {
 	sig     string
 	failed  bool
 	blocked bool
+	unknown bool
 	images  []tools.ImageAttachment
 }
 

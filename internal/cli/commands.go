@@ -28,7 +28,11 @@ import (
 func (a *app) slashCommands() []ui.SlashCommand {
 	return []ui.SlashCommand{
 		{Name: "/help", Aliases: []string{"/?"}, Description: i18n.T(a.lang, "cmd_help")},
+		{Name: "/exit", Aliases: []string{"/quit", "/q"}, Description: i18n.T(a.lang, "cmd_exit")},
+		{Name: "/clear", Description: i18n.T(a.lang, "cmd_clear")},
 		{Name: "/connect", Description: i18n.T(a.lang, "cmd_connect")},
+		{Name: "/list", Description: i18n.T(a.lang, "cmd_sessions"), TakesArg: true},
+		{Name: "/new", Description: i18n.T(a.lang, "cmd_new")},
 		{Name: "/models", Aliases: []string{"/model"}, Description: i18n.T(a.lang, "cmd_models"), TakesArg: true},
 		{Name: "/effort", Description: i18n.T(a.lang, "cmd_effort"), TakesArg: true},
 		{Name: "/thinking", Aliases: []string{"/think"}, Description: i18n.T(a.lang, "cmd_thinking"), TakesArg: true},
@@ -36,7 +40,6 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/trust", Description: i18n.T(a.lang, "cmd_trust"), TakesArg: true},
 		{Name: "/language", Aliases: []string{"/lang"}, Description: i18n.T(a.lang, "cmd_language"), TakesArg: true},
 		{Name: "/mode", Description: i18n.T(a.lang, "cmd_mode"), TakesArg: true},
-		{Name: "/new", Description: i18n.T(a.lang, "cmd_new")},
 		{Name: "/sessions", Description: i18n.T(a.lang, "cmd_sessions"), TakesArg: true},
 		{Name: "/resume", Description: i18n.T(a.lang, "cmd_resume"), TakesArg: true},
 		{Name: "/theme", Description: "edge | sigil", TakesArg: true},
@@ -72,10 +75,8 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/add-dir", Description: i18n.T(a.lang, "cmd_add_dir"), TakesArg: true},
 		{Name: "/boost", Description: i18n.T(a.lang, "cmd_boost"), TakesArg: true},
 		{Name: "/review", Description: i18n.T(a.lang, "cmd_review"), TakesArg: true},
-		{Name: "/clear", Description: i18n.T(a.lang, "cmd_clear")},
 		{Name: "/sandbox", Description: "Sandbox mode and active backend"},
 		{Name: "/status", Description: i18n.T(a.lang, "cmd_status")},
-		{Name: "/exit", Aliases: []string{"/quit", "/q"}, Description: i18n.T(a.lang, "cmd_exit")},
 	}
 }
 
@@ -88,6 +89,8 @@ func normalizeCommandName(token string) string {
 		return "/mcps"
 	case "/?":
 		return "/help"
+	case "/list":
+		return "/sessions"
 	case "/model":
 		return "/models"
 	case "/think":

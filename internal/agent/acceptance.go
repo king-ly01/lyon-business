@@ -28,6 +28,7 @@ type acceptance struct {
 	page, route, asset             string
 	captures                       map[string]capture
 	frames                         map[string]string
+	unverifiedImages               map[string]bool // Turn-wide diagnostics, not post-edit evidence.
 	failures, blocks               map[string]string
 	observations                   []string
 	retries, previous              int
@@ -67,7 +68,11 @@ func (e *Engine) newAcceptance(prompt string) *acceptance {
 	if quality != "fast" && quality != "thorough" {
 		quality = "standard"
 	}
-	a := &acceptance{mode: mode, quality: quality, failures: map[string]string{}, blocks: map[string]string{}}
+	a := &acceptance{
+		mode: mode, quality: quality,
+		failures: map[string]string{}, blocks: map[string]string{},
+		unverifiedImages: map[string]bool{},
+	}
 	if mode == "game" || mode == "visual" {
 		a.entries = 2
 	}
@@ -98,7 +103,10 @@ func (a *acceptance) rules() string {
 	case "e2e":
 		s += " Run a real end-to-end test (Playwright/Cypress) or navigate, interact and inspect resulting browser state."
 	default:
-		s += ` Exercise at least two distinct real player/user entry paths (e.g. New Game and Continue). For each: browser navigate to the actual app, click the real entry control, use browser assets to confirm loaded production resources, browser screenshot to a unique PNG and view_image on that exact path. Inspect nonblank rendered content, not just dimensions. No fixtures, test floor, direct construction, injected state or synthetic screenshots. Only browser screenshots whose digest matches the inspected full image count. Build results, tests and shell output cannot replace this evidence. If browser verification is unavailable, report the gap.`
+		s += ` Exercise every requested entry path and at least two distinct real player/user routes (e.g. New Game and Continue). Start each route from launch: browser.navigate to the shipped app, browser.click the real entry control, browser.assets to confirm loaded production resources, browser.screenshot to a unique PNG and view_image on that exact path. Inspect nonblank pixels and the resulting state, not just dimensions. No fixtures, test floor, direct construction, injected state, eval or synthetic screenshots. Only browser screenshots whose digest matches the inspected full image count. Build results, tests and shell output cannot replace this evidence.`
+	}
+	if a.mode != "code" {
+		s += ` Never disable the browser sandbox (including --no-sandbox). If unavailable, report the blocker. Do not mix screenshots from different turns or runs. A loading screen alone is not evidence of missing login credentials.`
 	}
 	if a.quality == "thorough" && a.mode != "code" {
 		s += " Also run affected automated regression tests and check edge cases."
@@ -172,6 +180,9 @@ func (a *acceptance) checklist() string {
 	if a.entries > 0 {
 		fmt.Fprintf(&b, "; verified entries: %d/%d; production assets: %t; nonblank screenshots: %d", len(a.frames), a.entries, a.asset != "" || len(a.captures) > 0, len(a.frames))
 	}
+	if a.entries > 0 || len(a.unverifiedImages) > 0 {
+		fmt.Fprintf(&b, "; unverified images: %d", len(a.unverifiedImages))
+	}
 	for _, line := range a.observations {
 		b.WriteString("\n- " + line)
 	}
@@ -210,7 +221,7 @@ func (a *acceptance) report(answer string) string {
 	return strings.TrimSpace(a.checklist() + "\n\n" + answer)
 }
 
-func (e *Engine) limitReport(ctx context.Context, l *turnLedger, steps int, reason, request string, cb Hooks) (*TurnResult, error) {
+func (e *Engine) limitReport(ctx context.Context, l *turnLedger, steps int, stop, reason, request string, cb Hooks) (*TurnResult, error) {
 	response := l.report(reason)
 	if a := l.acceptance; a != nil {
 		a.blocks["limit"] = reason
@@ -219,14 +230,14 @@ func (e *Engine) limitReport(ctx context.Context, l *turnLedger, steps int, reas
 			return nil, err
 		}
 		response = a.report(response)
-		if err := e.appendMessage(model.Message{Role: "assistant", Content: response}); err != nil {
-			return nil, err
-		}
-		if cb.OnTextDelta != nil {
-			cb.OnTextDelta(response)
-		}
 	}
-	return &TurnResult{Response: response, Steps: steps, Usage: e.SnapshotUsage()}, nil
+	if err := e.appendMessage(model.Message{Role: "assistant", Content: response}); err != nil {
+		return nil, err
+	}
+	if cb.OnTextDelta != nil {
+		cb.OnTextDelta(response)
+	}
+	return &TurnResult{Response: response, Steps: steps, Usage: e.SnapshotUsage(), StopReason: stop}, nil
 }
 
 func (a *acceptance) guard() string {

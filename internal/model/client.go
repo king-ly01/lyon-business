@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
@@ -184,10 +185,23 @@ func isBareHostPath(base string) bool {
 }
 
 func (c *Client) retryLimit() int {
-	if c == nil || c.MaxRetries < 0 {
+	return c.retryLimitForAttempt(false)
+}
+
+func (c *Client) retryLimitForAttempt(switching bool) int {
+	if c == nil {
 		return 0
 	}
-	return c.MaxRetries
+	retries := max(c.MaxRetries, 0)
+	if switching {
+		// Allow a second connection failure for fallback, subject to the env cap.
+		retries = max(retries, 1)
+	}
+	limit, err := strconv.Atoi(strings.TrimSpace(os.Getenv("LYON_MAX_RETRIES")))
+	if err == nil && limit >= 0 && limit <= DefaultMaxRetries {
+		return min(retries, limit)
+	}
+	return retries
 }
 
 func (c *Client) retryDelay(attempt int, retryAfterHeader string) time.Duration {
@@ -203,11 +217,8 @@ func (c *Client) doAttemptWithRetry(
 	buildReq func() (*http.Request, error),
 	consume func(resp *http.Response) (retry bool, err error),
 ) error {
-	retries := c.retryLimit()
 	switching, _ := ctx.Value(fallbackKey{}).(bool)
-	if switching {
-		retries = max(retries, 1)
-	}
+	retries := c.retryLimitForAttempt(switching)
 	failures := 0
 	var lastErr error
 	for attempt := 0; attempt <= retries; attempt++ {

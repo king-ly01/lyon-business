@@ -712,7 +712,51 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	turnSeq, turnDone := a.beginActiveTurn(cancelTurn)
 	defer a.endActiveTurn(turnSeq, turnDone)
 
+	thinking, activityFormat := "思考中", "子智能体 %d · 工具 %d"
+	if a.lang == "en" {
+		thinking, activityFormat = "thinking", "agents %d · tools %d"
+	}
+	a.term.ShowActivity(thinking)
+	defer a.term.ShowActivity("")
+
+	var activityMu sync.Mutex
+	activeTools := make(map[string]bool) // CallID -> is delegate
+	activeAgents := 0
+	showActivity := func() {
+		if len(activeTools) == 0 {
+			a.term.ShowActivity(thinking)
+			return
+		}
+		a.term.ShowActivity(fmt.Sprintf(activityFormat, activeAgents, len(activeTools)))
+	}
+
 	hooks := agent.Hooks{
+		OnToolCall: func(call agent.ToolCallEvent) {
+			activityMu.Lock()
+			defer activityMu.Unlock()
+			if _, exists := activeTools[call.CallID]; exists || a.isTurnSuppressed(turnSeq) {
+				return
+			}
+			delegate := call.Name == "delegate"
+			activeTools[call.CallID] = delegate
+			if delegate {
+				activeAgents++
+			}
+			showActivity()
+		},
+		OnToolResult: func(result agent.ToolOutcome) {
+			activityMu.Lock()
+			defer activityMu.Unlock()
+			delegate, exists := activeTools[result.CallID]
+			if !exists || a.isTurnSuppressed(turnSeq) {
+				return
+			}
+			delete(activeTools, result.CallID)
+			if delegate {
+				activeAgents--
+			}
+			showActivity()
+		},
 		OnThinkingDelta: func(delta string) {
 			if a.isTurnSuppressed(turnSeq) {
 				return

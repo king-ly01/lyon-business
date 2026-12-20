@@ -2,11 +2,13 @@ package ui
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
 	"github.com/king-ly01/lyonex/internal/i18n"
 	"github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
-	"os"
-	"strings"
 )
 
 type BannerInfo struct {
@@ -15,6 +17,8 @@ type BannerInfo struct {
 	Configured                                                    bool
 	Width                                                         int
 	Theme, Density                                                string
+	Docked                                                        bool
+	Tools                                                         string
 }
 
 var palette = [][5]int{{70, 83, 107, 60, 90}, {149, 163, 188, 146, 90}, {243, 246, 255, 255, 97}, {101, 242, 208, 86, 96}, {130, 168, 255, 111, 94}, {167, 139, 250, 141, 95}, {244, 114, 182, 212, 95}, {112, 227, 168, 79, 92}, {255, 208, 128, 222, 93}, {255, 133, 147, 210, 91}, {181, 154, 255, 141, 95}, {98, 221, 251, 81, 96}, {210, 219, 235, 189, 37}}
@@ -65,6 +69,22 @@ func middle(s string, n int) string {
 	}
 	return a + "…"
 }
+
+// ShortPath returns a single-line display path with the home directory shown as ~.
+func ShortPath(path string) string {
+	path = cleanText(StripANSI(path))
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		if rel, err := filepath.Rel(home, path); err == nil && filepath.IsLocal(rel) {
+			path = filepath.Join("~", rel)
+		}
+	}
+	return collapseWhitespace(path)
+}
+
+func bannerText(s string) string {
+	return collapseWhitespace(cleanText(StripANSI(s)))
+}
+
 func RenderBanner(info BannerInfo, color bool) string {
 	w := info.Width
 	if w == 0 {
@@ -73,22 +93,31 @@ func RenderBanner(info BannerInfo, color bool) string {
 	if info.Density == "plain" {
 		return ""
 	}
-	path := collapseWhitespace(StripANSI(info.Workspace))
 	if w < 24 {
 		return fit("LYON", w) + "\n"
+	}
+	var path, model string
+	if info.Docked {
+		path = ShortPath(info.Workspace)
+		model = bannerText(info.Model)
+	} else {
+		path = collapseWhitespace(StripANSI(info.Workspace))
+		model = strings.Trim(collapseWhitespace(StripANSI(info.Provider+" / "+info.Model)), " /")
 	}
 	if w < 40 {
 		return "LYON  " + middle(path, w-6) + "\n"
 	}
-	model := strings.Trim(collapseWhitespace(StripANSI(info.Provider+" / "+info.Model)), " /")
 	sigil := info.Theme == "sigil"
 	mini := w < 76 || info.Density == "compact"
 	version := info.Version
 	if version == "" {
-		version = "0.11.0"
+		version = "0.12.0"
 	}
 	n := 76
 	title := "Lyonex " + version + " · Go / "
+	if info.Docked {
+		title = "Lyonex " + bannerText(version) + " / "
+	}
 	if sigil {
 		title += "SIGIL"
 	} else {
@@ -152,12 +181,24 @@ func RenderBanner(info BannerInfo, color bool) string {
 				row(a, []string{"L Y O N      /   AI Coding Agent", model, middle(path, 53), "/model           /resume", ""}[i], i == 4)
 			}
 		} else {
-			for i, a := range []string{"    ╱╱       ╲╲    ╱╱   ╱─────╲   ╷╲     ╷", "   ╱╱         ╲╲  ╱╱   ╱╱     ╱╱  │ ╲╲   │", "  ╱╱           ╲╲╱╱   ╱╱     ╱╱   │  ╲╲  │", " ╱╱             ╱╱   ╱╱     ╱╱    │   ╲╲ │", " ╰───────╱     ╱╱    ╲─────╱      ╵     ╲╵"} {
-				row(a, "     "+[]string{"AI Coding Agent", model, middle(path, 26), "Lyonex · Go", fmt.Sprintf("%s · MCP: %d · Skills: %d", info.API, info.MCPCount, info.SkillCount)}[i], false)
+			art := [...]string{"    ╱╱       ╲╲    ╱╱   ╱─────╲   ╷╲     ╷", "   ╱╱         ╲╲  ╱╱   ╱╱     ╱╱  │ ╲╲   │", "  ╱╱           ╲╲╱╱   ╱╱     ╱╱   │  ╲╲  │", " ╱╱             ╱╱   ╱╱     ╱╱    │   ╲╲ │", " ╰───────╱     ╱╱    ╲─────╱      ╵     ╲╵"}
+			const gap = "     "
+			var lines [5]string
+			if info.Docked {
+				lines = [5]string{"AI Coding Agent", model, middle(path, 26), "mode: " + bannerText(info.Mode) + " · tools: " + bannerText(info.Tools), ""}
+			} else {
+				lines = [5]string{"AI Coding Agent", model, middle(path, 26), "Lyonex · Go", fmt.Sprintf("%s · MCP: %d · Skills: %d", info.API, info.MCPCount, info.SkillCount)}
+			}
+			for i, a := range art {
+				row(a, gap+lines[i], false)
 			}
 		}
-		details := fmt.Sprintf("   Mode: %s · Sandbox: %s   Language: %s (%s)", info.Mode, info.Sandbox, info.Lang, i18n.Lookup(info.Lang).NativeName)
-		row("", cleanText(details), false)
+		if info.Docked {
+			row("", "", false)
+		} else {
+			details := fmt.Sprintf("   Mode: %s · Sandbox: %s   Language: %s (%s)", info.Mode, info.Sandbox, info.Lang, i18n.Lookup(info.Lang).NativeName)
+			row("", cleanText(details), false)
+		}
 		if !sigil {
 			hint := "   /model  选择模型     /resume  恢复会话"
 			if info.Lang == "en" {
