@@ -463,12 +463,29 @@ func (a *app) setMode(mode permissions.Mode) {
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "mode_switched", a.opts.displayMode(a.perms)))
 }
 
-func (a *app) globalApprovalLabel() string {
-	state := "off"
+func (a *app) globalApprovalState() string {
 	if a.perms.GlobalAutoApprove() {
-		state = "on"
+		return "ON"
 	}
-	return i18n.T(a.lang, "perm_auto", state)
+	return "OFF"
+}
+
+func (a *app) globalApprovalLabel() string {
+	return i18n.T(a.lang, "perm_auto", strings.ToLower(a.globalApprovalState()))
+}
+
+func (a *app) chooseGlobalApproval() {
+	current := a.globalApprovalState()
+	items := []ui.SelectItem{
+		{Label: "OFF", Value: "OFF", Selected: current == "OFF", Description: i18n.T(a.lang, "perm_auto_off")},
+		{Label: "ON", Value: "ON", Selected: current == "ON", Description: i18n.T(a.lang, "perm_auto_on")},
+	}
+	_, item, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_auto", current), items, false)
+	if err != nil {
+		fmt.Fprintln(a.stdout, err)
+	} else if !canceled && item.Value != current {
+		a.setGlobalApproval(item.Value == "ON")
+	}
 }
 
 func (a *app) cmdGlobalApproval(arg string) {
@@ -507,8 +524,9 @@ func (a *app) cmdPermissions() {
 			Selected: i == 0,
 		})
 	}
+	displayed := a.globalApprovalState()
 	scopeItems = append(scopeItems, ui.SelectItem{
-		Label: a.globalApprovalLabel(), Description: i18n.T(a.lang, "perm_auto_desc"), Value: "auto-approve",
+		Label: i18n.T(a.lang, "perm_auto", strings.ToLower(displayed)), Description: i18n.T(a.lang, "perm_auto_desc"), Value: "auto-approve",
 	})
 	_, scopeItem, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_scope_title"), scopeItems, false)
 	if err != nil {
@@ -519,14 +537,18 @@ func (a *app) cmdPermissions() {
 		return
 	}
 	if scopeItem.Value == "auto-approve" {
-		a.setGlobalApproval(!a.perms.GlobalAutoApprove())
+		a.setGlobalApproval(displayed == "OFF")
 		return
 	}
 	scope := permissions.Scope(scopeItem.Value)
 
-	capItems := make([]ui.SelectItem, 0, len(permissions.AllCapabilities))
-	for _, cap := range permissions.AllCapabilities {
+	capItems := []ui.SelectItem{{
+		Label: i18n.T(a.lang, "perm_auto_first", a.globalApprovalState()), Value: "auto-approve",
+		Description: i18n.T(a.lang, "perm_auto_choose"),
+	}}
+	for i, cap := range permissions.AllCapabilities {
 		capItems = append(capItems, ui.SelectItem{
+			Selected:    i == 0,
 			Label:       string(cap),
 			Description: string(a.perms.RuleBeforeAutoApprove(cap)),
 			Value:       string(cap),
@@ -539,6 +561,10 @@ func (a *app) cmdPermissions() {
 		return
 	}
 	if canceled {
+		return
+	}
+	if capItem.Value == "auto-approve" {
+		a.chooseGlobalApproval()
 		return
 	}
 	if capItem.Value == "sandbox" {

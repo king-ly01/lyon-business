@@ -223,6 +223,67 @@ func runInteractiveCLI(t *testing.T, args []string, script string) (int, string,
 	return code, out.String(), stderr.String()
 }
 
+func TestGlobalApprovalNarrowMenu(t *testing.T) {
+	ws, _, _ := setupEnv(t, "en")
+	var out, stderr bytes.Buffer
+	term := ui.NewTestTerminal(strings.NewReader("/permissions\r\r\x03/exit\r"), &out, 24, 8, false)
+	code := Run([]string{"-C", ws}, term, &out, &stderr)
+	state, read := strings.Index(out.String(), "[OFF] Global"), strings.Index(out.String(), "› read")
+	if code != 0 || state < 0 || read <= state {
+		t.Fatalf("expected visible state above selected read, exit=%d stderr=%s\n%s", code, stderr.String(), out.String())
+	}
+}
+
+type menuOutputFunc func([]byte) (int, error)
+
+func (f menuOutputFunc) Write(p []byte) (int, error) { return f(p) }
+
+func TestGlobalApprovalShortcutUsesDisplayedState(t *testing.T) {
+	ws, cfg, _ := setupEnv(t, "en")
+	var out, stderr bytes.Buffer
+	changed := false
+	output := menuOutputFunc(func(p []byte) (int, error) {
+		n, err := out.Write(p)
+		if !changed && strings.Contains(out.String(), "Global auto-approve: off") {
+			writeConfigFile(t, filepath.Join(cfg, "lyonex", "auto-approve"), "on\n")
+			changed = true
+		}
+		return n, err
+	})
+	term := ui.NewTestTerminal(strings.NewReader("/permissions\r\x1b[A\r/status\r/exit\r"), output, 100, 30, false)
+	if code := Run([]string{"-C", ws}, term, output, &stderr); code != 0 || !changed || !strings.Contains(out.String(), "shell=allow") {
+		t.Fatalf("shortcut reversed concurrent change, exit=%d stderr=%s\n%s", code, stderr.String(), out.String())
+	}
+}
+
+func TestGlobalAutoApproveRuleMenus(t *testing.T) {
+	const up, down = "\x1b[A", "\x1b[B"
+	for i, scope := range []string{"Project", "Global", "Session"} {
+		t.Run(scope, func(t *testing.T) {
+			ws, cfg, _ := setupEnv(t, "en")
+			menu := "/permissions\r" + strings.Repeat(down, i) + "\r" + up + "\r"
+			check := func(keys, current, effective string) {
+				t.Helper()
+				code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, menu+keys+"/status\r/exit\r")
+				for _, want := range []string{"[" + current + "] Global auto-approve", "Set for all projects", "deny still applies", "shell=" + effective} {
+					if code != 0 || !strings.Contains(out, want) {
+						t.Fatalf("want %q, exit=%d stderr=%q\n%s", want, code, stderr, out)
+					}
+				}
+			}
+			check("\r", "OFF", "ask")
+			check(down+"\x03", "OFF", "ask") // Cancel with ON highlighted.
+			if _, err := os.Stat(filepath.Join(cfg, "lyonex", "auto-approve")); !os.IsNotExist(err) {
+				t.Fatalf("default selection wrote the switch: %v", err)
+			}
+			check(down+"\r", "OFF", "allow")
+			ws = t.TempDir()
+			check("\r", "ON", "allow")
+			check(up+"\r", "ON", "ask")
+		})
+	}
+}
+
 func TestGlobalAutoApproveCLI(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
 	run := func(script string, want ...string) {
@@ -386,7 +447,7 @@ func TestInteractiveHelpAndExit(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
 	for _, want := range []string{
-		"Lyonex 0.13.1 · Go",
+		"Lyonex 0.13.2 · Go",
 		"Lyonex Commands",
 		"/help",
 		"/language",
@@ -850,7 +911,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 		if !strings.Contains(out, "\x1b[H\x1b[2J") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
-		if count := strings.Count(out, "Lyonex 0.13.1 · Go"); count < 2 {
+		if count := strings.Count(out, "Lyonex 0.13.2 · Go"); count < 2 {
 			t.Errorf("banner count = %d, want at least 2 after clear", count)
 		}
 		assertNoForbiddenCLI(t, out)
@@ -1016,7 +1077,7 @@ func TestUpdateRejectsInvalidOrOlderTags(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 	executablePath = func() (string, error) { return filepath.Join(ws, "missing"), nil }
-	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.13.1": "up to date", "v0.4.invalid": "invalid release version", "v0.13.2": "has no lyonex-"} {
+	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.13.2": "up to date", "v0.4.invalid": "invalid release version", "v0.13.3": "has no lyonex-"} {
 		t.Run(tag, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"tag_name":%q}`, tag)

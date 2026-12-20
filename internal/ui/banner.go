@@ -111,7 +111,7 @@ func RenderBanner(info BannerInfo, color bool) string {
 	mini := w < 76 || info.Density == "compact"
 	version := info.Version
 	if version == "" {
-		version = "0.13.1"
+		version = "0.13.2"
 	}
 	n := 76
 	title := "Lyonex " + version + " · Go / "

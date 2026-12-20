@@ -46,10 +46,10 @@ func TestV020SandboxCLIFlagPermissionsAndGlobalStrictness(t *testing.T) {
 	// Edit Global=read-only, Project=off -> EffectiveSandbox stays read-only due to global strictness.
 	// Then set Session=off -> EffectiveSandbox becomes off for the active session.
 	script := "" +
-		"/permissions\r\x1b[B\r\x1b[A\r\x1b[B\r" + // Global (1) -> sandbox (5 via Up) -> read-only (1)
-		"/permissions\r\r\x1b[A\r\x1b[B\r" + // Project (0) -> sandbox (5 via Up) -> off (2 from read-only=1)
+		"/permissions\r\x1b[B\r\x1b[A\x1b[A\r\x1b[B\r" + // Global -> sandbox via Up twice -> read-only
+		"/permissions\r\r\x1b[A\x1b[A\r\x1b[B\r" + // Project -> sandbox -> off
 		"/status\r" +
-		"/permissions\r\x1b[B\x1b[B\r\x1b[A\r\x1b[B\r" + // Session (2) -> sandbox (5 via Up) -> off (2 from read-only=1)
+		"/permissions\r\x1b[B\x1b[B\r\x1b[A\x1b[A\r\x1b[B\r" + // Session -> sandbox -> off
 		"/status\r/exit\r"
 
 	code, out, stderr = runInteractiveCLI(t, []string{"-C", ws}, script)
@@ -429,7 +429,7 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 	executablePath = func() (string, error) { return fakeBin, nil }
 
 	assetName := "lyonex-" + runtime.GOOS + "-" + runtime.GOARCH
-	newBinary := []byte("#!/bin/sh\necho new-lyonex-0.13.2\n")
+	newBinary := []byte("#!/bin/sh\necho new-lyonex-0.13.3\n")
 	goodSum := sha256.Sum256(newBinary)
 	goodHex := hex.EncodeToString(goodSum[:])
 
@@ -440,7 +440,7 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 		case "/latest":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{
-				"tag_name": "v0.13.2",
+				"tag_name": "v0.13.3",
 				"assets": [
 					{"name": %q, "size": %d, "browser_download_url": %q},
 					{"name": "SHA256SUMS", "size": %d, "browser_download_url": %q}
@@ -483,9 +483,9 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 		t.Fatalf("apply exit=%d stderr=%q\n%s", code, stderr, out)
 	}
 	for _, want := range []string{
-		"Update available: 0.13.1 -> 0.13.2",
+		"Update available: 0.13.2 -> 0.13.3",
 		"Verified SHA256 " + goodHex,
-		"Updated Lyonex 0.13.1 -> 0.13.2",
+		"Updated Lyonex 0.13.2 -> 0.13.3",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
