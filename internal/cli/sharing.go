@@ -711,6 +711,13 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	}
 	turnSeq, turnDone := a.beginActiveTurn(cancelTurn)
 	defer a.endActiveTurn(turnSeq, turnDone)
+	if req.Local && a.term.TTY() {
+		turnCtx = agent.WithLocalTurn(turnCtx, func() bool {
+			a.activeTurnMu.Lock()
+			defer a.activeTurnMu.Unlock()
+			return a.activeTurnDone == turnDone && a.term.TTY()
+		})
+	}
 
 	thinking, activityFormat := "思考中", "子智能体 %d · 工具 %d"
 	if a.lang == "en" {
@@ -1023,12 +1030,16 @@ func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permis
 	var localPrompt func(context.Context) (int, error)
 	if a.term != nil && a.term.TTY() {
 		localPrompt = func(appCtx context.Context) (int, error) {
-			return a.term.SelectApprovalContext(appCtx, toolName, cap, detail, a.lang)
+			return a.localApproval(appCtx, toolName, cap, args)
 		}
 	}
 	choice, actor, err := a.shareHost.RequestApproval(ctx, toolName, cap, detail, localPrompt)
 	if err != nil {
 		return agent.ApproveDeny, err
+	}
+	// Remote decisions are limited to 0..2 by Host.respond.
+	if choice == 5 && actor == "host" && agent.CanApproveUnsandboxed(ctx) {
+		return agent.ApproveUnsandboxedOnce, nil
 	}
 	if actor != "" && actor != "host" {
 		label := "deny"
@@ -1209,6 +1220,8 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 		if ev.Approval != nil {
 			label := "deny"
 			switch ev.Decision {
+			case 5:
+				label = "unsandboxed once"
 			case 0:
 				label = "allow once"
 			case 1:

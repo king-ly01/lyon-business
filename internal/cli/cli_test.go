@@ -447,7 +447,7 @@ func TestInteractiveHelpAndExit(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
 	for _, want := range []string{
-		"Lyonex 0.13.2 · Go",
+		"Lyonex 0.14.0 · Go",
 		"Lyonex Commands",
 		"/help",
 		"/language",
@@ -911,7 +911,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 		if !strings.Contains(out, "\x1b[H\x1b[2J") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
-		if count := strings.Count(out, "Lyonex 0.13.2 · Go"); count < 2 {
+		if count := strings.Count(out, "Lyonex 0.14.0 · Go"); count < 2 {
 			t.Errorf("banner count = %d, want at least 2 after clear", count)
 		}
 		assertNoForbiddenCLI(t, out)
@@ -954,6 +954,32 @@ func TestInteractiveConnect(t *testing.T) {
 		t.Errorf("resolved API key = %q, want saved key", got)
 	}
 	assertNoForbiddenCLI(t, out)
+}
+
+func TestInteractiveOnceUnderAuto(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancel), func(t *testing.T) {
+			ws, _, _ := setupEnv(t, "en")
+			defer sandbox.SetDetectABIFuncForTest(func() (int, error) { return 0, errors.New("unavailable") })()
+			srv := newCLIChatServer(t, sseHandler("", "", []model.ToolCall{
+				toolCall("c1", "shell", `{"command":"echo test >> marker"}`),
+				toolCall("c2", "shell", `{"command":"echo next >> marker"}`),
+			}), sseHandler("done", "", nil))
+			configureProfile(t, srv.URL(), "mock-model")
+			input := "/permissions once\rrun\r5/exit\r"
+			if cancel {
+				input = "/permissions once\r/permissions once cancel\rrun\r/exit\r"
+			}
+			code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--auto"}, input)
+			if code != 0 || strings.Contains(out, "5. Run once without sandbox") == cancel {
+				t.Fatalf("code=%d stderr=%s output=%s", code, stderr, out)
+			}
+			data, err := os.ReadFile(filepath.Join(ws, "marker"))
+			if cancel && !os.IsNotExist(err) || !cancel && (err != nil || strings.TrimSpace(string(data)) != "test") {
+				t.Fatalf("marker=%q err=%v output=%s", data, err, out)
+			}
+		})
+	}
 }
 
 func TestInteractiveChatToolApproval(t *testing.T) {
@@ -1077,7 +1103,7 @@ func TestUpdateRejectsInvalidOrOlderTags(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 	executablePath = func() (string, error) { return filepath.Join(ws, "missing"), nil }
-	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.13.2": "up to date", "v0.4.invalid": "invalid release version", "v0.13.3": "has no lyonex-"} {
+	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.13.2": "newer than release", "v0.14.0": "up to date", "v0.4.invalid": "invalid release version", "v0.14.1": "has no lyonex-"} {
 		t.Run(tag, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"tag_name":%q}`, tag)

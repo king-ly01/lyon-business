@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.13.2"
+const Version = "0.14.0"
 
 var newModelClient = model.NewClient
 
@@ -792,6 +792,7 @@ func printHelp(w io.Writer) {
 	option("-V, --version", "显示版本和平台 [aliases: -v]", "Print version and platform [aliases: -v]")
 
 	fmt.Fprintln(w, text("\n交互命令：", "\nInteractive commands:"))
+	fmt.Fprintln(w, text("  /permissions once [cancel]  强制审批下一条命令；按 5 仅本次无沙箱执行（如可用）", "  /permissions once [cancel]  Review the next command; press 5 to run unsandboxed once when available"))
 	fmt.Fprintln(w, `  /help /connect /models /effort /thinking /permissions /trust /language /mode
   /new /sessions /resume /theme /density /compact /diff /cd /tasks /skills /clear /status /exit
   /hooks /agents /mcps (/mcp) /swarm /plugins /workflow /memory /remember /forget
@@ -1322,9 +1323,23 @@ func (a *app) runAgentTurnDirect(userPrompt string) {
 	a.executeTurnOnForeground(context.Background(), sharing.TurnRequest{Actor: "host", Prompt: userPrompt, Local: true})
 }
 
-func (a *app) approveTool(_ context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (agent.ApprovalChoice, error) {
+func (a *app) localApproval(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (int, error) {
 	detail := a.approvalPreview(args)
-	choice, err := a.term.SelectApproval(toolName, cap, detail, a.lang)
+	eligible := agent.CanApproveUnsandboxed(ctx)
+	if eligible && detail != "[redacted]" {
+		// Match the tool's decoder and show control characters and the entire command locally.
+		var input struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal(args, &input) == nil {
+			detail = a.toolDisplay(fmt.Sprintf("%q", input.Command))
+		}
+	}
+	return a.term.SelectLocalApproval(ctx, toolName, cap, detail, a.lang, eligible)
+}
+
+func (a *app) approveTool(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (agent.ApprovalChoice, error) {
+	choice, err := a.localApproval(ctx, toolName, cap, args)
 	if err != nil {
 		return agent.ApproveDeny, err
 	}
@@ -1333,6 +1348,8 @@ func (a *app) approveTool(_ context.Context, toolName string, cap permissions.Ca
 		return agent.ApproveOnce, nil
 	case 1:
 		return agent.ApproveSession, nil
+	case 5:
+		return agent.ApproveUnsandboxedOnce, nil
 	default:
 		return agent.ApproveDeny, nil
 	}

@@ -211,6 +211,9 @@ func TestFirstResponder(t *testing.T) {
 		t.Fatal(ev)
 	}
 	id := ev.Approval.ID
+	if err := a.SendApproval(ctx, id, 5); err == nil {
+		t.Fatal("peer was allowed to approve unsandboxed execution")
+	}
 	if err := a.SendApproval(ctx, id, 2); err != nil {
 		t.Fatal(err)
 	}

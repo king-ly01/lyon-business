@@ -54,7 +54,22 @@ const (
 	ApproveOnce ApprovalChoice = iota
 	ApproveSession
 	ApproveDeny
+	ApproveUnsandboxedOnce
 )
+
+type localTurnKey struct{}
+type shellPromptKey struct{}
+type unsandboxedCallKey struct{}
+
+// WithLocalTurn scopes shell review to a live local terminal, even if the turn is later parked.
+func WithLocalTurn(ctx context.Context, active func() bool) context.Context {
+	return context.WithValue(ctx, localTurnKey{}, active)
+}
+
+func CanApproveUnsandboxed(ctx context.Context) bool {
+	active, _ := ctx.Value(shellPromptKey{}).(func() bool)
+	return active != nil && active()
+}
 
 type ApproveFunc func(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (ApprovalChoice, error)
 
@@ -976,6 +991,13 @@ func (e *Engine) toolEnv() *tools.Env {
 
 func (e *Engine) executeToolCall(ctx context.Context, tool tools.Tool, rawArgs json.RawMessage) (string, tools.RichOutput, error) {
 	env := e.toolEnv()
+	if active, ok := ctx.Value(unsandboxedCallKey{}).(func() bool); ok {
+		decision, _ := e.Perms.EvaluateTool(permissions.CapShell, tool.Name())
+		if !active() || decision == permissions.Deny || env.Sandbox != sandbox.ModeWorkspaceWrite {
+			return "", tools.RichOutput{}, errors.New("single-command approval expired")
+		}
+		env.Sandbox = sandbox.ModeOff
+	}
 	if richTool, ok := tool.(tools.RichTool); ok {
 		richOutput, err := richTool.ExecuteRich(ctx, rawArgs, env)
 		return richOutput.Text, richOutput, err
@@ -1553,6 +1575,19 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 		}
 		for _, capability := range capabilities {
 			decision, blockedByPlan := e.Perms.EvaluateTool(capability, permToolName)
+			approvalCtx := ctx
+			switch tool.(type) {
+			case *tools.ShellTool, *tools.BackgroundRunTool:
+				active, _ := ctx.Value(localTurnKey{}).(func() bool)
+				if e.DelegateDepth == 0 && !e.ReadOnlyHistory && !e.PlanOnly && active != nil && active() {
+					if e.Perms.TakeShellPrompt() && decision == permissions.Allow {
+						decision = permissions.Ask
+					}
+					if e.Perms.EffectiveSandbox() == sandbox.ModeWorkspaceWrite {
+						approvalCtx = context.WithValue(ctx, shellPromptKey{}, active)
+					}
+				}
+			}
 			switch decision {
 			case permissions.Deny:
 				if blockedByPlan {
@@ -1571,7 +1606,7 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 					return e.rejectTool(tc, ToolBlocked, "Approval blocked by pre_approval hook.", hooks)
 				} else if e.Approve != nil {
 					var err error
-					choice, err = e.Approve(ctx, permToolName, capability, rawArgs)
+					choice, err = e.Approve(approvalCtx, permToolName, capability, rawArgs)
 					if ctx.Err() != nil {
 						return toolCallOutcome{}, ctx.Err()
 					}
@@ -1583,6 +1618,11 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 					}
 				}
 				switch choice {
+				case ApproveUnsandboxedOnce:
+					if !CanApproveUnsandboxed(approvalCtx) {
+						return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
+					}
+					execCtx = context.WithValue(ctx, unsandboxedCallKey{}, approvalCtx.Value(shellPromptKey{}))
 				case ApproveSession:
 					e.Perms.GrantSession(capability, permToolName)
 				case ApproveOnce:

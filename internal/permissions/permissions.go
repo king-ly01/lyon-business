@@ -72,6 +72,7 @@ type CLIOverrides struct {
 const defaultSessionID = "__default__"
 
 type Manager struct {
+	promptNextShell bool
 	autoApprovePath string
 	grants          map[grant]bool
 	acceptEdits     bool
@@ -293,9 +294,27 @@ func (m *Manager) SetSessionID(id string) {
 	if strings.TrimSpace(id) == "" {
 		id = defaultSessionID
 	}
+	if m.sessionID != id {
+		m.promptNextShell = false
+	}
 	m.sessionID = id
 	m.session = m.sessions[id]
 	m.syncSessionLocked()
+}
+
+// PromptNextShell requests review only; it never changes a decision to Allow.
+func (m *Manager) PromptNextShell() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.promptNextShell = true
+}
+
+func (m *Manager) TakeShellPrompt() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pending := m.promptNextShell
+	m.promptNextShell = false
+	return pending
 }
 
 // SessionID returns the active session ID.

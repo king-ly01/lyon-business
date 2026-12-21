@@ -354,6 +354,8 @@ func approvalSummary(choice int, toolName string) string {
 		return "✓ allow once: " + toolName
 	case 1:
 		return "✓ allow session: " + toolName
+	case 5:
+		return "✓ unsandboxed once: " + toolName
 	default:
 		return "✗ deny: " + toolName
 	}
@@ -365,6 +367,11 @@ func (t *Terminal) SelectApproval(toolName string, cap permissions.Capability, d
 
 // SelectApprovalContext presents an approval prompt that aborts cleanly with ctx.Err() if ctx cancels.
 func (t *Terminal) SelectApprovalContext(ctx context.Context, toolName string, cap permissions.Capability, detail string, lang string) (choice int, err error) {
+	return t.SelectLocalApproval(ctx, toolName, cap, detail, lang, false)
+}
+
+func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap permissions.Capability, detail string, lang string, unsandboxed bool) (choice int, err error) {
+	unsandboxed = unsandboxed && cap == permissions.CapShell && (toolName == "shell" || toolName == "background_run")
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -434,7 +441,7 @@ func (t *Terminal) SelectApprovalContext(ctx context.Context, toolName string, c
 				detailMax = 1
 			}
 			wrapped := wrapText(d, detailMax)
-			if len(wrapped) > 3 {
+			if !unsandboxed && len(wrapped) > 3 {
 				wrapped = wrapped[:3]
 				if detailMax > 1 {
 					wrapped[2] = truncateWidth(wrapped[2]+"…", detailMax)
@@ -454,6 +461,9 @@ func (t *Terminal) SelectApprovalContext(ctx context.Context, toolName string, c
 				plain = t.colorize("7", plain)
 			}
 			lines = append(lines, plain)
+		}
+		if unsandboxed {
+			lines = append(lines, t.colorize("33", truncateWidth(i18n.T(lang, "approval_unsandboxed"), maxCols)))
 		}
 		if rerr := rs.RenderWithCursor(lines, len(lines)-1, 0); rerr != nil {
 			return 2, rerr
@@ -504,6 +514,11 @@ func (t *Terminal) SelectApprovalContext(ctx context.Context, toolName string, c
 			case '3':
 				_ = rs.Clear()
 				return finish(2)
+			case '5':
+				if unsandboxed {
+					_ = rs.Clear()
+					return finish(5)
+				}
 			}
 		}
 	}

@@ -490,12 +490,24 @@ func (a *app) chooseGlobalApproval() {
 
 func (a *app) cmdGlobalApproval(arg string) {
 	switch action := strings.Join(strings.Fields(strings.ToLower(arg)), " "); action {
+	case "once", "once cancel":
+		if a.term == nil || !a.term.TTY() || a.engine == nil || a.engine.ReadOnlyHistory || a.engine.DelegateDepth != 0 || a.shareClient != nil {
+			fmt.Fprintln(a.stdout, "Requires the interactive host terminal.")
+			return
+		}
+		if action == "once cancel" {
+			a.perms.TakeShellPrompt()
+			fmt.Fprintln(a.stdout, i18n.T(a.lang, "cancel_next_shell"))
+			return
+		}
+		a.perms.PromptNextShell()
+		fmt.Fprintln(a.stdout, i18n.T(a.lang, "prompt_next_shell"))
 	case "global on", "global off":
 		a.setGlobalApproval(action == "global on")
 	case "global status":
 		fmt.Fprintln(a.stdout, a.globalApprovalLabel())
 	default:
-		fmt.Fprintln(a.stdout, "Usage: /permissions global on|off|status")
+		fmt.Fprintln(a.stdout, "Usage: /permissions global on|off|status | /permissions once [cancel]")
 	}
 }
 
