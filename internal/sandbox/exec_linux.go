@@ -12,29 +12,37 @@ import (
 	"github.com/king-ly01/lyonex/internal/osport"
 )
 
-// InternalExecFlag is passed as argv[1] when self-execing to apply Landlock before the shell.
+// InternalExecFlag is passed as argv[1] when self-execing to apply the sandbox before
+// the shell:
+//
+//	exe __sandbox-exec <mode> <network> <workspace> <command> [bwrap <dev:inode> <bwrap>]
+//
+// The network decision travels by argv because this bootstrap subprocess gets the
+// filtered shell environment, in which LYON_SHELL_NETWORK is absent.
 const InternalExecFlag = "__sandbox-exec"
 
 var errBwrapMissing = errors.New("bubblewrap not found")
 
 // buildShellCommand constructs an exec.Cmd configured to run command under mode inside
 // workspace: the chosen backend's argv for a non-off mode, or the plain shell for ModeOff.
-// A non-off mode no backend can enforce fails here, before anything is spawned; it never
-// silently degrades to ModeOff.
+// LYON_SHELL_NETWORK=deny sends ModeOff through the same bootstrap, so the filter is
+// installed before the shell; off lifts the filesystem rules only. A non-off mode no
+// backend can enforce fails here, before anything is spawned; it never silently degrades
+// to ModeOff.
 func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {
 		return nil, err
 	}
+	network, err := launchNetwork()
+	if err != nil {
+		return nil, err
+	}
 
 	var cmd *exec.Cmd
-	if mode == ModeOff {
+	if mode == ModeOff && network != NetworkDeny {
 		cmd = osport.Shell(command)
 	} else {
-		backend, err := selectBackend()
-		if err != nil {
-			return nil, err
-		}
 		exe, err := os.Executable()
 		if err != nil {
 			return nil, err
@@ -43,22 +51,32 @@ func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 		if err != nil {
 			return nil, err
 		}
-		cmd = exec.Command(exe, InternalExecFlag, string(mode), absWorkspace, command)
-		if backend == "bwrap" {
-			bin, ok := bwrapBinary()
-			if !ok {
-				return nil, unavailableError(errBwrapMissing)
-			}
-			root, err := filepath.EvalSymlinks(absWorkspace)
+		target, tail := absWorkspace, []string(nil)
+		if mode != ModeOff {
+			backend, err := selectBackend()
 			if err != nil {
 				return nil, err
 			}
-			id, err := directoryID(root)
-			if err != nil {
-				return nil, err
+			if backend == "bwrap" {
+				bin, ok := bwrapBinary()
+				if !ok {
+					return nil, unavailableError(errBwrapMissing)
+				}
+				root, err := filepath.EvalSymlinks(absWorkspace)
+				if err != nil {
+					return nil, err
+				}
+				id, err := directoryID(root)
+				if err != nil {
+					return nil, err
+				}
+				// The filter lands on this process before bwrap replaces it, so bwrap's
+				// children, the shell among them, inherit the network policy too.
+				target, tail = root, []string{"bwrap", id, bin}
 			}
-			cmd = exec.Command(exe, InternalExecFlag, string(mode), root, command, "bwrap", id, bin)
 		}
+		args := append([]string{InternalExecFlag, string(mode), network.String(), target, command}, tail...)
+		cmd = exec.Command(exe, args...)
 	}
 	cmd.Dir = workspace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -110,19 +128,36 @@ func directoryMatches(expected string) error {
 }
 
 func init() {
-	if len(os.Args) < 5 || os.Args[1] != InternalExecFlag {
+	if len(os.Args) < 6 || os.Args[1] != InternalExecFlag {
 		return
 	}
-	// Landlock restricts the calling thread. Stay on it through exec.
+	// Landlock and seccomp restrict the calling thread. Stay on it through exec.
 	runtime.LockOSThread()
 	mode, err := ParseMode(os.Args[2])
-	if err == nil && len(os.Args) == 8 && os.Args[5] == "bwrap" {
-		err = execBwrap(mode, os.Args[3], os.Args[4], os.Args[6], os.Args[7])
-	} else if err == nil {
-		err = ApplyLandlock(mode, os.Args[3])
+	network, err2 := ParseNetwork(os.Args[3])
+	workspace, command, id, bin := os.Args[4], os.Args[5], "", ""
+	bwrap := len(os.Args) == 9 && os.Args[6] == "bwrap"
+	switch {
+	case err != nil: // the mode is refused as is
+	case err2 != nil:
+		err = err2
+	case !bwrap && len(os.Args) != 6:
+		err = errors.New("sandbox: malformed internal argv")
+	case network == NetworkDeny:
+		err = applyNetworkDeny()
+	}
+	if bwrap {
+		id, bin = os.Args[7], os.Args[8]
 	}
 	if err == nil {
-		shell := osport.Shell(os.Args[4])
+		if bwrap {
+			err = execBwrap(mode, workspace, command, id, bin)
+		} else {
+			err = ApplyLandlock(mode, workspace)
+		}
+	}
+	if err == nil {
+		shell := osport.Shell(command)
 		err = syscall.Exec(shell.Path, shell.Args, os.Environ())
 	}
 	fmt.Fprintln(os.Stderr, "sandbox: cannot start shell:", err)

@@ -6,14 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"io"
+	"math"
 	"os/exec"
 	"slices"
 	"strings"
 	"sync"
-
 	"time"
 
+	"github.com/king-ly01/lyonex/internal/logging"
+	"github.com/king-ly01/lyonex/internal/osport"
 	"github.com/king-ly01/lyonex/internal/permissions"
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
@@ -103,6 +105,69 @@ func (b *boundedBuffer) Output() string {
 
 // --- shell ---
 
+const shellPermissionsSchema = `
+            "sandbox_permissions": {"type":"string", "enum":["use_default","require_escalated"], "default":"use_default", "description":"Assess side effects first. Request require_escalated before execution only when this command needs to run outside the sandbox. Never automatically replay a command."},
+            "justification": {"type":"string", "description":"Required for require_escalated. Explain why, affected paths and side effects without secrets."},`
+
+type shellString string
+
+func (s *shellString) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		return errors.New("expected a string, got null")
+	}
+	return json.Unmarshal(data, (*string)(s))
+}
+
+type ShellRequest struct {
+	Command            string      `json:"command"`
+	TimeoutSeconds     int         `json:"timeout_seconds"`
+	SandboxPermissions shellString `json:"sandbox_permissions"`
+	Justification      shellString `json:"justification"`
+}
+
+func (r ShellRequest) RequiresEscalation() bool { return r.SandboxPermissions == "require_escalated" }
+
+func ParseShellRequest(raw json.RawMessage) (ShellRequest, error) {
+	r := ShellRequest{SandboxPermissions: "use_default"}
+	if err := decodeArgs(raw, &r); err != nil {
+		return ShellRequest{}, err
+	}
+	if strings.ContainsRune(r.Command, 0) {
+		return ShellRequest{}, errors.New("command contains a null byte")
+	}
+	if strings.TrimSpace(r.Command) == "" {
+		return ShellRequest{}, errors.New("command cannot be empty")
+	}
+	if r.RequiresEscalation() {
+		if len(strings.TrimSpace(string(r.Justification))) > 2048 {
+			return ShellRequest{}, errors.New("justification exceeds 2048 bytes")
+		}
+		if strings.TrimSpace(string(r.Justification)) == "" {
+			return ShellRequest{}, errors.New("require_escalated requires a non-empty justification")
+		}
+	} else if r.SandboxPermissions != "use_default" {
+		return ShellRequest{}, errors.New("sandbox_permissions must be use_default or require_escalated")
+	} else if r.Justification != "" {
+		return ShellRequest{}, errors.New("justification requires require_escalated")
+	}
+	return r, nil
+}
+
+func executableShell(raw json.RawMessage, env *Env) (ShellRequest, error) {
+	r, err := ParseShellRequest(raw)
+	if err != nil {
+		return ShellRequest{}, err
+	}
+	if env != nil && env.ApprovedShell != nil {
+		if *env.ApprovedShell != r || env.Sandbox != sandbox.ModeOff {
+			return ShellRequest{}, errors.New("single-command approval mismatch")
+		}
+	} else if r.RequiresEscalation() {
+		return ShellRequest{}, errors.New("single-command approval required")
+	}
+	return r, nil
+}
+
 type ShellTool struct{}
 
 var _ RichTool = (*ShellTool)(nil)
@@ -115,7 +180,7 @@ func (t *ShellTool) Description() string {
 func (t *ShellTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
-		"properties": {
+		"properties": {` + shellPermissionsSchema + `
 			"command": {"type": "string", "description": "Shell command to execute."},
 			"timeout_seconds": {"type": "integer", "description": "Timeout in seconds (default 30, max 300)."}
 		},
@@ -129,15 +194,9 @@ func (t *ShellTool) Execute(ctx context.Context, raw json.RawMessage, env *Env) 
 }
 
 func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *Env) (RichOutput, error) {
-	var args struct {
-		Command        string `json:"command"`
-		TimeoutSeconds int    `json:"timeout_seconds"`
-	}
-	if err := decodeArgs(raw, &args); err != nil {
+	args, err := executableShell(raw, env)
+	if err != nil {
 		return RichOutput{}, err
-	}
-	if strings.TrimSpace(args.Command) == "" {
-		return RichOutput{}, errors.New("command cannot be empty")
 	}
 	timeoutSec := args.TimeoutSeconds
 	if timeoutSec <= 0 {
@@ -179,8 +238,16 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 	cmd.WaitDelay = shellWaitDelay
 
 	outBuf := newBoundedBuffer(maxShellOutputBytes)
-	cmd.Stdout = outBuf
-	cmd.Stderr = outBuf
+	var full *spillBuffer
+	var sink io.Writer = outBuf
+	if env != nil && env.StoreDir != "" {
+		// Keep the whole output as well (bounded by maxSpillBytes) so it can be
+		// spilled before the legacy tail-only cut reaches the model.
+		full = &spillBuffer{}
+		sink = io.MultiWriter(outBuf, full)
+	}
+	cmd.Stdout = sink
+	cmd.Stderr = sink
 
 	if err := cmd.Start(); err != nil {
 		return RichOutput{}, fmt.Errorf("start shell: %w", err)
@@ -204,6 +271,11 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 	}
 
 	output := strings.TrimSpace(outBuf.Output())
+	if full != nil {
+		if result, large := full.summary(env, "shell"); large {
+			output = result
+		}
+	}
 	if timedOut {
 		out := RichOutput{Text: output, IsError: true}
 		if ctx.Err() != nil {
@@ -239,10 +311,11 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 type TaskStatus string
 
 const (
-	TaskRunning TaskStatus = "running"
-	TaskDone    TaskStatus = "done"
-	TaskFailed  TaskStatus = "failed"
-	TaskKilled  TaskStatus = "killed"
+	TaskRunning     TaskStatus = "running"
+	TaskDone        TaskStatus = "done"
+	TaskFailed      TaskStatus = "failed"
+	TaskKilled      TaskStatus = "killed"
+	TaskInterrupted TaskStatus = "interrupted"
 )
 
 type BackgroundTask struct {
@@ -256,25 +329,32 @@ type BackgroundTask struct {
 	ExitCode  int
 	PID       int
 
-	mu     sync.Mutex
-	cmd    *exec.Cmd
-	output *boundedBuffer
+	mu           sync.Mutex
+	cmd          *exec.Cmd
+	output       *boundedBuffer
+	closeJob     func()
+	doneCh       chan struct{}
+	auditWritten *bool
+	audit        FinalAudit
 }
 
 type TaskSnapshot struct {
-	ID        string     `json:"id"`
-	Command   string     `json:"command"`
-	SessionID string     `json:"session_id,omitempty"`
-	WorkDir   string     `json:"work_dir,omitempty"`
-	Status    TaskStatus `json:"status"`
-	ExitCode  int        `json:"exit_code"`
-	PID       int        `json:"pid"`
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   time.Time  `json:"ended_at,omitempty"`
-	Output    string     `json:"output,omitempty"`
+	AuditWritten *bool      `json:"audit_written,omitempty"`
+	ID           string     `json:"id"`
+	Command      string     `json:"command"`
+	SessionID    string     `json:"session_id,omitempty"`
+	WorkDir      string     `json:"work_dir,omitempty"`
+	Status       TaskStatus `json:"status"`
+	ExitCode     int        `json:"exit_code"`
+	PID          int        `json:"pid"`
+	StartedAt    time.Time  `json:"started_at"`
+	EndedAt      time.Time  `json:"ended_at,omitempty"`
+	Output       string     `json:"output,omitempty"`
 }
 
 type TaskManager struct {
+	subOwner  *taskOwner
+	owner     *taskOwner
 	mu        sync.Mutex
 	nextID    int
 	sessionID string
@@ -312,23 +392,6 @@ func (tm *TaskManager) Session() string {
 	return tm.sessionID
 }
 
-// reserve takes a running slot before spawn so concurrent starters cannot exceed MaxBackgroundTasks.
-func (tm *TaskManager) reserve() error {
-	tm.mu.Lock()
-	defer tm.mu.Unlock()
-	if tm.active >= MaxBackgroundTasks {
-		return fmt.Errorf("background task limit reached (%d/%d running); kill one with manage_task and retry", MaxBackgroundTasks, MaxBackgroundTasks)
-	}
-	tm.active++
-	return nil
-}
-
-// releaseLocked gives a running slot back. The caller holds tm.mu, so active equals
-// the number of TaskRunning tasks whenever tm.mu is held.
-func (tm *TaskManager) releaseLocked() {
-	tm.active--
-}
-
 func (tm *TaskManager) StartWithSandbox(workDir, command string, mode sandbox.Mode) (*TaskSnapshot, error) {
 	return tm.StartWithSession(workDir, "", command, mode)
 }
@@ -336,6 +399,10 @@ func (tm *TaskManager) StartWithSandbox(workDir, command string, mode sandbox.Mo
 // StartWithSession spawns command in the background under sessionID, falling
 // back to the session bound with SetSession when sessionID is blank.
 func (tm *TaskManager) StartWithSession(workDir, sessionID, command string, mode sandbox.Mode) (*TaskSnapshot, error) {
+	return tm.start(workDir, sessionID, command, mode, nil)
+}
+
+func (tm *TaskManager) start(workDir, sessionID, command string, mode sandbox.Mode, audit FinalAudit) (*TaskSnapshot, error) {
 	mode, err := sandbox.ParseMode(string(mode))
 	if err != nil {
 		return nil, err
@@ -348,24 +415,23 @@ func (tm *TaskManager) StartWithSession(workDir, sessionID, command string, mode
 		return nil, err
 	}
 	cmd.WaitDelay = shellWaitDelay
-	if err := tm.reserve(); err != nil {
-		return nil, err
-	}
 	outBuf := newBoundedBuffer(maxShellOutputBytes)
 	cmd.Stdout = outBuf
 	cmd.Stderr = outBuf
 
-	if err := cmd.Start(); err != nil {
-		tm.mu.Lock()
-		tm.releaseLocked()
-		tm.mu.Unlock()
-		return nil, err
-	}
-
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
+	if tm.active >= MaxBackgroundTasks {
+		return nil, fmt.Errorf("background task limit reached (%d/%d running); kill one with manage_task and retry", MaxBackgroundTasks, MaxBackgroundTasks)
+	}
 	if sessionID == "" {
 		sessionID = tm.sessionID
+	}
+	if tm.owner != nil && sessionID != tm.owner.session {
+		return nil, errors.New("background session changed")
+	}
+	if tm.nextID >= math.MaxInt-1 {
+		return nil, errors.New("background task IDs exhausted")
 	}
 	tm.nextID++
 	id := fmt.Sprintf("task-%d", tm.nextID)
@@ -376,12 +442,24 @@ func (tm *TaskManager) StartWithSession(workDir, sessionID, command string, mode
 		SessionID: sessionID,
 		StartedAt: time.Now().UTC(),
 		Status:    TaskRunning,
-		PID:       cmd.Process.Pid,
-		cmd:       cmd,
-		output:    outBuf,
+		doneCh:    make(chan struct{}), audit: audit,
+		cmd:    cmd,
+		output: outBuf,
 	}
 	tm.tasks[id] = bt
 	tm.order = append(tm.order, id)
+	if err := tm.saveLocked(); err != nil {
+		delete(tm.tasks, id)
+		tm.order = tm.order[:len(tm.order)-1]
+		return nil, err
+	}
+	tm.active++
+	bt.closeJob, err = sandbox.StartBackground(cmd)
+	if err != nil {
+		tm.finishLocked(bt, TaskFailed, -1, "start")
+		return nil, err
+	}
+	bt.PID = cmd.Process.Pid
 	go tm.wait(bt)
 
 	snap := bt.snapshot(false)
@@ -391,34 +469,45 @@ func (tm *TaskManager) StartWithSession(workDir, sessionID, command string, mode
 // wait records how a started task ended. Kill may have claimed the transition already.
 func (tm *TaskManager) wait(bt *BackgroundTask) {
 	err := bt.cmd.Wait()
+	if bt.closeJob != nil {
+		bt.closeJob()
+	}
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
-	bt.mu.Lock()
-	if bt.Status != TaskKilled {
-		bt.EndedAt = time.Now().UTC()
-		tm.releaseLocked()
-		if err != nil {
-			bt.Status = TaskFailed
-			var exitErr *exec.ExitError
-			if errors.As(err, &exitErr) {
-				bt.ExitCode = exitErr.ExitCode()
-			} else {
-				bt.ExitCode = 1
-			}
-		} else {
-			bt.Status = TaskDone
-			bt.ExitCode = 0
+	status, code := TaskDone, 0
+	if err != nil {
+		status = TaskFailed
+		if bt.cmd.ProcessState != nil {
+			code = bt.cmd.ProcessState.ExitCode()
+		}
+		if code == 0 {
+			code = 1
 		}
 	}
-	bt.mu.Unlock()
+	tm.finishLocked(bt, status, code, "monitor")
+}
+
+func (tm *TaskManager) finishLocked(bt *BackgroundTask, status TaskStatus, code int, origin string) {
+	if bt.Status != TaskRunning {
+		return
+	}
+	bt.mu.Lock()
+	bt.Status = status
+	bt.ExitCode = code
+	bt.EndedAt = time.Now().UTC()
+	tm.active--
 	tm.pruneCompletedLocked()
+	if err := tm.saveLocked(); err != nil {
+		logging.Error("background.persist_failed")
+	}
+	defer bt.mu.Unlock()
+	bt.writeFinal(bt.audit, origin)
+	close(bt.doneCh)
 }
 
 // pruneCompletedLocked drops finished tasks beyond MaxCompletedBackgroundTasks,
 // least recently finished first, so a long-running task that started before the
-// kept ones still survives its own completion. The caller holds tm.mu and no
-// bt.mu, so the tm.mu before bt.mu lock order holds and only one bt.mu is taken
-// at a time.
+// kept ones still survives its own completion. All transitions hold tm.mu.
 func (tm *TaskManager) pruneCompletedLocked() {
 	type finishedTask struct {
 		id      string
@@ -430,9 +519,7 @@ func (tm *TaskManager) pruneCompletedLocked() {
 		if bt == nil {
 			continue
 		}
-		bt.mu.Lock()
 		endedAt, running := bt.EndedAt, bt.Status == TaskRunning
-		bt.mu.Unlock()
 		if !running {
 			finished = append(finished, finishedTask{id, endedAt})
 		}
@@ -453,17 +540,18 @@ func (bt *BackgroundTask) snapshot(includeOutput bool) TaskSnapshot {
 	bt.mu.Lock()
 	defer bt.mu.Unlock()
 	s := TaskSnapshot{
-		ID:        bt.ID,
-		Command:   bt.Command,
-		SessionID: bt.SessionID,
-		WorkDir:   bt.WorkDir,
-		Status:    bt.Status,
-		ExitCode:  bt.ExitCode,
-		PID:       bt.PID,
-		StartedAt: bt.StartedAt,
-		EndedAt:   bt.EndedAt,
+		AuditWritten: bt.auditWritten,
+		ID:           bt.ID,
+		Command:      bt.Command,
+		SessionID:    bt.SessionID,
+		WorkDir:      bt.WorkDir,
+		Status:       bt.Status,
+		ExitCode:     bt.ExitCode,
+		PID:          bt.PID,
+		StartedAt:    bt.StartedAt,
+		EndedAt:      bt.EndedAt,
 	}
-	if includeOutput {
+	if includeOutput && bt.output != nil {
 		s.Output = bt.output.Output()
 	}
 	return s
@@ -499,35 +587,48 @@ func (tm *TaskManager) Status(id string) (*TaskSnapshot, error) {
 }
 
 func (tm *TaskManager) Kill(id string) error {
+	_, err := tm.stop(id, "kill")
+	return err
+}
+
+func (tm *TaskManager) stop(id, origin string) (TaskSnapshot, error) {
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	bt, ok := tm.tasks[id]
 	if !ok {
-		return fmt.Errorf("task %q not found", id)
+		return TaskSnapshot{}, fmt.Errorf("task %q not found", id)
 	}
-	bt.mu.Lock()
-	wasRunning := bt.Status == TaskRunning
-	if wasRunning {
-		bt.Status = TaskKilled
-		bt.EndedAt = time.Now().UTC()
-		tm.releaseLocked()
-		if bt.PID > 0 {
+	tm.stopLocked(bt, origin)
+	return bt.snapshot(false), nil
+}
+
+func (tm *TaskManager) stopLocked(bt *BackgroundTask, origin string) {
+	if bt.Status == TaskRunning {
+		if bt.closeJob != nil {
+			bt.closeJob()
+		} else if bt.PID > 0 {
 			_ = osport.Kill(bt.PID)
 		}
+		tm.finishLocked(bt, TaskKilled, 0, origin)
 	}
-	bt.mu.Unlock()
-	if wasRunning {
-		tm.pruneCompletedLocked()
-	}
-	return nil
 }
 
 func (tm *TaskManager) KillAll() {
 	defer tm.cleanupTemps()
 	for _, s := range tm.List() {
 		if s.Status == TaskRunning {
-			_ = tm.Kill(s.ID)
+			_, _ = tm.stop(s.ID, "clear")
 		}
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tm.subOwner != nil {
+		tm.subOwner.close()
+		tm.subOwner = nil
+	}
+	if tm.owner != nil && tm.active == 0 {
+		tm.owner.close()
+		tm.owner = nil
 	}
 }
 
@@ -543,7 +644,7 @@ func (t *BackgroundRunTool) Description() string {
 func (t *BackgroundRunTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
-		"properties": {
+		"properties": {` + shellPermissionsSchema + `
 			"command": {"type": "string", "description": "Shell command to run in the background."}
 		},
 		"required": ["command"]
@@ -551,14 +652,9 @@ func (t *BackgroundRunTool) Parameters() json.RawMessage {
 }
 
 func (t *BackgroundRunTool) Execute(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
-	var args struct {
-		Command string `json:"command"`
-	}
-	if err := decodeArgs(raw, &args); err != nil {
+	args, err := executableShell(raw, env)
+	if err != nil {
 		return "", err
-	}
-	if strings.TrimSpace(args.Command) == "" {
-		return "", errors.New("command cannot be empty")
 	}
 	if env == nil || env.Tasks == nil {
 		return "", errors.New("task manager not initialized")
@@ -567,7 +663,10 @@ func (t *BackgroundRunTool) Execute(ctx context.Context, raw json.RawMessage, en
 	if env.Sandbox != "" {
 		sbMode = env.Sandbox
 	}
-	snap, err := env.Tasks.StartWithSession(env.Workspace, env.SessionID, args.Command, sbMode)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	snap, err := env.Tasks.start(env.Workspace, env.SessionID, args.Command, sbMode, env.FinalAudit)
 	if err != nil {
 		return "", err
 	}
@@ -581,24 +680,24 @@ type ManageTaskTool struct{}
 func (t *ManageTaskTool) Name() string                       { return "manage_task" }
 func (t *ManageTaskTool) Capability() permissions.Capability { return permissions.CapShell }
 func (t *ManageTaskTool) Description() string {
-	return "Manage background tasks: list all tasks, inspect status/output of a task, or kill a running task."
+	return "List, inspect, wait for, kill or clear background tasks. Verify stopped tasks with file checks. Exit code alone is not business verification."
 }
 func (t *ManageTaskTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
-			"action": {"type": "string", "enum": ["list", "status", "kill"], "description": "Action to perform."},
-			"task_id": {"type": "string", "description": "Task ID (required for status and kill)."}
+			"action": {"type": "string", "enum": ["list", "status", "kill","clear","wait","verify","subagents"]},
+   "timeout_secs":{"type":"integer","default":10,"maximum":60},
+   "path":{"type":"string"},"sha256":{"type":"string"},
+   "checks":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["exit_code","non_empty","file_size","file_exists","sha256","regex","json_field"]},"path":{"type":"string"},"expected":{},"pattern":{"type":"string"},"min_bytes":{"type":"integer"},"max_bytes":{"type":"integer"},"pointer":{"type":"string"},"exists":{"type":"boolean"},"equals":{}}}},
+			"task_id": {"type": "string"}
 		},
 		"required": ["action"]
 	}`)
 }
 
 func (t *ManageTaskTool) Execute(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
-	var args struct {
-		Action string `json:"action"`
-		TaskID string `json:"task_id"`
-	}
+	var args ManageArgs
 	if err := decodeArgs(raw, &args); err != nil {
 		return "", err
 	}
@@ -607,6 +706,22 @@ func (t *ManageTaskTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	}
 
 	switch args.Action {
+	case "subagents":
+		return env.Tasks.listSubagents(env.SessionID)
+	case "verify":
+		return args.verify(env)
+	case "wait":
+		seconds := args.TimeoutSecs
+		if seconds <= 0 {
+			seconds = 10
+		}
+		s, err := env.Tasks.Wait(ctx, args.TaskID, time.Duration(min(seconds, 60))*time.Second)
+		if err != nil {
+			return "", err
+		}
+		return taskReply(s, s.Status == TaskRunning)
+	case "clear":
+		return env.Tasks.clear(args.TaskID)
 	case "list":
 		list := env.Tasks.List()
 		if len(list) == 0 {
@@ -625,6 +740,9 @@ func (t *ManageTaskTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		if err != nil {
 			return "", err
 		}
+		if s.Status == TaskInterrupted || (s.AuditWritten != nil && !*s.AuditWritten) {
+			return taskReply(s, false)
+		}
 		out := strings.TrimSpace(s.Output)
 		if out == "" {
 			out = "(no output yet)"
@@ -634,11 +752,85 @@ func (t *ManageTaskTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		if args.TaskID == "" {
 			return "", errors.New("task_id is required for kill")
 		}
-		if err := env.Tasks.Kill(args.TaskID); err != nil {
+		s, err := env.Tasks.stop(args.TaskID, "kill")
+		if err != nil {
 			return "", err
+		}
+		if s.AuditWritten != nil && !*s.AuditWritten {
+			return taskReply(&s, false)
 		}
 		return fmt.Sprintf("killed %s", args.TaskID), nil
 	default:
-		return "", fmt.Errorf("unknown action %q (expected list, status, or kill)", args.Action)
+		return "", fmt.Errorf("unknown action %q", args.Action)
 	}
+}
+
+func taskReply(s *TaskSnapshot, timedOut bool) (string, error) {
+	result := map[string]any{"task_id": s.ID, "status": s.Status, "exit_code": s.processCode(), "timed_out": timedOut}
+	if s.Status == TaskInterrupted {
+		result["finished_at"] = nil
+	}
+	if s.AuditWritten != nil {
+		result["audit_written"] = *s.AuditWritten
+	}
+	b, err := json.Marshal(result)
+	return string(b), err
+}
+
+func (s TaskSnapshot) processCode() *int {
+	if s.Status != TaskDone && s.Status != TaskFailed {
+		return nil
+	}
+	return &s.ExitCode
+}
+
+func (tm *TaskManager) Wait(ctx context.Context, id string, timeout time.Duration) (*TaskSnapshot, error) {
+	tm.mu.Lock()
+	bt := tm.tasks[id]
+	tm.mu.Unlock()
+	if bt == nil {
+		return nil, fmt.Errorf("task %q not found", id)
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-bt.doneCh:
+	case <-timer.C:
+	}
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	s := bt.snapshot(false)
+	return &s, nil
+}
+
+func (tm *TaskManager) clear(id string) (string, error) {
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if id != "" && tm.tasks[id] == nil {
+		return "", errors.New("task not found")
+	}
+	ok := true
+	for _, key := range slices.Clone(tm.order) {
+		bt := tm.tasks[key]
+		if bt == nil || id != "" && key != id {
+			continue
+		}
+		tm.stopLocked(bt, "clear")
+		if bt.auditWritten != nil && !*bt.auditWritten {
+			ok = false
+		}
+	}
+	tm.order = slices.DeleteFunc(tm.order, func(k string) bool {
+		if id != "" && k != id {
+			return false
+		}
+		delete(tm.tasks, k)
+		return true
+	})
+	if err := tm.saveLocked(); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf(`{"status":"cleared","audit_written":%t}`, ok), nil
 }

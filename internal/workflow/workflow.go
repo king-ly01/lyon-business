@@ -226,7 +226,29 @@ func TopologicalWaves(spec Spec) ([][]string, error) {
 	return waves, nil
 }
 
+// validRunID accepts the identifiers Lyonex generates (`wf-<unix-ms>`) and simple
+// test names: letters, digits, `-` and `_`, nothing that could name a path outside
+// the runs directory.
+func validRunID(runID string) bool {
+	if runID == "" || len(runID) > 128 {
+		return false
+	}
+	for _, r := range runID {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+			return false
+		}
+	}
+	return true
+}
+
+func errInvalidRunID(runID string) error {
+	return fmt.Errorf("invalid workflow run id %q", runID)
+}
+
 func SaveRun(dir string, st RunState) error {
+	if !validRunID(st.RunID) {
+		return errInvalidRunID(st.RunID)
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -242,6 +264,9 @@ func SaveRun(dir string, st RunState) error {
 }
 
 func LoadRun(dir, runID string) (RunState, error) {
+	if !validRunID(runID) {
+		return RunState{}, errInvalidRunID(runID)
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, runID+".json"))
 	if err != nil {
 		return RunState{}, err
@@ -249,6 +274,9 @@ func LoadRun(dir, runID string) (RunState, error) {
 	var st RunState
 	if err := json.Unmarshal(raw, &st); err != nil {
 		return RunState{}, err
+	}
+	if st.RunID != runID {
+		return RunState{}, errInvalidRunID(runID)
 	}
 	if st.Nodes == nil {
 		st.Nodes = map[string]NodeRunState{}
@@ -267,6 +295,9 @@ func ListRuns(dir string) []RunState {
 			continue
 		}
 		id := strings.TrimSuffix(e.Name(), ".json")
+		if !validRunID(id) {
+			continue
+		}
 		if r, err := LoadRun(dir, id); err == nil {
 			runs = append(runs, r)
 		}
@@ -275,22 +306,31 @@ func ListRuns(dir string) []RunState {
 	return runs
 }
 
+// CheckApprove reports whether nodeID of st can be approved from expectedCwd,
+// without changing st. ApproveNode applies the same check before it writes.
+func CheckApprove(st RunState, nodeID, expectedCwd string) error {
+	if err := st.CheckWorkspace(expectedCwd); err != nil {
+		return err
+	}
+	entry, ok := st.Nodes[nodeID]
+	if !ok {
+		return fmt.Errorf("workflow node %q not found in run %q", nodeID, st.RunID)
+	}
+	if entry.Status != StatusAwaitingApproval {
+		return fmt.Errorf("workflow node %q is not awaiting approval (status: %s)", nodeID, entry.Status)
+	}
+	return nil
+}
+
 func ApproveNode(dir, runID, nodeID, expectedCwd string) (RunState, error) {
 	st, err := LoadRun(dir, runID)
 	if err != nil {
 		return RunState{}, err
 	}
-	wantWS := canonicalWS(expectedCwd)
-	if st.Workspace != "" && canonicalWS(st.Workspace) != wantWS {
-		return RunState{}, fmt.Errorf("workflow %q belongs to workspace %q; refusing cross-workspace approve from %q", runID, st.Workspace, wantWS)
+	if err := CheckApprove(st, nodeID, expectedCwd); err != nil {
+		return RunState{}, err
 	}
-	entry, ok := st.Nodes[nodeID]
-	if !ok {
-		return RunState{}, fmt.Errorf("workflow node %q not found in run %q", nodeID, runID)
-	}
-	if entry.Status != StatusAwaitingApproval {
-		return RunState{}, fmt.Errorf("workflow node %q is not awaiting approval (status: %s)", nodeID, entry.Status)
-	}
+	entry := st.Nodes[nodeID]
 	entry.Status = StatusCompleted
 	entry.Output = "approved"
 	st.Nodes[nodeID] = entry
@@ -299,6 +339,47 @@ func ApproveNode(dir, runID, nodeID, expectedCwd string) (RunState, error) {
 		return RunState{}, err
 	}
 	return st, nil
+}
+
+func (st RunState) CheckWorkspace(cwd string) error {
+	if st.Workspace != "" && canonicalWS(st.Workspace) != canonicalWS(cwd) {
+		return fmt.Errorf("workflow %q belongs to workspace %q; refusing cross-workspace resume from %q", st.RunID, st.Workspace, cwd)
+	}
+	return nil
+}
+
+// RunnableShellNodes lists the shell nodes the next execution of st may run, in
+// execution order. A wave that holds an approval node halts the run, so nothing
+// behind the first gate that has not completed can run yet. assumeApproved names
+// a gate the caller is about to approve, which lifts that halt for this call.
+func RunnableShellNodes(st RunState, assumeApproved string) ([]Node, error) {
+	waves, err := TopologicalWaves(st.Spec)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]Node, len(st.Spec.Nodes))
+	for _, n := range st.Spec.Nodes {
+		byID[n.ID] = n
+	}
+	var pending []Node
+	for _, wave := range waves {
+		gate := false
+		for _, id := range wave {
+			if id == assumeApproved || st.Nodes[id].Status == StatusCompleted {
+				continue
+			}
+			n := byID[id]
+			if kind, _ := parseNodeKind(string(n.Kind)); kind == KindApproval || kind == KindAgent {
+				gate = true
+			} else if kind == KindShell {
+				pending = append(pending, n)
+			}
+		}
+		if gate {
+			break
+		}
+	}
+	return pending, nil
 }
 
 func depEnvKey(dep string) string {
@@ -322,6 +403,25 @@ func ExecuteOrResume(dir, runID string, spec Spec, cwd string, mode sandbox.Mode
 // sandbox.BuildShellCommand, enforcing bounded concurrency, per-node timeouts, and
 // per-node atomic persistence.
 func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sandbox.Mode, runner AgentRunner) (RunState, error) {
+	state, err := LoadRun(dir, runID)
+	if err != nil && !os.IsNotExist(err) {
+		return RunState{}, err
+	}
+	state.Spec = spec
+	return executeSnapshot(dir, runID, state, cwd, mode, runner, "", nil)
+}
+
+// Use the reviewed snapshot throughout. Reloading after approval could substitute another command.
+func ExecuteReviewed(dir, runID string, state RunState, cwd string, mode sandbox.Mode, gate string, check func(Node) error) (RunState, error) {
+	return executeSnapshot(dir, runID, state, cwd, mode, nil, gate, check)
+}
+
+func executeSnapshot(dir, runID string, state RunState, cwd string, mode sandbox.Mode, runner AgentRunner, gate string, check func(Node) error) (RunState, error) {
+	spec := state.Spec
+
+	if !validRunID(runID) || (state.RunID != "" && state.RunID != runID) {
+		return RunState{}, errInvalidRunID(runID)
+	}
 	waves, err := TopologicalWaves(spec)
 	if err != nil {
 		return RunState{}, err
@@ -342,8 +442,7 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 	for _, n := range spec.Nodes {
 		nodeMap[n.ID] = n
 	}
-	state, err := LoadRun(dir, runID)
-	if err != nil {
+	if state.RunID == "" {
 		state = RunState{
 			RunID:       runID,
 			Name:        spec.Name,
@@ -363,13 +462,26 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 		effectiveMode = sandbox.Stricter(parsedMode, state.SandboxMode)
 	}
 	state.SandboxMode = effectiveMode
-	wantWS := canonicalWS(cwd)
+	if err := state.CheckWorkspace(cwd); err != nil {
+		return RunState{}, err
+	}
 	if state.Workspace == "" {
-		state.Workspace = wantWS
-	} else if canonicalWS(state.Workspace) != wantWS {
-		return RunState{}, fmt.Errorf("workflow %q belongs to workspace %q; refusing cross-workspace resume from %q", runID, state.Workspace, wantWS)
+		state.Workspace = canonicalWS(cwd)
 	}
 
+	if gate != "" {
+		if err := CheckApprove(state, gate, cwd); err != nil {
+			return RunState{}, err
+		}
+		entry := state.Nodes[gate]
+		entry.Status = StatusCompleted
+		entry.Output = "approved"
+		state.Nodes[gate] = entry
+		state.UpdatedMS = time.Now().UnixMilli()
+		if err := SaveRun(dir, state); err != nil {
+			return RunState{}, err
+		}
+	}
 	var mu sync.Mutex
 	for _, wave := range waves {
 		var toRun []Node
@@ -442,6 +554,12 @@ func ExecuteOrResumeWithRunner(dir, runID string, spec Spec, cwd string, mode sa
 						}
 					}
 				default:
+					if check != nil {
+						if err := check(n); err != nil {
+							st = NodeRunState{Status: StatusFailed, Output: err.Error()}
+							break
+						}
+					}
 					timeoutSecs := n.TimeoutSecs
 					if timeoutSecs <= 0 {
 						timeoutSecs = defaultTimeoutSecs

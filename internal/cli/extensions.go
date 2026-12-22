@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -22,7 +22,9 @@ import (
 	"github.com/king-ly01/lyonex/internal/i18n"
 	"github.com/king-ly01/lyonex/internal/mcp"
 	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyonex/internal/permissions"
 	"github.com/king-ly01/lyonex/internal/plugins"
+	"github.com/king-ly01/lyonex/internal/sandbox"
 	"github.com/king-ly01/lyonex/internal/skills"
 	"github.com/king-ly01/lyonex/internal/tools"
 	"github.com/king-ly01/lyonex/internal/ui"
@@ -726,25 +728,58 @@ func (a *app) cmdWorkflow(arg string) error {
 		if rest == "" {
 			return errors.New("usage: /workflow run <spec.json>")
 		}
-		full := rest
-		if !filepath.IsAbs(full) {
-			full = filepath.Join(a.workspace, full)
+		// A spec is data, not a trusted path: it may only be read from the workspace.
+		full, err := tools.ResolveSafePath(a.workspace, rest)
+		if err != nil {
+			return fmt.Errorf("workflow spec: %w", err)
 		}
-		raw, err := os.ReadFile(full)
+		if a.perms == nil {
+			return errors.New("workflow policy unavailable")
+		}
+		read, _ := a.perms.Evaluate(permissions.CapRead)
+		restriction, mandatory, err := a.perms.EvaluateFile("read_file", []string{full})
 		if err != nil {
 			return err
+		}
+		read = permissions.StricterDecision(read, restriction)
+		if read == permissions.Deny {
+			return errors.New("workflow spec read denied")
+		}
+		if read == permissions.Ask {
+			if !a.localWorkflowTerminal() {
+				return errors.New("workflow spec requires local read approval")
+			}
+			mode := ui.StandardApproval
+			if mandatory {
+				mode = ui.OnceOnly
+			}
+			choice, err := a.term.SelectLocalApproval(context.Background(), "read_file", permissions.CapRead, fmt.Sprintf("%q", full), a.lang, mode)
+			if err != nil || (choice != 0 && (mandatory || choice != 1)) {
+				return errors.New("workflow spec read declined")
+			}
+			current, required, err := a.perms.EvaluateFile("read_file", []string{full})
+			if err != nil || current == permissions.Deny || (required && choice != 0) {
+				return errors.New("workflow spec read authorization changed")
+			}
+			if choice == 1 {
+				a.perms.GrantSession(permissions.CapRead, "read_file")
+			}
+		}
+		file, err := tools.OpenReadNoFollow(full)
+		if err != nil {
+			return err
+		}
+		defer file.Close()
+		raw, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
+		if err != nil || len(raw) > 1<<20 {
+			return errors.New("workflow spec unreadable or larger than 1 MiB")
 		}
 		var spec workflow.Spec
 		if err := json.Unmarshal(raw, &spec); err != nil {
 			return err
 		}
 		runID := fmt.Sprintf("wf-%d", time.Now().UnixMilli())
-		st, err := workflow.ExecuteOrResume(dir, runID, spec, a.workspace, a.perms.EffectiveSandbox())
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(a.stdout, workflow.FormatRun(st))
-		return nil
+		return a.executeWorkflow(dir, runID, workflow.RunState{Spec: spec}, "")
 	case "resume":
 		if rest == "" {
 			return errors.New("usage: /workflow resume <run_id>")
@@ -753,28 +788,111 @@ func (a *app) cmdWorkflow(arg string) error {
 		if err != nil {
 			return err
 		}
-		st, err := workflow.ExecuteOrResume(dir, rest, existing.Spec, a.workspace, a.perms.EffectiveSandbox())
-		if err != nil {
-			return err
-		}
-		fmt.Fprintln(a.stdout, workflow.FormatRun(st))
-		return nil
+		return a.executeWorkflow(dir, rest, existing, "")
 	case "approve":
 		ap := strings.Fields(rest)
 		if len(ap) < 2 {
 			return errors.New("usage: /workflow approve <run_id> <node_id>")
 		}
-		approved, err := workflow.ApproveNode(dir, ap[0], ap[1], a.workspace)
+		existing, err := workflow.LoadRun(dir, ap[0])
 		if err != nil {
 			return err
 		}
-		st, err := workflow.ExecuteOrResume(dir, ap[0], approved.Spec, a.workspace, a.perms.EffectiveSandbox())
-		if err != nil {
+		if err := workflow.CheckApprove(existing, ap[1], a.workspace); err != nil {
 			return err
 		}
-		fmt.Fprintln(a.stdout, workflow.FormatRun(st))
-		return nil
+		return a.executeWorkflow(dir, ap[0], existing, ap[1])
 	default:
 		return errors.New("usage: /workflow [list | run <spec.json> | resume <run_id> | approve <run_id> <node_id>]")
 	}
+}
+
+func (a *app) executeWorkflow(dir, runID string, st workflow.RunState, approveNode string) error {
+	if a.perms == nil {
+		return errors.New("workflow policy unavailable")
+	}
+	decision, plan := a.perms.Evaluate(permissions.CapShell)
+	mode := a.perms.EffectiveSandbox()
+	if plan || decision == permissions.Deny || mode == sandbox.ModeReadOnly || st.SandboxMode == sandbox.ModeReadOnly {
+		return errors.New("workflow execution denied by policy")
+	}
+	if err := st.CheckWorkspace(a.workspace); err != nil {
+		return err
+	}
+	pending, err := workflow.RunnableShellNodes(st, approveNode)
+	if err != nil {
+		return err
+	}
+	for _, node := range pending {
+		if d, _, err := a.perms.EvaluateCommand("shell", node.Command); err != nil || d == permissions.Deny {
+			return fmt.Errorf("workflow node %q denied by command policy", node.ID)
+		}
+	}
+	force := len(pending) > 0 && a.localWorkflowTerminal() && a.perms.TakeShellPrompt()
+	approved := make(map[string]bool)
+	for i, node := range pending {
+		d, required, err := a.perms.EvaluateCommand("shell", node.Command)
+		if err != nil || d == permissions.Deny {
+			return errors.New("workflow command policy changed")
+		}
+		required = required || (force && i == 0)
+		if d == permissions.Allow && !required {
+			continue
+		}
+		if !a.localWorkflowTerminal() {
+			return errors.New("workflow needs local approval")
+		}
+		choice, err := a.confirmWorkflowShell(node, required)
+		if err != nil {
+			return err
+		}
+		if choice == 1 && !required {
+			if now, ask, err := a.perms.EvaluateCommand("shell", node.Command); err != nil || now == permissions.Deny || ask {
+				return errors.New("workflow command policy changed")
+			}
+			a.perms.GrantSession(permissions.CapShell, "shell")
+			continue
+		}
+		if choice != 0 {
+			return fmt.Errorf("workflow node %q was not approved; nothing ran", node.ID)
+		}
+		approved[node.ID] = true
+	}
+	check := func(node workflow.Node) error {
+		d, _, err := a.perms.EvaluateCommand("shell", node.Command)
+		if err != nil || d == permissions.Deny || (d == permissions.Ask && !approved[node.ID]) || a.perms.EffectiveSandbox() != mode {
+			return errors.New("workflow policy changed; node blocked")
+		}
+		return nil
+	}
+	for _, node := range pending {
+		if err := check(node); err != nil {
+			return err
+		}
+	}
+	st, err = workflow.ExecuteReviewed(dir, runID, st, a.workspace, mode, approveNode, check)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(a.stdout, workflow.FormatRun(st))
+	return nil
+}
+
+func (a *app) localWorkflowTerminal() bool {
+	return a.term != nil && a.term.TTY() && a.engine != nil && !a.engine.ReadOnlyHistory && a.engine.DelegateDepth == 0 && a.shareClient == nil
+}
+
+// confirmWorkflowShell shows the node's complete command and asks for it the way
+// the shell tool is asked for: 0 allow once, 1 allow for this session, 2 deny.
+func (a *app) confirmWorkflowShell(node workflow.Node, required bool) (int, error) {
+	if a.toolDisplay(node.Command) == "[redacted]" {
+		return 2, errors.New("cannot approve a redacted workflow command; use an environment variable for secrets")
+	}
+	command := fmt.Sprintf("%q", node.Command)
+	fmt.Fprintf(a.stdout, "Workflow node %q requests shell:\n  %s\n", node.ID, command)
+	mode := ui.StandardApproval
+	if required {
+		mode = ui.OnceOnly
+	}
+	return a.term.SelectLocalApproval(context.Background(), "shell", permissions.CapShell, command, a.lang, mode)
 }

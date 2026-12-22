@@ -238,7 +238,9 @@ func TestBuildShellCommandAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildShellCommand(\"\") error = %v", err)
 	}
-	if len(cmdDefault.Args) < 5 || cmdDefault.Args[1] != InternalExecFlag || cmdDefault.Args[2] != string(ModeWorkspaceWrite) {
+	// exe __sandbox-exec <mode> <network> <workspace> <command>
+	if len(cmdDefault.Args) != 6 || cmdDefault.Args[1] != InternalExecFlag || cmdDefault.Args[2] != string(ModeWorkspaceWrite) ||
+		cmdDefault.Args[3] != "allow" || cmdDefault.Args[4] != ws || cmdDefault.Args[5] != "echo hi" {
 		t.Fatalf("unexpected default args: %v", cmdDefault.Args)
 	}
 

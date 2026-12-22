@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -66,10 +67,15 @@ func loadTrustLocked() ([]string, error) {
 // that cannot be canonicalized are dropped, and the result is sorted and unique.
 // A missing file is an empty list.
 func loadTrustFromPath(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
+	f, err := openPolicyFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return []string{}, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, err
 	}
@@ -94,14 +100,15 @@ func loadTrustFromPath(path string) ([]string, error) {
 	return out, nil
 }
 
-// saveTrustToPathUnlocked writes the trusted list with 0600 permissions.
+// saveTrustToPathUnlocked writes the trusted list as a file only its owner may read or
+// change, 0600 where mode bits exist.
 // Callers must hold trustMu and config.WithTargetLock(path, ...).
 func saveTrustToPathUnlocked(path string, workspaces []string) error {
 	data, err := json.MarshalIndent(trustFile{Workspaces: workspaces}, "", "  ")
 	if err != nil {
 		return err
 	}
-	return config.WriteFileSecureUnlocked(path, append(data, '\n'))
+	return writePrivateFile(path, append(data, '\n'))
 }
 
 func updateTrust(workspace string, mutate func(list []string, canonical string) ([]string, bool)) error {

@@ -1,0 +1,246 @@
+package sandbox
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+func TestMain(m *testing.M) {
+	DispatchTrialWorker()
+	os.Exit(m.Run())
+}
+
+func TestApplyWorkerHandshake(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := t.TempDir()
+	t.Setenv(NetworkEnv, "deny")
+	for _, approve := range []byte{0, 1} {
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, exe, applyFlag, `echo stdout & echo stderr 1>&2 & echo hello>out.txt`)
+		cmd.Dir = ws
+		var diag bytes.Buffer
+		cmd.Stderr = &diag
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		var ready [len("snapshot ready v4\n")]byte
+		if _, err := io.ReadFull(out, ready[:]); err != nil || string(ready[:]) != "snapshot ready v4\n" {
+			in.Close()
+			cmd.Wait()
+			t.Fatalf("handshake: %q %v %s", ready, err, diag.String())
+		}
+		_, writeErr := in.Write([]byte{approve})
+		in.Close()
+		wire, readErr := io.ReadAll(out)
+		waitErr := cmd.Wait()
+		if err := errors.Join(writeErr, readErr); err != nil {
+			t.Fatal(err)
+		}
+		if approve == 0 {
+			if cmd.ProcessState.ExitCode() != 126 || len(wire) != 0 || !strings.Contains(diag.String(), "cancelled before launch") {
+				t.Fatalf("rejected: %x %v %s", wire, waitErr, diag.String())
+			}
+			continue
+		}
+		if waitErr != nil || len(wire) < 12 || binary.LittleEndian.Uint32(wire) != 0 {
+			t.Fatalf("worker: %x %v %s", wire, waitErr, diag.String())
+		}
+		end := 8 + int(binary.LittleEndian.Uint32(wire[4:]))
+		if end+11 > len(wire) || !bytes.Contains(wire[8:end], []byte(`"op":"create","path":"out.txt"`)) || string(wire[end:end+7]) != "hello\r\n" {
+			t.Fatalf("bad diff: %q", wire)
+		}
+		output := wire[end+11:]
+		if int(binary.LittleEndian.Uint32(wire[end+7:])) != len(output) || !bytes.Contains(output, []byte("stdout")) || !bytes.Contains(output, []byte("stderr")) {
+			t.Fatalf("bad combined output: %q", wire)
+		}
+		if _, err := os.Stat(filepath.Join(ws, "out.txt")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("workspace changed: %v", err)
+		}
+	}
+}
+
+func TestApplyWorkerSubdirModifyAndDelete(t *testing.T) {
+	ws := t.TempDir()
+	if err := os.Mkdir(filepath.Join(ws, "sub"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"keep.txt", "obsolete.txt"} {
+		if err := os.WriteFile(filepath.Join(ws, name), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(NetworkEnv, "deny")
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, applyFlag, `echo QA42_NEW>sub\new.txt&echo QA42_CHANGED>keep.txt&powershell -NoProfile -Command [IO.File]::Delete([IO.Path]::Combine([Environment]::CurrentDirectory,'obsolete.txt'))`)
+	cmd.Dir = ws
+	cmd.Stdin = bytes.NewReader([]byte{1})
+	var diag bytes.Buffer
+	cmd.Stderr = &diag
+	data, err := cmd.Output()
+	wire, ready := bytes.CutPrefix(data, []byte("snapshot ready v4\n"))
+	if err != nil || !ready || len(wire) < 12 || binary.LittleEndian.Uint32(wire) != 0 {
+		t.Fatalf("apply worker: %v %s %q", err, diag.String(), data)
+	}
+	end := 8 + int(binary.LittleEndian.Uint32(wire[4:]))
+	var manifest struct{ Ops []applyOp }
+	if end > len(wire)-4 || json.Unmarshal(wire[8:end], &manifest) != nil || len(manifest.Ops) != 3 {
+		t.Fatalf("invalid diff: %q", wire)
+	}
+	for i, want := range []string{"modify keep.txt", "delete obsolete.txt", "create sub/new.txt"} {
+		op := manifest.Ops[i]
+		if op.Op+" "+op.Path != want {
+			t.Fatalf("want %s, got %+v", want, op)
+		}
+	}
+	if !bytes.HasPrefix(wire[end:], []byte("QA42_CHANGED\r\nQA42_NEW\r\n")) {
+		t.Fatalf("unexpected payload: %q", wire[end:])
+	}
+}
+
+func TestWorkerConsoleBreakBeforeApproval(t *testing.T) {
+	if cp, _ := windows.GetConsoleCP(); cp == 0 {
+		t.Skip("requires an attached Windows console")
+	}
+	root, ws := t.TempDir(), t.TempDir()
+	t.Setenv("TEMP", root)
+	t.Setenv("TMP", root)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, workerFlag, "echo unexpected")
+	cmd.Dir = ws
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diag bytes.Buffer
+	cmd.Stderr = &diag
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var ready [len("snapshot ready v2\n")]byte
+	if _, err := io.ReadFull(out, ready[:]); err != nil || string(ready[:]) != "snapshot ready v2\n" {
+		in.Close()
+		cmd.Wait()
+		t.Fatalf("handshake: %v %q %s", err, ready, diag.String())
+	}
+	if err := windows.GenerateConsoleCtrlEvent(windows.CTRL_BREAK_EVENT, uint32(cmd.Process.Pid)); err != nil {
+		in.Close()
+		cmd.Wait()
+		t.Fatal(err)
+	}
+	if err := cmd.Wait(); err == nil || cmd.ProcessState.ExitCode() != 126 || !strings.Contains(diag.String(), "context canceled") {
+		t.Fatalf("console break: %v %s", err, diag.String())
+	}
+	if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+		t.Fatalf("snapshot residue: %v %v", entries, err)
+	}
+}
+
+func TestContainerInterruptCleansUp(t *testing.T) {
+	root := t.TempDir()
+	before := appContainerProfiles(t)
+	captureContainerOutput(t)
+	setContainerTimeout(t, 15*time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	marker := filepath.Join(root, "started")
+	go func() {
+		ticker := time.NewTicker(25 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, err := os.Stat(marker); err == nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	_, err := runContainerContext(ctx, root, `echo ready>started & for /l %i in (1,0,2) do echo x>nul`)
+	if !errors.Is(err, context.Canceled) || errors.Is(err, errContainerTimeout) {
+		t.Fatalf("interrupt: %v", err)
+	}
+	assertNoPrivateTemp(t, root)
+	assertProfilesGone(t, before)
+}
+
+func TestTrialWorkerHandshakeAndDiscard(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TEMP", root)
+	t.Setenv("TMP", root)
+	t.Setenv("LYON_SHELL_NETWORK", "deny")
+	ws := filepath.Join(root, "work")
+	if err := os.Mkdir(ws, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, text := range map[string]string{"seed.txt": "original", ".env": "private", ".lyonex-tmp": "reserved"} {
+		if err := os.WriteFile(filepath.Join(ws, name), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := appContainerProfiles(t)
+	declined := errors.New("policy changed")
+	code, output, err := RunTrial(ws, "echo started", func() error { return declined })
+	if !errors.Is(err, declined) || code != -1 || strings.Contains(output, "started") {
+		t.Fatalf("cancel: exit=%d output=%q err=%v", code, output, err)
+	}
+	code, output, err = RunTrial(ws, `type seed.txt & echo changed>seed.txt & type seed.txt & (if exist .env echo unexpected) & exit /b 126`, func() error { return nil })
+	if err != nil || code != 126 || !strings.Contains(output, "original") || !strings.Contains(output, "changed") || strings.Contains(output, "unexpected") {
+		t.Fatalf("trial: exit=%d output=%q err=%v", code, output, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(ws, "seed.txt")); err != nil || string(b) != "original" {
+		t.Fatalf("source changed: %q, %v", b, err)
+	}
+	code, output, err = RunTrial(ws, `for /l %i in (1,1,2000) do @echo 1234567890123456789012345678901234567890`, func() error { return nil })
+	if err != nil || code != 0 || len(output) != 65536 || !strings.HasSuffix(output, "[output truncated]\n") {
+		t.Fatalf("truncated output: exit=%d bytes=%d err=%v", code, len(output), err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "work" || !slices.Equal(before, appContainerProfiles(t)) {
+		t.Fatalf("trial cleanup: entries=%v err=%v", entries, err)
+	}
+}

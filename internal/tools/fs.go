@@ -63,6 +63,55 @@ func isWebP(data []byte) bool {
 
 type ReadFileTool struct{}
 
+type ExtraDir struct {
+	Alias, Path string
+	Identity    os.FileInfo
+}
+
+// attachedDir reports whether target names "@alias/name" inside an attached
+// directory and returns that directory with name. name may still be invalid; an
+// unknown alias is no match, and the caller then resolves target against the
+// workspace like any other.
+func (env *Env) attachedDir(target string) (ExtraDir, string, bool) {
+	alias, name, slash := strings.Cut(filepath.ToSlash(target), "/")
+	if !slash || !strings.HasPrefix(alias, "@") {
+		return ExtraDir{}, "", false
+	}
+	for _, dir := range env.ExtraDirs {
+		if strings.EqualFold(alias, "@"+strings.TrimPrefix(dir.Alias, "@")) {
+			return dir, name, true
+		}
+	}
+	return ExtraDir{}, "", false
+}
+
+func (env *Env) openRead(target string) (*os.File, error) {
+	if dir, name, ok := env.attachedDir(target); ok {
+		if !fs.ValidPath(name) || !filepath.IsLocal(name) {
+			return nil, errors.New("invalid path in attached directory")
+		}
+		root, err := os.OpenRoot(dir.Path)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		info, err := root.Stat(".")
+		if err != nil || dir.Identity == nil || !os.SameFile(info, dir.Identity) {
+			return nil, errors.New("attached directory changed; attach it again")
+		}
+		file, err := root.Lstat(name)
+		if err != nil || !file.Mode().IsRegular() {
+			return nil, errors.New("expected a regular file in attached directory")
+		}
+		return root.Open(name)
+	}
+	p, err := resolveReadPath(env.Workspace, target)
+	if err != nil {
+		return nil, err
+	}
+	return OpenReadNoFollow(p)
+}
+
 var _ RichTool = (*ReadFileTool)(nil)
 
 func (t *ReadFileTool) Name() string                       { return "read_file" }
@@ -96,11 +145,7 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 	if err := decodeArgs(raw, &args); err != nil {
 		return RichOutput{}, err
 	}
-	p, err := resolveReadPath(env.Workspace, args.Path)
-	if err != nil {
-		return RichOutput{}, err
-	}
-	f, err := OpenReadNoFollow(p)
+	f, err := env.openRead(args.Path)
 	if err != nil {
 		return RichOutput{}, err
 	}
@@ -114,8 +159,11 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 		return RichOutput{}, fmt.Errorf("%q is a directory", args.Path)
 	}
 
-	if kind, ok := imageKinds[strings.ToLower(filepath.Ext(p))]; ok {
+	if kind, ok := imageKinds[strings.ToLower(filepath.Ext(f.Name()))]; ok {
 		return readImage(f, args.Path, info, kind)
+	}
+	if env.StoreDir != "" {
+		return t.readSpillable(env, f, args.StartLine, args.EndLine)
 	}
 
 	start := args.StartLine
@@ -180,6 +228,43 @@ func (t *ReadFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	return out.Text, err
 }
 
+func (t *ReadFileTool) readSpillable(env *Env, f *os.File, start, end int) (RichOutput, error) {
+	r := bufio.NewReader(f)
+	var out spillBuffer
+	continued := false
+	for n := 1; end <= 0 || n <= end; {
+		line, more, err := r.ReadLine()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return RichOutput{}, err
+		}
+		if n >= start {
+			if !continued {
+				fmt.Fprintf(&out, "%d: ", n)
+			}
+			out.Write(line)
+			if !more {
+				out.Write([]byte{'\n'})
+			}
+		}
+		continued = more
+		if !more {
+			n++
+		}
+	}
+	if out.total == 0 {
+		return RichOutput{Text: "(empty or out of range)"}, nil
+	}
+	if result, large := out.summary(env, "read_file"); large {
+		return RichOutput{Text: result}, nil
+	}
+	return RichOutput{Text: out.buf.String()}, nil
+}
+
+const outsideHint = "hint: path is outside workspace; do not retry via shell, ask user to run /add-dir <dir>"
+
 func readImage(f *os.File, path string, info fs.FileInfo, kind imageKind) (RichOutput, error) {
 	if size := info.Size(); size > maxImageBytes {
 		return RichOutput{}, fmt.Errorf("%s: image is %d bytes, exceeding the 4 MiB limit", path, size)
@@ -220,7 +305,7 @@ func resolveReadPath(workspace, target string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return "", skillErr
+		return "", fmt.Errorf("%w; %s", skillErr, outsideHint)
 	}
 	return skillPath, nil
 }
@@ -310,7 +395,7 @@ func (t *WriteFileTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 	if err := decodeArgs(raw, &args); err != nil {
 		return "", err
 	}
-	p, err := ResolveSafePath(env.Workspace, args.Path)
+	p, err := resolveWritePath(env.Workspace, args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -391,7 +476,7 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 		}
 		edits = []editPair{{*args.Target, *args.Replacement}}
 	}
-	p, err := ResolveSafePath(env.Workspace, args.Path)
+	p, err := resolveWritePath(env.Workspace, args.Path)
 	if err != nil {
 		return "", err
 	}
@@ -645,6 +730,7 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	const maxHits = 200
 	counts := map[string]int{}
 	shown, clipped := 0, 0
+	var full spillBuffer
 
 	searchFile := func(fullPath string) {
 		f, err := OpenReadNoFollow(fullPath)
@@ -676,6 +762,9 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 			}
 			if matched {
 				hits++
+				if env.StoreDir != "" {
+					fmt.Fprintf(&full, "%s:%d: %s\n", rel, lineNum, line)
+				}
 				counts[rel]++
 				if shown >= maxHits || len(counts) > 50 {
 					continue
@@ -725,6 +814,9 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	}
 	if hits == 0 {
 		return "(no matches)", nil
+	}
+	if text, large := full.summary(env, "grep_search"); large {
+		return text, nil
 	}
 	if hits > shown || clipped > 0 {
 		files := make([]string, 0, len(counts))

@@ -975,24 +975,20 @@ func TestNewManagerRejectsUnreadableOrMalformedPolicy(t *testing.T) {
 		{"unreadable global policy", os.ErrPermission, true, func(t *testing.T, _ string) string {
 			writeGlobalPolicy(t, `{"rules":{"write":"allow"}}`)
 			path := globalPolicyPath(t)
-			if err := os.Chmod(path, 0); err != nil {
-				t.Fatal(err)
-			}
+			makeUnreadable(t, path)
 			return path
 		}},
 		{"unreadable project policy", os.ErrPermission, true, func(t *testing.T, ws string) string {
 			writeProjectPolicy(t, ws, `{"rules":{"write":"allow"}}`)
 			path := filepath.Join(ws, ".lyonex", "permissions.json")
-			if err := os.Chmod(path, 0); err != nil {
-				t.Fatal(err)
-			}
+			makeUnreadable(t, path)
 			return path
 		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.skipAsRoot && os.Geteuid() == 0 {
-				t.Skip("root bypasses file permissions")
+			if tc.skipAsRoot && permissionBypass(t) {
+				t.Skip("this process reads through file permissions")
 			}
 			isolateConfig(t)
 			ws := t.TempDir()
@@ -1103,20 +1099,8 @@ func TestTrustStoreRoundTripAndFileMode(t *testing.T) {
 	if trusted, err := IsWorkspaceTrusted(ws); err != nil || !trusted {
 		t.Fatalf("after trust: trusted=%v err=%v, want true nil", trusted, err)
 	}
-	info, err := os.Stat(trustPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := info.Mode().Perm(); got != 0o600 {
-		t.Errorf("trusted.json mode = %o, want 600", got)
-	}
-	dirInfo, err := os.Stat(filepath.Dir(trustPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := dirInfo.Mode().Perm(); got != 0o700 {
-		t.Errorf("config dir mode = %o, want 700", got)
-	}
+	requirePrivateFile(t, trustPath)
+	requirePrivateDir(t, filepath.Dir(trustPath))
 	if got := readTrustedFile(t); !reflect.DeepEqual(got, []string{mustCanonical(t, ws)}) {
 		t.Fatalf("trusted.json = %v, want [%s]", got, mustCanonical(t, ws))
 	}
@@ -1246,9 +1230,13 @@ func TestTrustStoreIsSortedUniqueAndCanonical(t *testing.T) {
 	}
 
 	// A hand-edited file is normalized on read: blanks dropped, duplicates merged, sorted.
-	handEdited := `{"workspaces":["` + dirB + `","","` + linkC + `","  ","` + dirA + `","` + dirB + `"]}`
+	// It is marshaled because a raw backslash in a path is not a JSON escape.
+	handEdited, err := json.Marshal(trustFile{Workspaces: []string{dirB, "", linkC, "  ", dirA, dirB}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
-	if err := os.WriteFile(path, []byte(handEdited), 0o600); err != nil {
+	if err := os.WriteFile(path, handEdited, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if list, err := TrustedWorkspaces(); err != nil || !reflect.DeepEqual(list, want) {
@@ -1392,8 +1380,10 @@ func TestTrustStoreConfigDirErrorFailsClosed(t *testing.T) {
 	}
 
 	// Without XDG_CONFIG_HOME or HOME, config.ConfigDir fails, so nothing can reach a real path.
+	// Go reads the home directory from USERPROFILE alone on Windows.
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
 
 	if err := TrustWorkspace(ws); err == nil {
 		t.Error("TrustWorkspace must fail when the config dir is unavailable")
@@ -1979,10 +1969,7 @@ func TestSubprocessTrustWorkspaceNoLostUpdates(t *testing.T) {
 		t.Fatalf("trusted workspaces after concurrent subprocess trusts:\ngot:  %v\nwant: %v", got, want)
 	}
 	trustPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
-	info, err := os.Stat(trustPath)
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("trusted.json stat = %v (err=%v), want 0600", info, err)
-	}
+	requirePrivateFile(t, trustPath)
 
 	// Concurrent revokes + new trusts across processes also serialize cleanly.
 	extra := []string{t.TempDir(), t.TempDir()}
@@ -2094,10 +2081,7 @@ func TestSubprocessSetRuleNoLostUpdates(t *testing.T) {
 		if got := m.EffectiveSandbox(); got != sandbox.ModeReadOnly {
 			t.Fatalf("global sandbox = %s, want %s", got, sandbox.ModeReadOnly)
 		}
-		info, err := os.Stat(globalPolicyPath(t))
-		if err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("global permissions.json stat = %v (err=%v), want 0600", info, err)
-		}
+		requirePrivateFile(t, globalPolicyPath(t))
 	})
 
 	t.Run("ScopeProject", func(t *testing.T) {
@@ -2171,9 +2155,6 @@ func TestSubprocessSetRuleNoLostUpdates(t *testing.T) {
 		if len(entries) != 1 || entries[0].Name() != "permissions.json" {
 			t.Fatalf("unexpected files in %s: %+v", projDir, entries)
 		}
-		info, err := os.Stat(filepath.Join(projDir, "permissions.json"))
-		if err != nil || info.Mode().Perm() != 0o600 {
-			t.Fatalf("project permissions.json stat = %v (err=%v), want 0600", info, err)
-		}
+		requirePrivateFile(t, filepath.Join(projDir, "permissions.json"))
 	})
 }

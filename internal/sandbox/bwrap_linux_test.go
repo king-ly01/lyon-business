@@ -46,7 +46,8 @@ func requireBwrap(t *testing.T) {
 
 func assertBwrapArgs(t *testing.T, args []string) {
 	t.Helper()
-	if len(args) != 8 || args[1] != InternalExecFlag || args[5] != "bwrap" || !filepath.IsAbs(args[7]) {
+	// exe __sandbox-exec <mode> <network> <workspace> <command> bwrap <dev:inode> <bwrap>
+	if len(args) != 9 || args[1] != InternalExecFlag || args[6] != "bwrap" || !filepath.IsAbs(args[8]) {
 		t.Fatalf("expected bwrap argv, got %v", args)
 	}
 }

@@ -48,6 +48,8 @@ type Store struct {
 	mu  sync.Mutex
 }
 
+func (s *Store) Dir() string { return s.dir }
+
 // Open opens the session store under $XDG_DATA_HOME/lyonex/sessions.
 func Open() (*Store, error) {
 	dataDir, err := config.DataDir()

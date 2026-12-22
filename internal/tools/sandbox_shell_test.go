@@ -13,6 +13,32 @@ import (
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
 
+func TestShellApprovalBinding(t *testing.T) {
+	for _, tool := range []Tool{&ShellTool{}, &BackgroundRunTool{}} {
+		t.Run(tool.Name(), func(t *testing.T) {
+			env := &Env{Workspace: t.TempDir(), Sandbox: sandbox.ModeOff, Tasks: NewTaskManager()}
+			defer env.Tasks.KillAll()
+			const raw = `{"command":"echo original","sandbox_permissions":"require_escalated","justification":"test output"}`
+			if _, err := tool.Execute(t.Context(), json.RawMessage(raw), env); err == nil {
+				t.Fatal("accepted missing approval")
+			}
+			r, err := ParseShellRequest(json.RawMessage(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			env.ApprovedShell = &r
+			if _, err := tool.Execute(t.Context(), json.RawMessage(strings.Replace(raw, "original", "changed", 1)), env); err == nil {
+				t.Fatal("accepted changed command")
+			}
+			env.ApprovedShell = nil
+			out, err := tool.Execute(t.Context(), json.RawMessage(`{"command":"echo ordinary","sandbox_permissions":"use_default"}`), env)
+			if err != nil || !strings.Contains(out, "ordinary") {
+				t.Fatalf("ordinary: %q %v", out, err)
+			}
+		})
+	}
+}
+
 func assertSandboxUnavailable(t *testing.T, what string, err, cause error) {
 	t.Helper()
 	if err == nil {

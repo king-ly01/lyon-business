@@ -64,6 +64,25 @@ type plannedChange struct {
 	origPerm    os.FileMode
 }
 
+func parseFilePatch(text string) ([]filePatchOp, error) {
+	if strings.Contains(text, "*** Begin Patch") {
+		return parseCodexPatch(text)
+	}
+	return parseUnifiedPatch(text)
+}
+
+func PatchTargets(text string) []string {
+	ops, err := parseFilePatch(text)
+	if err != nil {
+		return nil
+	}
+	paths := make([]string, len(ops))
+	for i, op := range ops {
+		paths[i] = op.relPath
+	}
+	return paths
+}
+
 func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
 	var args struct {
 		Patch string `json:"patch"`
@@ -75,13 +94,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		return "", errors.New("patch cannot be empty")
 	}
 
-	var ops []filePatchOp
-	var err error
-	if strings.Contains(args.Patch, "*** Begin Patch") {
-		ops, err = parseCodexPatch(args.Patch)
-	} else {
-		ops, err = parseUnifiedPatch(args.Patch)
-	}
+	ops, err := parseFilePatch(args.Patch)
 	if err != nil {
 		return "", err
 	}
@@ -92,7 +105,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	// Stage & validate all changes in memory first
 	planned := make([]plannedChange, 0, len(ops))
 	for _, op := range ops {
-		abs, err := ResolveSafePath(env.Workspace, op.relPath)
+		abs, err := resolveWritePath(env.Workspace, op.relPath)
 		if err != nil {
 			return "", fmt.Errorf("path %q: %w", op.relPath, err)
 		}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"sort"
@@ -9,6 +10,18 @@ import (
 
 	"github.com/king-ly01/lyonex/internal/model"
 )
+
+type taskVerification struct {
+	Status           string `json:"status"`
+	BusinessVerified bool   `json:"business_verified"`
+	Passed           bool   `json:"passed"`
+}
+
+func verificationReport(text string) (taskVerification, bool) {
+	var report taskVerification
+	ok := json.Unmarshal([]byte(text), &report) == nil && report.Status == "verified"
+	return report, ok
+}
 
 var (
 	gameTask     = regexp.MustCompile(`(?i)\b(game(s|play)?|playtest|godot|phaser|pygame|unity(3d)?|platformer|rpg|arcade|unreal engine|three\.js)\b|游戏|玩法|玩家|关卡|实机试玩|出生点|地图碰撞|贪吃蛇|俄罗斯方块|打砖块|平台跳跃`)

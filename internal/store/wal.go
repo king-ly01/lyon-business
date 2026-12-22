@@ -324,6 +324,7 @@ func repairMessages(msgs []model.Message, entries []WALEntry, summary string) []
 			ToolCallID: tc.ID,
 			Name:       name,
 			Content:    repairContent(name, entry, recorded),
+			ToolFailed: !recorded || entry.Status != WALStatusOK,
 		})
 	}
 

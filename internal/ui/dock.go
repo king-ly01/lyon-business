@@ -55,6 +55,26 @@ func dockText(s string) string {
 	return strings.Join(strings.Fields(NormalizePastedText(s)), " ")
 }
 
+func TaskProgress(done, total int, active string) string {
+	if total == 0 {
+		return ""
+	}
+	label := fmt.Sprintf("[%d/%d]", done, total)
+	if done == total {
+		return label + " ✓"
+	}
+	if active == "" {
+		return label
+	}
+	return label + " ▸ " + dockText(active)
+}
+
+func (t *Terminal) SetTaskProgress(progress string) {
+	t.stateMu.Lock()
+	t.taskProgress = progress
+	t.stateMu.Unlock()
+}
+
 func dockStatus(left, ready string, width int, color bool) string {
 	ready = fit(dockText(ready), width-3)
 	room := width - 2 - cells(ready)
@@ -121,6 +141,9 @@ func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel,
 	width := cols - 1
 	t.stateMu.Lock()
 	left, ready, screenRows := t.statusLeft, t.statusReady, t.screenRows
+	if t.taskProgress != "" {
+		left = t.taskProgress
+	}
 	if screenRows != 0 {
 		t.screenRows = rows
 	}

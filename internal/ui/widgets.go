@@ -354,6 +354,8 @@ func approvalSummary(choice int, toolName string) string {
 		return "✓ allow once: " + toolName
 	case 1:
 		return "✓ allow session: " + toolName
+	case 6:
+		return "✓ unsandboxed session: " + toolName
 	case 5:
 		return "✓ unsandboxed once: " + toolName
 	default:
@@ -367,11 +369,30 @@ func (t *Terminal) SelectApproval(toolName string, cap permissions.Capability, d
 
 // SelectApprovalContext presents an approval prompt that aborts cleanly with ctx.Err() if ctx cancels.
 func (t *Terminal) SelectApprovalContext(ctx context.Context, toolName string, cap permissions.Capability, detail string, lang string) (choice int, err error) {
-	return t.SelectLocalApproval(ctx, toolName, cap, detail, lang, false)
+	return t.SelectLocalApproval(ctx, toolName, cap, detail, lang, StandardApproval)
 }
 
-func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap permissions.Capability, detail string, lang string, unsandboxed bool) (choice int, err error) {
-	unsandboxed = unsandboxed && cap == permissions.CapShell && (toolName == "shell" || toolName == "background_run")
+type ApprovalMode int
+
+const (
+	StandardApproval ApprovalMode = iota
+	OptionalUnsandboxed
+	RequireUnsandboxed
+	RequireUnsandboxedWithSession
+	OnceOnly
+	OnceOrUnsandboxed
+)
+
+func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap permissions.Capability, detail string, lang string, mode ApprovalMode) (choice int, err error) {
+	onceOnly := mode == OnceOnly || mode == OnceOrUnsandboxed
+	unsandboxed := mode != StandardApproval && mode != OnceOnly && cap == permissions.CapShell && (toolName == "shell" || toolName == "background_run")
+	if onceOnly && !t.isInteractive() {
+		return 2, nil
+	}
+	required := mode == RequireUnsandboxed || mode == RequireUnsandboxedWithSession
+	if required && (!unsandboxed || !t.isInteractive()) {
+		return 2, nil
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -429,7 +450,20 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 			options[1] = "2. 本工作階段僅允許此 MCP 工具"
 		}
 	}
+	choices := []int{0, 1, 2}
 	cursor := 0
+	if required {
+		options = []string{i18n.T(lang, "unsandboxed_once"), i18n.T(lang, "unsandboxed_deny")}
+		choices = []int{5, 2}
+		if mode == RequireUnsandboxedWithSession {
+			options = []string{options[0], i18n.T(lang, "unsandboxed_session"), options[1]}
+			choices = []int{5, 6, 2}
+		}
+		cursor = len(options) - 1
+	}
+	if onceOnly {
+		cursor = 2
+	}
 	for {
 		var lines []string
 		lines = append(lines, wrapText(i18n.T(lang, "approval_title", toolName), maxCols)...)
@@ -441,7 +475,7 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 				detailMax = 1
 			}
 			wrapped := wrapText(d, detailMax)
-			if !unsandboxed && len(wrapped) > 3 {
+			if !unsandboxed && !onceOnly && len(wrapped) > 3 {
 				wrapped = wrapped[:3]
 				if detailMax > 1 {
 					wrapped[2] = truncateWidth(wrapped[2]+"…", detailMax)
@@ -452,6 +486,9 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 			}
 		}
 		for i, opt := range options {
+			if onceOnly && i == 1 {
+				continue
+			}
 			marker := "  "
 			if i == cursor {
 				marker = "› "
@@ -462,8 +499,10 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 			}
 			lines = append(lines, plain)
 		}
-		if unsandboxed {
-			lines = append(lines, t.colorize("33", truncateWidth(i18n.T(lang, "approval_unsandboxed"), maxCols)))
+		if unsandboxed && !required {
+			for _, line := range wrapText(i18n.T(lang, "approval_unsandboxed"), maxCols) {
+				lines = append(lines, t.colorize("33", line))
+			}
 		}
 		if rerr := rs.RenderWithCursor(lines, len(lines)-1, 0); rerr != nil {
 			return 2, rerr
@@ -480,24 +519,40 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 			}
 			return 2, kerr
 		}
+		if onceOnly {
+			if ke.Kind == KeyRune && (ke.Rune == '2' || ke.Rune == 'a' || ke.Rune == 'A') {
+				continue
+			}
+			if ke.Kind == KeyUp || ke.Kind == KeyDown {
+				cursor = 2 - cursor
+				continue
+			}
+		}
 		switch ke.Kind {
 		case KeyEsc, KeyCtrlC, KeyCtrlD:
 			_ = rs.Clear()
 			return finish(2)
 		case KeyUp:
-			cursor--
-			if cursor < 0 {
-				cursor = 2
-			}
+			cursor = (cursor + len(options) - 1) % len(options)
 		case KeyDown:
-			cursor++
-			if cursor > 2 {
-				cursor = 0
-			}
+			cursor = (cursor + 1) % len(options)
 		case KeyEnter:
 			_ = rs.Clear()
-			return finish(cursor)
+			return finish(choices[cursor])
 		case KeyRune:
+			if required {
+				switch ke.Rune {
+				case '3', 'n', 'N':
+					_ = rs.Clear()
+					return finish(2)
+				case '5', '6':
+					if ke.Rune == '5' || mode == RequireUnsandboxedWithSession {
+						_ = rs.Clear()
+						return finish(int(ke.Rune - '0'))
+					}
+				}
+				continue
+			}
 			switch ke.Rune {
 			case 'y', 'Y':
 				cursor = 0

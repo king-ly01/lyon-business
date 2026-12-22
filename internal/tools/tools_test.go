@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -78,8 +77,7 @@ func waitProcessGone(t *testing.T, pid int, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
-		err := syscall.Kill(pid, 0)
-		if errors.Is(err, syscall.ESRCH) {
+		if processGone(pid) {
 			return
 		}
 		time.Sleep(15 * time.Millisecond)
@@ -87,10 +85,8 @@ func waitProcessGone(t *testing.T, pid int, timeout time.Duration) {
 	t.Fatalf("process pid=%d still alive after %v", pid, timeout)
 }
 
-func processAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
-}
+// processAlive and processGone are defined per platform in process_unix_test.go
+// and process_windows_test.go.
 
 func TestResolveSafePathAndOpenReadNoFollow(t *testing.T) {
 	ws := t.TempDir()
@@ -1033,85 +1029,6 @@ func TestShellTool(t *testing.T) {
 	})
 }
 
-func TestShellTimeoutWithGrandchildHoldingPipe(t *testing.T) {
-	env, realWS := newTestEnv(t)
-	env.Sandbox = sandbox.ModeOff
-	pidFile := filepath.Join(realWS, "detached_grandchild.pid")
-
-	command := `setsid sh -c 'echo $$ > detached_grandchild.pid; exec sleep 30' & sleep 30`
-	args := mustJSON(t, map[string]any{
-		"command":         command,
-		"timeout_seconds": 1,
-	})
-
-	type execResult struct {
-		out     string
-		err     error
-		elapsed time.Duration
-	}
-	done := make(chan execResult, 1)
-	go func() {
-		start := time.Now()
-		out, err := (&ShellTool{}).Execute(context.Background(), args, env)
-		done <- execResult{out: out, err: err, elapsed: time.Since(start)}
-	}()
-
-	grandchildPID := waitForPIDFile(t, pidFile, 3*time.Second)
-	t.Cleanup(func() {
-		_ = syscall.Kill(-grandchildPID, syscall.SIGKILL)
-		_ = syscall.Kill(grandchildPID, syscall.SIGKILL)
-	})
-
-	select {
-	case res := <-done:
-		if res.err == nil || !strings.Contains(res.err.Error(), "timed out") {
-			t.Fatalf("expected timeout error, got out=%q err=%v", res.out, res.err)
-		}
-		if res.elapsed >= 5*time.Second {
-			t.Fatalf("1s timeout returned after %v, want well under 5s; the detached grandchild kept cmd.Wait blocked on the output pipe", res.elapsed)
-		}
-		if !processAlive(grandchildPID) {
-			t.Fatalf("detached grandchild pid=%d did not survive the process-group kill", grandchildPID)
-		}
-		t.Logf("1s timeout with a pipe-holding detached grandchild returned in %v", res.elapsed)
-	case <-time.After(10 * time.Second):
-		t.Fatal("ShellTool.Execute did not return within 10s of a 1s timeout; the setsid grandchild holds the output pipe open")
-	}
-}
-
-func TestTaskManagerWaitDelayWithGrandchildHoldingPipe(t *testing.T) {
-	isolateToolDirs(t)
-	ws := t.TempDir()
-	tm := NewTaskManager()
-	defer tm.KillAll()
-
-	pidFile := filepath.Join(ws, "bg_grandchild.pid")
-	start := time.Now()
-	snap, err := tm.StartWithSandbox(ws, `setsid sh -c 'echo $$ > bg_grandchild.pid; exec sleep 30' &`, sandbox.ModeOff)
-	if err != nil {
-		t.Fatalf("StartWithSandbox: %v", err)
-	}
-
-	grandchildPID := waitForPIDFile(t, pidFile, 3*time.Second)
-	t.Cleanup(func() {
-		_ = syscall.Kill(-grandchildPID, syscall.SIGKILL)
-		_ = syscall.Kill(grandchildPID, syscall.SIGKILL)
-	})
-
-	ended := waitForTaskEnd(t, tm, snap.ID)
-	elapsed := time.Since(start)
-	if elapsed >= 5*time.Second {
-		t.Fatalf("background wait finished after %v, want under 5s via WaitDelay", elapsed)
-	}
-	if ended.Status == TaskRunning {
-		t.Fatalf("task still running after waitForTaskEnd: %+v", ended)
-	}
-	assertSlots(t, tm, 0)
-	if !processAlive(grandchildPID) {
-		t.Fatalf("detached grandchild pid=%d did not outlive parent exit", grandchildPID)
-	}
-}
-
 func TestBoundedBuffer(t *testing.T) {
 	b := newBoundedBuffer(64)
 	chunkA := bytes.Repeat([]byte("A"), 40)
@@ -1878,8 +1795,8 @@ func TestAskQuestionTool(t *testing.T) {
 func TestDefaultRegistry(t *testing.T) {
 	reg := NewDefaultRegistry()
 	names := reg.Names()
-	if len(names) != 21 {
-		t.Fatalf("expected 21 built-in tools, got %d: %v", len(names), names)
+	if len(names) != 22 {
+		t.Fatalf("expected 22 built-in tools, got %d: %v", len(names), names)
 	}
 	defs := reg.ToolDefs()
 	if len(defs) != len(names) {

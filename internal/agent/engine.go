@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -43,10 +44,7 @@ const (
 )
 
 // ExtraDir describes an additional workspace directory exposed to the model via @alias.
-type ExtraDir struct {
-	Alias string
-	Path  string
-}
+type ExtraDir = tools.ExtraDir
 
 type ApprovalChoice int
 
@@ -55,11 +53,28 @@ const (
 	ApproveSession
 	ApproveDeny
 	ApproveUnsandboxedOnce
+	ApproveUnsandboxedSession
 )
 
 type localTurnKey struct{}
 type shellPromptKey struct{}
+type mandatoryShellKey struct{}
+type mandatoryFileKey struct{}
+type commandReviewKey struct{}
+type fileReviewKey struct{}
+
+func MandatoryShellReview(ctx context.Context) bool {
+	return ctx.Value(mandatoryShellKey{}) == true
+}
+
 type unsandboxedCallKey struct{}
+
+type shellReview struct {
+	request                   tools.ShellRequest
+	unavailable, allowSession bool
+	sessionID                 string
+	active                    func() bool
+}
 
 // WithLocalTurn scopes shell review to a live local terminal, even if the turn is later parked.
 func WithLocalTurn(ctx context.Context, active func() bool) context.Context {
@@ -67,8 +82,23 @@ func WithLocalTurn(ctx context.Context, active func() bool) context.Context {
 }
 
 func CanApproveUnsandboxed(ctx context.Context) bool {
-	active, _ := ctx.Value(shellPromptKey{}).(func() bool)
-	return active != nil && active()
+	review, ok := ctx.Value(shellPromptKey{}).(shellReview)
+	return ok && ctx.Err() == nil && review.active()
+}
+
+func RequiresUnsandboxed(ctx context.Context) bool {
+	r, _ := ctx.Value(shellPromptKey{}).(shellReview)
+	return r.unavailable || r.request.RequiresEscalation()
+}
+
+func CanApproveUnsandboxedSession(ctx context.Context) bool {
+	r, _ := ctx.Value(shellPromptKey{}).(shellReview)
+	return r.allowSession && r.sessionID != "" && CanApproveUnsandboxed(ctx)
+}
+
+func ShellApprovalRequest(ctx context.Context) tools.ShellRequest {
+	review, _ := ctx.Value(shellPromptKey{}).(shellReview)
+	return review.request
 }
 
 type ApproveFunc func(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (ApprovalChoice, error)
@@ -97,6 +127,7 @@ type ToolOutcome struct {
 }
 
 type Hooks struct {
+	guard           *turnGuard
 	OnAgentStart    func(title string) (Hooks, func(bool))
 	OnThinkingDelta func(delta string)
 	OnThinkingDone  func(totalChars int, elapsed time.Duration)
@@ -110,15 +141,18 @@ type Hooks struct {
 }
 
 type TurnResult struct {
-	StopReason   string
-	Response     string
-	Reasoning    string
-	Verification string
-	Steps        int
-	Usage        model.Usage
+	toolCalls, readCalls int
+	StopReason           string
+	Response             string
+	Reasoning            string
+	Verification         string
+	Steps                int
+	Usage                model.Usage
 }
 
 type Engine struct {
+	unsandboxedMu        sync.Mutex
+	unsandboxedSessions  map[string]bool
 	Client               *model.Client
 	Registry             *tools.Registry
 	LazyToolResolver     func(ctx context.Context, name string) (tools.Tool, bool)
@@ -155,6 +189,7 @@ type Engine struct {
 	MaxReadCalls         *int // nil means unlimited; zero disables reads.
 	PlanOnly             bool
 	AutoCompactChars     int
+	CompactBytesOverride int
 	AutoCompactTokens    int
 	CompactTimeout       time.Duration
 
@@ -243,11 +278,13 @@ func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) stri
 	b.WriteString("You are not Codex, not Claude Code, and not OpenCode.\n")
 	b.WriteString("Never present yourself as any of those tools, and never tell the user to restart Codex or to inspect Codex's folders.\n")
 	b.WriteString("Use the available tools to inspect files, run commands, and complete the user's task accurately.\n")
+	b.WriteString("For tasks with 3 or more steps, plan first with update_tasks. Never hand runnable diagnostic, build or test commands to the user. Execute them with tools when allowed and verify real artifacts. Before retrying, inspect spilled logs with read_tool_output around anchor_lines.\n")
 	fmt.Fprintf(&b, "Platform: %s/%s. Use native paths and shell commands. Check cross-file callers after interface changes.\n", runtime.GOOS, runtime.GOARCH)
 	b.WriteString(`
 ## Workspace Execution Guide
 OS: ` + runtime.GOOS + `. Prefer python3 for scripts.
 Never bypass a permission denial, scope restriction or read limit via shell, alternate tools or delegation. Before implementing, inspect similar code and tests when permitted. Avoid undo/redo cycles.
+Before shell or background_run, assess writes, affected paths and other side effects. Default to sandbox_permissions="use_default". If a command needs writes outside the workspace or otherwise requires unsandboxed execution, proactively request sandbox_permissions="require_escalated" on that exact call before running it. Give a concise justification explaining the need, targets and risks without secrets. Never automatically replay a failed, interrupted or denied command. Stop on denial or unavailable approval. Never run /permissions or ask the user to change permissions to bypass approval.
 Run independent reads and web requests in parallel. In a separate batch, run independent writes and edits to distinct files in parallel.
 Skip list_dir and find_files when paths are known, and do not call read_file on files already attached in the user message. Prefer edit_file over overwriting existing files.
 Ops & external tool configuration: before modifying configs for external CLIs (e.g. Codex, OpenCode, SSH, Docker), inspect existing config files and actual CLI behavior first—never guess provider names, base URLs, or model prefixes. Back up user configs before editing, preserve unrelated sections, and verify syntax plus real CLI checks before reporting done. If a target config lives outside the current workspace (e.g. ~/.codex), do not retry rejected file tools; ask the user to attach the directory with /add-dir <path>.
@@ -552,7 +589,7 @@ func (e *Engine) buildTurnMessages(guidance, notes string) []model.Message {
 	if systemPrompt == "" || e.sessionSysKey != sysKey {
 		coldInit := systemPrompt == ""
 		if coldInit && e.Store != nil && e.SessionID != "" {
-			if saved := e.Store.LoadSystemPrompt(e.SessionID); saved != "" && !strings.Contains(saved, "the instant all requirements are met and tests exit 0") {
+			if saved := e.Store.LoadSystemPrompt(e.SessionID); strings.Contains(saved, "read_tool_output around anchor_lines") && !strings.Contains(saved, "the instant all requirements are met and tests exit 0") {
 				systemPrompt = saved
 			}
 		} else if !coldInit {
@@ -570,7 +607,7 @@ func (e *Engine) buildTurnMessages(guidance, notes string) []model.Message {
 	e.usageMu.Unlock()
 	if extraDirs := e.ExtraDirsSnapshot(); len(extraDirs) > 0 {
 		var eb strings.Builder
-		eb.WriteString("\n## Extra Directories\n\n")
+		eb.WriteString("\n## Extra Directories\n\nUse @alias/file with read_file or view_image. These aliases do not grant shell or write access.\n")
 		wrote := false
 		for _, dir := range extraDirs {
 			path := strings.TrimSpace(dir.Path)
@@ -646,6 +683,20 @@ func (e *Engine) buildTurnMessages(guidance, notes string) []model.Message {
 	}
 	if notes != "" {
 		reqMsgs = withWorkspaceNotes(reqMsgs, notes)
+	}
+	for i, m := range reqMsgs {
+		if m.OutputMetadata == "" {
+			continue
+		}
+		for j := i - 1; j > 0; j-- {
+			if reqMsgs[j].Role == "tool" {
+				continue
+			}
+			if reqMsgs[j].Role == "assistant" {
+				reqMsgs[j].Content += fmt.Sprintf("\nread_file result for call %q:\n%s", m.ToolCallID, m.OutputMetadata)
+			}
+			break
+		}
 	}
 	pruneStaleToolOutputsIfLarge(reqMsgs, 96*1024)
 	return reqMsgs
@@ -802,9 +853,10 @@ func imageMessage(toolName string, images []tools.ImageAttachment) model.Message
 
 type toolExecResult struct {
 	ToolOutcome
-	ok     bool // compatibility with isToolFailure
-	rich   tools.RichOutput
-	walErr error
+	metadata string
+	ok       bool // compatibility with isToolFailure
+	rich     tools.RichOutput
+	walErr   error
 }
 
 func (out ToolOutcome) forLedger(args json.RawMessage) toolCallOutcome {
@@ -840,11 +892,12 @@ func (h Hooks) toolStart(tc model.ToolCall, args json.RawMessage) {
 func (e *Engine) rejectTool(tc model.ToolCall, status ToolStatus, reason string, cb Hooks) (toolCallOutcome, error) {
 	args := normalizeToolArgs(tc.Function.Arguments)
 	out := ToolOutcome{CallID: tc.ID, Name: tc.Function.Name, Status: status, Output: reason, Err: errors.New(reason)}
+	cb.guard.observeInRequestOrder(tc, &out)
 	cb.toolCall(tc, args)
 	if cb.OnToolResult != nil {
 		cb.OnToolResult(out)
 	}
-	return out.forLedger(args), e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: out.Name, Content: reason})
+	return out.forLedger(args), e.appendMessage(model.Message{Role: "tool", ToolCallID: tc.ID, Name: out.Name, Content: out.Output, ToolFailed: true})
 }
 
 type parallelToolCall struct {
@@ -908,6 +961,10 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 		kind := e.effectiveCapability(tool, args)
 		if e.Perms != nil {
 			if decision, _ := e.Perms.EvaluateTool(kind, tc.Function.Name); decision != permissions.Allow {
+				break
+			}
+			// A path rule needs the sequential path, where it can deny or prompt.
+			if d, _, err := e.fileRuleDecision(tc.Function.Name, args); err != nil || d != "" {
 				break
 			}
 		}
@@ -977,7 +1034,8 @@ func (e *Engine) toolEnv() *tools.Env {
 	if e.Perms != nil {
 		sbMode = e.Perms.EffectiveSandbox()
 	}
-	return &tools.Env{
+	env := &tools.Env{
+		ExtraDirs:   e.ExtraDirsSnapshot(),
 		Workspace:   e.Workspace,
 		SessionID:   e.SessionID,
 		Sandbox:     sbMode,
@@ -987,15 +1045,39 @@ func (e *Engine) toolEnv() *tools.Env {
 		LoadSkill:   e.loadSkill,
 		Delegate:    e.delegate,
 	}
+	if e.Store != nil {
+		env.StoreDir = e.Store.Dir()
+	}
+	return env
 }
 
 func (e *Engine) executeToolCall(ctx context.Context, tool tools.Tool, rawArgs json.RawMessage) (string, tools.RichOutput, error) {
 	env := e.toolEnv()
-	if active, ok := ctx.Value(unsandboxedCallKey{}).(func() bool); ok {
+	if audit, ok := ctx.Value(executionKey{}).(*executionAudit); ok && audit != nil && (tool.Name() == "background_run" || tool.Name() == "manage_task") && env.Tasks != nil {
+		env.FinalAudit = audit.final
+		if env.SessionID != "" {
+			if tool.Name() == "manage_task" {
+				var args tools.ManageArgs
+				if json.Unmarshal(rawArgs, &args) == nil && args.Action == "subagents" {
+					if err := env.Tasks.RecoverSubagents(audit.store, env.SessionID); err != nil {
+						return "", tools.RichOutput{}, err
+					}
+				}
+			}
+			if err := env.Tasks.BindBackground(audit.store, env.SessionID, audit.final); err != nil {
+				return "", tools.RichOutput{}, err
+			}
+		}
+	}
+	if review, ok := ctx.Value(unsandboxedCallKey{}).(shellReview); ok {
 		decision, _ := e.Perms.EvaluateTool(permissions.CapShell, tool.Name())
-		if !active() || decision == permissions.Deny || env.Sandbox != sandbox.ModeWorkspaceWrite {
+		if ctx.Err() != nil || !review.active() || e.SessionID != review.sessionID || e.PlanOnly || e.ReadOnlyHistory || e.DelegateDepth != 0 || decision == permissions.Deny || env.Sandbox != sandbox.ModeWorkspaceWrite {
 			return "", tools.RichOutput{}, errors.New("single-command approval expired")
 		}
+		if audit, _ := ctx.Value(executionKey{}).(*executionAudit); audit != nil && audit.event.Source == "review_unsandboxed_session" {
+			e.rememberUnsandboxedSession(review.sessionID)
+		}
+		env.ApprovedShell = &review.request
 		env.Sandbox = sandbox.ModeOff
 	}
 	if richTool, ok := tool.(tools.RichTool); ok {
@@ -1018,7 +1100,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		return nil, err
 	}
 	if e.Todos == nil {
-		e.Todos = tools.NewTodoStore()
+		e.Todos = tools.RestoreTodos(e.Messages)
 	}
 	if e.CurrentClient() == nil {
 		return nil, errModelClientNotConfigured
@@ -1062,7 +1144,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	guardedEmpty := false
 	guardedShellFail := false
 	guardedPendingTasks := false
-	guardedNarratedShell := false
+	cb.guard = &turnGuard{}
 
 	if e.HooksManager != nil {
 		if _, err := e.HooksManager.RunLifecycle(ctx, hooks.EventUserPromptSubmit, map[string]any{
@@ -1076,6 +1158,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	defer func() {
 		// Limit reports and final reviews can change the verdict before return.
 		if turnRes != nil {
+			turnRes.toolCalls, turnRes.readCalls = toolCallsUsed, ledger.reads
 			if stop := httpBudget.StopReason(false); stop != "" {
 				turnRes.StopReason = stop
 			}
@@ -1341,6 +1424,12 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				}
 				continue
 			}
+			if step+1 < maxSteps && toolCallsUsed < maxToolCalls && cb.guard.handoff(e, resp.Content) {
+				if err := e.appendMessage(model.Message{Role: "user", Content: "You wrote shell commands instead of invoking tool calls. Execute the command yourself via tools and verify real artifacts before finishing. Respect permissions and report concrete blockers."}); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if accept != nil && cb.OnTextDelta != nil {
 				cb.OnTextDelta(resp.Content)
 			}
@@ -1352,9 +1441,6 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				} else if wroteCode && len(failedChecks) > 0 && !guardedShellFail {
 					guardedShellFail = true
 					guardMsg = "Your last shell verification failed after modifying code. Fix the issue and re-run verification before finishing, or clearly report an external blocker."
-				} else if toolCallsUsed == 0 && !guardedNarratedShell && (strings.Contains(resp.Content, "```shell") || strings.Contains(resp.Content, "```bash") || strings.Contains(resp.Content, "```sh\n")) {
-					guardedNarratedShell = true
-					guardMsg = "You wrote shell commands as markdown text instead of invoking tool calls. Do NOT print code blocks of commands you intend to run—invoke the actual tools now and complete the task."
 				}
 				if guardMsg == "" && !guardedPendingTasks {
 					for _, item := range e.Todos.List() {
@@ -1553,10 +1639,178 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	return e.limitReport(ctx, ledger, maxSteps, "step_limit", i18n.T(e.Lang, "max_steps_reached", maxSteps), userInput, cb)
 }
 
-func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, tool tools.Tool, rawArgs json.RawMessage, hooks Hooks, pendingImages *[]model.Message) (toolCallOutcome, error) {
+type executionKey struct{}
+type executionAudit struct {
+	store  *store.Store
+	event  store.AuditEvent
+	verify bool
+}
+
+var attemptID atomic.Uint64
+var auditUnavailable = errors.New("execution audit unavailable")
+
+func (e *Engine) beginAudit(name string, args json.RawMessage) (*executionAudit, error) {
+	switch name {
+	case "shell", "background_run", "manage_task", "delegate":
+	default:
+		return nil, nil
+	}
+	s := e.Store
+	if s == nil {
+		var err error
+		s, err = store.Open()
+		if err != nil {
+			return nil, auditUnavailable
+		}
+	}
+	var in struct {
+		Action      string `json:"action"`
+		Permissions string `json:"sandbox_permissions"`
+	}
+	_ = json.Unmarshal(args, &in)
+	network, err := sandbox.NetworkFromEnv()
+	net := network.String()
+	if err != nil {
+		net = "invalid"
+	} else if strings.TrimSpace(os.Getenv(sandbox.NetworkEnv)) == "" {
+		net = "default"
+	}
+	policy := sandbox.ModeWorkspaceWrite
+	if e.Perms != nil {
+		policy = e.Perms.EffectiveSandbox()
+	}
+	a := &executionAudit{
+		store: s, verify: name == "manage_task" && in.Action == "verify",
+		event: store.AuditEvent{
+			Attempt: attemptID.Add(1), Tool: name, Session: e.SessionID, Operation: string(args),
+			Policy: string(policy), Network: net, RequestedEscalation: in.Permissions == "require_escalated",
+		},
+	}
+	outcome := "passed"
+	if name == "shell" || name == "background_run" {
+		if _, err := tools.ParseShellRequest(args); err != nil {
+			outcome = "blocked"
+		} else if e.Perms != nil {
+			return a, nil
+		}
+	}
+	return a, a.write("preflight", outcome)
+}
+
+func (e *Engine) RecoverBackground() error {
+	if e.Store == nil || e.Tasks == nil || e.SessionID == "" {
+		return nil
+	}
+	a := executionAudit{store: e.Store, event: store.AuditEvent{Session: e.SessionID, Policy: "unknown", Network: "unknown"}}
+	return errors.Join(e.Tasks.BindBackground(e.Store, e.SessionID, a.final), e.Tasks.RecoverSubagents(e.Store, e.SessionID))
+}
+
+func (a *executionAudit) write(stage, outcome string) error {
+	if a == nil {
+		return nil
+	}
+	row := a.event
+	row.Stage = stage
+	row.Outcome = outcome
+	if a.store.Audit(row) != nil {
+		return auditUnavailable
+	}
+	return nil
+}
+
+func (a executionAudit) final(id string, status tools.TaskStatus, exitCode *int, origin string) error {
+	a.event.TaskID = id
+	a.event.Status = string(status)
+	a.event.ExitCode = exitCode
+	a.event.Origin = origin
+	a.event.Tool = "background_run"
+	if origin == "recovery" {
+		a.event.Operation = id
+		a.event.Attempt = attemptID.Add(1)
+		a.event.RequestedEscalation = false
+		a.event.UnsandboxedOnce = false
+		a.event.UnsandboxedSession = false
+		a.event.Source = ""
+	}
+	return a.write("background_final", string(status))
+}
+
+func (a *executionAudit) approved(ctx context.Context) (context.Context, error) {
+	if a == nil {
+		return ctx, nil
+	}
+	_, lifted := ctx.Value(unsandboxedCallKey{}).(shellReview)
+	a.event.UnsandboxedOnce = lifted && !a.event.UnsandboxedSession
+	if err := a.write("authorization", "allowed"); err != nil {
+		return ctx, err
+	}
+	if err := a.write("review", "approved"); err != nil {
+		return ctx, err
+	}
+	return context.WithValue(ctx, executionKey{}, a), nil
+}
+
+func (e *Engine) hasUnsandboxedSession(id string) bool {
+	e.unsandboxedMu.Lock()
+	defer e.unsandboxedMu.Unlock()
+	return id != "" && e.unsandboxedSessions[id]
+}
+
+func (e *Engine) rememberUnsandboxedSession(id string) {
+	e.unsandboxedMu.Lock()
+	defer e.unsandboxedMu.Unlock()
+	if e.unsandboxedSessions == nil {
+		e.unsandboxedSessions = make(map[string]bool)
+	}
+	e.unsandboxedSessions[id] = true
+}
+
+func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, tool tools.Tool, rawArgs json.RawMessage, hooks Hooks, pendingImages *[]model.Message) (out toolCallOutcome, runErr error) {
+	audit, err := e.beginAudit(tool.Name(), rawArgs)
+	if err != nil {
+		return e.rejectTool(tc, ToolBlocked, err.Error(), hooks)
+	}
+	auditPending := true
+	defer func() {
+		if !auditPending || audit == nil {
+			return
+		}
+		if ctx.Err() != nil || toolInterrupted(runErr) || out.unknown {
+			_ = audit.write("result", "interrupted")
+		} else if out.blocked || out.failed {
+			if audit.write("authorization", "denied") != nil {
+				runErr = auditUnavailable
+			}
+		}
+	}()
+	if ctx.Err() != nil {
+		return toolCallOutcome{}, ctx.Err()
+	}
 	execCtx := ctx
 	isWorktreeDelegate := e.isDelegateWorktree(tool, rawArgs)
+	var request tools.ShellRequest
+	switch tool.(type) {
+	case *tools.ShellTool, *tools.BackgroundRunTool:
+		var err error
+		request, err = tools.ParseShellRequest(rawArgs)
+		if err != nil {
+			return e.rejectTool(tc, ToolFailed, err.Error(), hooks)
+		}
+		if e.PlanOnly {
+			return e.rejectTool(tc, ToolBlocked, i18n.T(e.Lang, "plan_mode_blocked", tool.Name()), hooks)
+		}
+		if request.RequiresEscalation() {
+			if e.Perms == nil {
+				return e.rejectTool(tc, ToolBlocked, "Single-command approval unavailable.", hooks)
+			}
+			if e.Perms.ForbidsEscalation() {
+				return e.rejectTool(tc, ToolBlocked, "Escalated shell execution is denied in subagent context.", hooks)
+			}
+		}
+	}
 
+	reviewedOnce := false
+	fileTargets := e.fileRuleTargets(tool.Name(), rawArgs)
 	if e.Perms != nil {
 		capability := e.effectiveCapability(tool, rawArgs)
 		permToolName := tc.Function.Name
@@ -1569,6 +1823,9 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 		}
 
 		capabilities := []permissions.Capability{capability}
+		if tool.Name() == "manage_task" && len(fileTargets) > 0 {
+			capabilities = append(capabilities, permissions.CapRead)
+		}
 		if tool.Name() == "browser" && classify(tc).exec {
 			// Saving a screenshot is both a web action and a workspace write.
 			capabilities = append(capabilities, permissions.CapWrite)
@@ -1576,15 +1833,82 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 		for _, capability := range capabilities {
 			decision, blockedByPlan := e.Perms.EvaluateTool(capability, permToolName)
 			approvalCtx := ctx
-			switch tool.(type) {
-			case *tools.ShellTool, *tools.BackgroundRunTool:
-				active, _ := ctx.Value(localTurnKey{}).(func() bool)
-				if e.DelegateDepth == 0 && !e.ReadOnlyHistory && !e.PlanOnly && active != nil && active() {
-					if e.Perms.TakeShellPrompt() && decision == permissions.Allow {
-						decision = permissions.Ask
+			autoSource := ""
+			if len(fileTargets) > 0 && capability != permissions.CapWeb && (tool.Name() != "manage_task" || capability == permissions.CapRead) {
+				resolved, mandatory, err := e.Perms.EvaluateFile(permToolName, fileTargets)
+				if err != nil {
+					return e.rejectTool(tc, ToolBlocked, "Cannot load permission-rules.json; file access blocked.", hooks)
+				}
+				decision = permissions.StricterDecision(decision, resolved)
+				if mandatory {
+					approvalCtx = context.WithValue(ctx, mandatoryFileKey{}, true)
+				}
+			}
+			if request.Command != "" {
+				resolved, mandatory, err := e.Perms.EvaluateCommand(permToolName, request.Command)
+				if err != nil {
+					return e.rejectTool(tc, ToolBlocked, "Cannot load permission-rules.json; shell blocked.", hooks)
+				}
+				if decision == permissions.Deny || resolved == permissions.Deny || blockedByPlan {
+					if blockedByPlan {
+						denyMsg = i18n.T(e.Lang, "plan_mode_blocked", planLabel)
 					}
-					if e.Perms.EffectiveSandbox() == sandbox.ModeWorkspaceWrite {
-						approvalCtx = context.WithValue(ctx, shellPromptKey{}, active)
+					return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
+				}
+				decision = resolved
+				active, _ := ctx.Value(localTurnKey{}).(func() bool)
+				local := e.DelegateDepth == 0 && !e.ReadOnlyHistory && !e.Perms.Detached() && !e.Perms.ForbidsEscalation() && active != nil && active()
+				once := local && e.Perms.TakeShellPrompt()
+				if mandatory || once {
+					approvalCtx = context.WithValue(ctx, mandatoryShellKey{}, true)
+					decision = permissions.Ask
+				}
+				mode := e.Perms.EffectiveSandbox()
+				eligible := local && mode == sandbox.ModeWorkspaceWrite
+				backendErr := sandbox.EnsureSupported(mode)
+				unavailable := mode == sandbox.ModeWorkspaceWrite && backendErr != nil
+				allowSession := eligible && unavailable && !mandatory && !once
+				session := allowSession && e.hasUnsandboxedSession(e.SessionID)
+				global := allowSession && e.Perms.GlobalAutoApprove()
+				if eligible {
+					review := shellReview{request: request, active: active, sessionID: e.SessionID, unavailable: unavailable, allowSession: allowSession}
+					approvalCtx = context.WithValue(approvalCtx, shellPromptKey{}, review)
+				}
+				preflightErr := backendErr
+				if eligible && (request.RequiresEscalation() || once || session || global || (unavailable && e.Approve != nil)) {
+					preflightErr = nil
+				}
+				if preflightErr == nil {
+					preflightErr = sandbox.CheckNetwork()
+				}
+				if unavailable && e.Approve == nil && !session && !global && preflightErr == nil {
+					preflightErr = backendErr
+				}
+				outcome := "passed"
+				if preflightErr != nil {
+					outcome = "blocked"
+				}
+				if err := audit.write("preflight", outcome); err != nil {
+					auditPending = false
+					return e.rejectTool(tc, ToolBlocked, err.Error(), hooks)
+				}
+				if preflightErr != nil {
+					reason := preflightErr.Error()
+					if errors.Is(preflightErr, sandbox.ErrLandlockUnavailable) {
+						reason = "backend_unavailable: " + reason
+					}
+					return e.rejectTool(tc, ToolBlocked, reason, hooks)
+				}
+				if request.RequiresEscalation() || unavailable {
+					if !CanApproveUnsandboxed(approvalCtx) {
+						return e.rejectTool(tc, ToolBlocked, "Unsandboxed execution requires active local workspace-write approval. Do not retry.", hooks)
+					}
+					decision = permissions.Ask
+					if session || global {
+						autoSource = "global_auto_unsandboxed"
+						if session {
+							autoSource = "session_unsandboxed"
+						}
 					}
 				}
 			}
@@ -1596,7 +1920,9 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 				return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
 			case permissions.Ask:
 				choice := ApproveDeny
-				if err := e.HooksManager.RunToolEvent(ctx, "pre_approval", permToolName, rawArgs, e.Workspace); err != nil {
+				if autoSource != "" {
+					choice = ApproveUnsandboxedSession
+				} else if err := e.HooksManager.RunToolEvent(ctx, "pre_approval", permToolName, rawArgs, e.Workspace); err != nil {
 					if ctx.Err() != nil {
 						return toolCallOutcome{}, ctx.Err()
 					}
@@ -1617,13 +1943,38 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 						choice = ApproveDeny
 					}
 				}
+				if RequiresUnsandboxed(approvalCtx) && choice != ApproveUnsandboxedOnce && choice != ApproveUnsandboxedSession {
+					return e.rejectTool(tc, ToolBlocked, i18n.T(e.Lang, "approval_denied_msg", permToolName), hooks)
+				}
+				reviewedOnce = choice == ApproveUnsandboxedOnce || (choice == ApproveOnce && (request.Command != "" || MandatoryFileReview(approvalCtx) || capability == permissions.CapRead))
 				switch choice {
+				case ApproveUnsandboxedSession:
+					review, ok := approvalCtx.Value(shellPromptKey{}).(shellReview)
+					if !ok || !review.allowSession || (autoSource == "" && review.sessionID == "") || e.SessionID != review.sessionID || !CanApproveUnsandboxed(approvalCtx) {
+						return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
+					}
+					reviewedOnce = true
+					audit.event.Source = autoSource
+					if autoSource == "" {
+						audit.event.Source = "review_unsandboxed_session"
+					}
+					audit.event.UnsandboxedSession = true
+					fallthrough
 				case ApproveUnsandboxedOnce:
 					if !CanApproveUnsandboxed(approvalCtx) {
 						return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
 					}
 					execCtx = context.WithValue(ctx, unsandboxedCallKey{}, approvalCtx.Value(shellPromptKey{}))
 				case ApproveSession:
+					if MandatoryFileReview(approvalCtx) {
+						return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
+					}
+					if request.Command != "" {
+						current, required, err := e.Perms.EvaluateCommand(permToolName, request.Command)
+						if MandatoryShellReview(approvalCtx) || required || err != nil || current == permissions.Deny {
+							return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
+						}
+					}
 					e.Perms.GrantSession(capability, permToolName)
 				case ApproveOnce:
 					if isWorktreeDelegate {
@@ -1636,10 +1987,22 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 		}
 	}
 
+	if e.Perms != nil && request.Command != "" {
+		execCtx = context.WithValue(execCtx, commandReviewKey{}, reviewedOnce)
+	}
+	if e.Perms != nil && len(fileTargets) > 0 {
+		execCtx = context.WithValue(execCtx, fileReviewKey{}, reviewedOnce)
+	}
+	execCtx, err = audit.approved(execCtx)
+	if err != nil {
+		auditPending = false
+		return e.rejectTool(tc, ToolBlocked, err.Error(), hooks)
+	}
 	if err := e.recordToolStart(tc, rawArgs); err != nil {
 		return toolCallOutcome{}, err
 	}
 	hooks.toolStart(tc, rawArgs)
+	auditPending = false
 	result := e.runApprovedTool(execCtx, tc, tool, rawArgs)
 	if err := e.publishToolResult(tc, result, hooks, pendingImages); err != nil {
 		return toolCallOutcome{}, err
@@ -1690,7 +2053,38 @@ func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool to
 	result := toolExecResult{ToolOutcome: ToolOutcome{CallID: tc.ID, Name: name}}
 	preErr := e.HooksManager.RunPreTool(ctx, name, args, e.Workspace)
 	if preErr != nil {
-		result.Err = fmt.Errorf("blocked by pre_tool hook: %w", preErr)
+		preErr = fmt.Errorf("blocked by pre_tool hook: %w", preErr)
+	}
+	if once, ok := ctx.Value(commandReviewKey{}).(bool); ok && preErr == nil {
+		request, parseErr := tools.ParseShellRequest(args)
+		d, mandatory, err := e.Perms.EvaluateCommand(name, request.Command)
+		if a, _ := ctx.Value(executionKey{}).(*executionAudit); a != nil && a.event.UnsandboxedSession && (mandatory || sandbox.EnsureSupported(sandbox.ModeWorkspaceWrite) == nil) {
+			preErr = errors.New("unsandboxed authorization changed; not executed")
+		}
+		if parseErr != nil || err != nil || d == permissions.Deny || (d == permissions.Ask && !once) {
+			preErr = errors.New("command authorization changed; not executed")
+		}
+	}
+	// The rules are reread right before execution, also for calls that joined a
+	// parallel batch, so a rule added since the decision is honored.
+	if e.Perms != nil && preErr == nil {
+		if targets := e.fileRuleTargets(name, args); len(targets) > 0 {
+			once, _ := ctx.Value(fileReviewKey{}).(bool)
+			if name == "manage_task" {
+				if d, _ := e.Perms.EvaluateTool(permissions.CapRead, "read_file"); d == permissions.Deny || d == permissions.Ask && !once {
+					preErr = errors.New("read authorization changed; not executed")
+				}
+			}
+			if d, _, err := e.Perms.EvaluateFile(name, targets); err != nil || d == permissions.Deny || (d == permissions.Ask && !once) {
+				preErr = errors.New("file access authorization changed; not executed")
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		preErr = ctx.Err()
+	}
+	if preErr != nil {
+		result.Err = preErr
 	} else {
 		result.Output, result.rich, result.Err = e.executeToolCall(ctx, tool, args)
 	}
@@ -1714,12 +2108,44 @@ func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool to
 	default:
 		result.Status = ToolSucceeded
 	}
+	if name == "delegate" {
+		var report struct {
+			Passed *bool  `json:"verify_passed"`
+			Error  string `json:"error"`
+		}
+		if json.Unmarshal([]byte(result.Output), &report) == nil && report.Passed != nil && !*report.Passed {
+			if result.Status == ToolSucceeded {
+				result.Status = ToolFailed
+			}
+			if report.Error != "" {
+				execErr = nil
+			}
+		}
+	}
 	result.ok = result.Status == ToolSucceeded
+	if a, _ := ctx.Value(executionKey{}).(*executionAudit); a != nil {
+		outcome := string(result.Status)
+		if result.Status == ToolUnknown {
+			outcome = "interrupted"
+		}
+		if a.verify {
+			row := *a
+			if report, ok := verificationReport(result.Output); ok {
+				row.event.BusinessVerified = &report.BusinessVerified
+				row.event.Passed = &report.Passed
+			}
+			result.walErr = row.write("verify", outcome)
+		}
+		result.walErr = errors.Join(result.walErr, a.write("result", outcome))
+	}
 	if !result.ok {
 		_ = e.HooksManager.RunToolEvent(ctx, "tool_error", name, nil, e.Workspace)
 	}
-	result.walErr = e.recordToolEnd(result.ToolOutcome)
+	result.walErr = errors.Join(result.walErr, e.recordToolEnd(result.ToolOutcome))
 	// Preserve the original rich output without appending a synthetic error.
+	if name == "read_file" && result.ok {
+		result.Output, result.metadata = separateLineMetadata(result.Output)
+	}
 	result.Output = formatToolResult(result.Output, execErr)
 	if preErr == nil {
 		notes := e.HooksManager.RunPostTool(ctx, name, args, result.Output, result.Err, e.Workspace)
@@ -1734,6 +2160,11 @@ func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool to
 }
 
 func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hooks Hooks, pendingImages *[]model.Message) error {
+	hooks.guard.observeInRequestOrder(tc, &result.ToolOutcome)
+	content := result.Output
+	if result.metadata != "" {
+		result.Output += result.metadata
+	}
 	if hooks.OnToolResult != nil {
 		hooks.OnToolResult(result.ToolOutcome)
 	}
@@ -1745,10 +2176,12 @@ func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hoo
 	}
 
 	if err := e.appendMessage(model.Message{
-		Role:       "tool",
-		ToolCallID: tc.ID,
-		Name:       tc.Function.Name,
-		Content:    result.Output,
+		Role:           "tool",
+		ToolCallID:     tc.ID,
+		Name:           tc.Function.Name,
+		Content:        content,
+		ToolFailed:     !result.ok,
+		OutputMetadata: result.metadata,
 	}); err != nil {
 		return err
 	}
@@ -1762,6 +2195,17 @@ func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hoo
 func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolCall, hooks Hooks, pendingImages *[]model.Message) ([]toolCallOutcome, error) {
 	if len(batch) > 0 && batch[0].tool.Name() == "delegate" && ctx.Value(delegateWaveKey{}) == nil {
 		ctx = withDelegateWave(ctx)
+	}
+	contexts := make([]context.Context, len(batch))
+	for k, call := range batch {
+		a, err := e.beginAudit(call.tool.Name(), call.rawArgs)
+		if err != nil {
+			return nil, err
+		}
+		contexts[k], err = a.approved(ctx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	for _, call := range batch {
 		if err := e.recordToolStart(call.tc, call.rawArgs); err != nil {
@@ -1779,7 +2223,7 @@ func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolC
 		go func(k int) {
 			defer wg.Done()
 			call := batch[k]
-			results[k] = e.runApprovedTool(ctx, call.tc, call.tool, call.rawArgs)
+			results[k] = e.runApprovedTool(contexts[k], call.tc, call.tool, call.rawArgs)
 		}(k)
 	}
 	wg.Wait()

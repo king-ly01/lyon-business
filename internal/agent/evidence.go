@@ -94,6 +94,14 @@ func (a *acceptance) observe(tc model.ToolCall, act activity, out toolCallOutcom
 	name := tc.Function.Name
 	action := strings.ToLower(strings.TrimSpace(in.Action))
 	text, _, _ = strings.Cut(text, "\n[post_tool hook]")
+	if name == "manage_task" && action == "verify" {
+		report, ok := verificationReport(text)
+		if ok && !out.failed && !out.blocked && report.BusinessVerified && report.Passed {
+			a.checked = true
+			a.log("ok: background artifact checks")
+		}
+		return
+	}
 	command := strings.TrimSpace(in.Command)
 	runner := name == "shell" && runtimeRunner.MatchString(command)
 	check := name == "shell" && (act.check || runner)

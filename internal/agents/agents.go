@@ -1,12 +1,15 @@
 package agents
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/permissions"
 	"github.com/king-ly01/lyonex/internal/plugins"
 )
 
@@ -21,18 +24,24 @@ type DirSpec struct {
 	Scope string
 }
 
+type AgentPermCap = permissions.DelegateCap
+
 // AgentDef describes a custom agent loaded from a markdown definition file.
 type AgentDef struct {
-	Name         string
-	Description  string
-	Model        string
-	Mode         string // "readonly" (default), "worktree", or "auto"
-	Effort       string // "", "none", "low", "medium", or "high"
-	Tools        []string
-	MaxSteps     int
-	SystemPrompt string
-	Path         string
-	Scope        string
+	TimeoutSecs     int
+	MaxVerifyRounds *int
+	Permissions     *AgentPermCap
+	invalidLimits   bool
+	Name            string
+	Description     string
+	Model           string
+	Mode            string // "readonly" (default), "worktree", or "auto"
+	Effort          string // "", "none", "low", "medium", or "high"
+	Tools           []string
+	MaxSteps        int
+	SystemPrompt    string
+	Path            string
+	Scope           string
 }
 
 // Discover loads project agents before global agents so project names take precedence.
@@ -86,6 +95,9 @@ func LoadFromDirs(dirs []DirSpec) ([]AgentDef, error) {
 			}
 			fallback := strings.TrimSuffix(entry.Name(), ext)
 			agent := parseAgentFile(string(data), fallback)
+			if agent.invalidLimits {
+				return list, &os.PathError{Op: "invalid agent limits", Path: path, Err: os.ErrInvalid}
+			}
 			agent.Name = strings.TrimSpace(agent.Name)
 			if agent.Name == "" {
 				continue
@@ -138,8 +150,9 @@ func parseAgentFile(content, fallback string) AgentDef {
 }
 
 func parseFrontmatter(agent *AgentDef, lines []string) {
-	inTools := false
+	inTools, inPermissions := false, false
 	for _, line := range lines {
+		indented := strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
@@ -158,7 +171,42 @@ func parseFrontmatter(agent *AgentDef, lines []string) {
 			continue
 		}
 		value := unquoteYAML(raw)
-		switch strings.ToLower(strings.TrimSpace(key)) {
+		key = strings.ToLower(strings.TrimSpace(key))
+		if inPermissions && indented {
+			if !slices.Contains([]string{"read", "write", "shell", "mode", "sandbox"}, key) {
+				agent.invalidLimits = true
+				continue
+			}
+			data, _ := json.Marshal(map[string]string{key: value})
+			if json.Unmarshal(data, agent.Permissions) != nil || !agent.Permissions.Valid() {
+				agent.invalidLimits = true
+			}
+			continue
+		}
+		inPermissions = false
+		switch key {
+		case "permissions":
+			agent.Permissions = &AgentPermCap{}
+			inPermissions = value == ""
+			if !inPermissions {
+				d := json.NewDecoder(strings.NewReader(value))
+				d.DisallowUnknownFields()
+				if !json.Valid([]byte(value)) || d.Decode(agent.Permissions) != nil || !agent.Permissions.Valid() {
+					agent.invalidLimits = true
+				}
+			}
+		case "timeout_secs":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 || n > 600 {
+				agent.invalidLimits = true
+			}
+			agent.TimeoutSecs = n
+		case "max_verify_rounds":
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 0 || n > 3 {
+				agent.invalidLimits = true
+			}
+			agent.MaxVerifyRounds = &n
 		case "name":
 			if value != "" {
 				agent.Name = value

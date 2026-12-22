@@ -268,6 +268,7 @@ func (a *app) cmdHistory(redo bool) error {
 		a.engine.StoreRevision = rev
 	}
 	a.engine.Messages = cloneMessages(msgs)
+	a.engine.Todos = tools.RestoreTodos(msgs)
 	*from = slices.Delete(*from, n-1, n)
 	*to = append(*to, record)
 	fmt.Fprintf(a.stdout, "%s complete (%d files, %d messages)\n", action, len(changes), len(msgs))

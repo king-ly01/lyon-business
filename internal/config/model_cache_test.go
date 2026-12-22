@@ -9,9 +9,10 @@ import (
 	"reflect"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
+
+	"github.com/king-ly01/lyonex/internal/osport"
 )
 
 func TestCanonicalModelEndpoint(t *testing.T) {
@@ -373,14 +374,14 @@ func TestMergeEndpointModelsConcurrentAndFlock(t *testing.T) {
 		t.Fatalf("invalid persisted JSON: %v", err)
 	}
 
-	// Verify syscall.Flock on .model-cache.lock blocks MergeEndpointModels until unlocked.
+	// Verify the osport lock on .model-cache.lock blocks MergeEndpointModels until unlocked.
 	lockPath := filepath.Join(cfgDir, ".model-cache.lock")
 	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, FileMode)
 	if err != nil {
 		t.Fatalf("open lockfile: %v", err)
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	if err := osport.Lock(int(lockFile.Fd()), osport.Exclusive); err != nil {
 		t.Fatalf("acquire external LOCK_EX: %v", err)
 	}
 
@@ -392,12 +393,12 @@ func TestMergeEndpointModelsConcurrentAndFlock(t *testing.T) {
 
 	select {
 	case err := <-done:
-		_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+		_ = osport.Lock(int(lockFile.Fd()), osport.Unlock)
 		t.Fatalf("MergeEndpointModels completed while external Flock was held (err=%v)", err)
 	case <-time.After(30 * time.Millisecond):
 	}
 
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN); err != nil {
+	if err := osport.Lock(int(lockFile.Fd()), osport.Unlock); err != nil {
 		t.Fatalf("release external LOCK_EX: %v", err)
 	}
 

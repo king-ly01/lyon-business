@@ -699,11 +699,24 @@ func (a *app) cmdAddDir(arg string) error {
 		}
 		alias = base
 	}
+	if strings.HasPrefix(alias, "@") || strings.ContainsAny(alias, "/\\\r\n") || alias == "." || alias == ".." {
+		return errors.New("invalid directory alias")
+	}
+	identity, err := os.Lstat(absPath)
+	if err != nil || !identity.IsDir() {
+		return errors.New("expected a directory, not a symlink")
+	}
 
 	dirs := a.engine.ExtraDirsSnapshot()
 	updated := false
 	for i := range dirs {
 		if dirs[i].Path == absPath {
+			for j, other := range dirs {
+				if i != j && strings.EqualFold(other.Alias, alias) {
+					return errors.New("directory alias already in use")
+				}
+			}
+			dirs[i].Identity = identity
 			dirs[i].Alias = alias
 			updated = true
 			break
@@ -714,6 +727,7 @@ func (a *app) cmdAddDir(arg string) error {
 			for i := range dirs {
 				if strings.EqualFold(strings.TrimPrefix(dirs[i].Alias, "@"), alias) {
 					dirs[i].Path = absPath
+					dirs[i].Identity = identity
 					dirs[i].Alias = alias
 					updated = true
 					break
@@ -737,7 +751,7 @@ func (a *app) cmdAddDir(arg string) error {
 		}
 	}
 	if !updated {
-		dirs = append(dirs, agent.ExtraDir{Alias: alias, Path: absPath})
+		dirs = append(dirs, agent.ExtraDir{Alias: alias, Path: absPath, Identity: identity})
 	}
 	a.engine.SetExtraDirs(dirs)
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "add_dir_added", fmt.Sprintf("@%s (%s)", alias, absPath)))

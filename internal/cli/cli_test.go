@@ -16,7 +16,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 
@@ -204,6 +203,49 @@ func toolCall(id, name, args string) model.ToolCall {
 			Name:      name,
 			Arguments: args,
 		},
+	}
+}
+
+func TestCompactBytesFallback(t *testing.T) {
+	ws, _, _ := setupEnv(t, "en")
+	t.Setenv("LYON_MAX_RETRIES", "0")
+	st, err := store.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := st.Create(ws, "mock-model", "byte budget")
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := []model.Message{
+		{Role: "user", Content: "inspect"},
+		{Role: "assistant", ToolCalls: []model.ToolCall{toolCall("read", "read_file", `{"path":"build.log"}`)}},
+		{Role: "tool", ToolCallID: "read", Content: strings.Repeat("x", 3000)},
+		{Role: "assistant", Content: "read"},
+		{Role: "user", Content: "check"},
+		{Role: "assistant", Content: "checked"},
+	}
+	if _, err := st.ReplaceMessages(meta.ID, msgs, meta.Revision); err != nil {
+		t.Fatal(err)
+	}
+	srv := newCLIChatServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "summary unavailable", http.StatusInternalServerError)
+	}, sseHandler("resumed", "", nil))
+	configureProfile(t, srv.URL(), "mock-model")
+	code, out, stderr := runHeadlessCLI(t, []string{"-C", ws, "--resume", meta.ID, "--compact-bytes", "2048", "-p", "continue"})
+	if code != 0 || !strings.Contains(out, "resumed") {
+		t.Fatalf("exit %d: %s %s", code, out, stderr)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.bodies) != 2 || !strings.Contains(fmt.Sprint(srv.bodies[0]["messages"]), "Summarize this conversation history") {
+		t.Fatal("expected a summary request followed by the resumed turn")
+	}
+	continued := fmt.Sprint(srv.bodies[1]["messages"])
+	for _, section := range []string{"[open_tasks]", "[modified_files]", "[last_error]", "[spilled_outputs]"} {
+		if !strings.Contains(continued, section) {
+			t.Errorf("missing %s after summary HTTP 500", section)
+		}
 	}
 }
 
@@ -966,12 +1008,12 @@ func TestInteractiveOnceUnderAuto(t *testing.T) {
 				toolCall("c2", "shell", `{"command":"echo next >> marker"}`),
 			}), sseHandler("done", "", nil))
 			configureProfile(t, srv.URL(), "mock-model")
-			input := "/permissions once\rrun\r5/exit\r"
+			input := "/permissions once\rrun\r53/exit\r"
 			if cancel {
-				input = "/permissions once\r/permissions once cancel\rrun\r/exit\r"
+				input = "/permissions once\r/permissions once cancel\rrun\r33/exit\r"
 			}
 			code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--auto"}, input)
-			if code != 0 || strings.Contains(out, "5. Run once without sandbox") == cancel {
+			if code != 0 || strings.Count(out, "5. Run once unsandboxed") != 2 || (strings.Count(out, "6. Allow unsandboxed this session") == 2) != cancel {
 				t.Fatalf("code=%d stderr=%s output=%s", code, stderr, out)
 			}
 			data, err := os.ReadFile(filepath.Join(ws, "marker"))
@@ -1158,67 +1200,6 @@ func TestMCPFailureIsNonFatal(t *testing.T) {
 	}
 	if !strings.Contains(out, "Goodbye!") {
 		t.Errorf("output missing goodbye:\n%s", out)
-	}
-}
-
-func TestInteractiveSigintCancelsTurnOnly(t *testing.T) {
-	ws, _, _ := setupEnv(t, "en")
-	started := make(chan struct{})
-	reqCanceled := make(chan struct{})
-	srv := newCLIChatServer(t, func(w http.ResponseWriter, r *http.Request) {
-		close(started)
-		<-r.Context().Done()
-		close(reqCanceled)
-	})
-	configureProfile(t, srv.URL(), "mock-model")
-
-	pr, pw := io.Pipe()
-	var out, stderr bytes.Buffer
-	term := ui.NewTestTerminal(pr, &out, 100, 30, false)
-
-	done := make(chan int, 1)
-	go func() {
-		done <- Run([]string{"-C", ws}, term, &out, &stderr)
-	}()
-
-	if _, err := io.WriteString(pw, "long turn\r"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("model turn did not start")
-	}
-
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatalf("send SIGINT: %v", err)
-	}
-
-	select {
-	case <-reqCanceled:
-	case <-time.After(5 * time.Second):
-		t.Fatal("request context was not canceled by SIGINT")
-	}
-	if _, err := io.WriteString(pw, "/exit\r"); err != nil {
-		t.Fatal(err)
-	}
-	_ = pw.Close()
-
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr.String())
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("REPL did not exit after SIGINT + /exit")
-	}
-
-	got := out.String()
-	if !strings.Contains(got, i18n.T("en", "cancelled")) {
-		t.Errorf("output missing localized cancelled notice:\n%s", got)
-	}
-	if !strings.Contains(got, i18n.T("en", "goodbye")) {
-		t.Errorf("REPL did not return to prompt after SIGINT:\n%s", got)
 	}
 }
 
@@ -1768,108 +1749,6 @@ func TestInteractiveModelsLiveSwitchKeepsSession(t *testing.T) {
 	}
 }
 
-// Ctrl+C during a slow /models fetch aborts the discovery only: the localized
-// cancelled notice is printed, no fallback picker opens, and the REPL keeps
-// running on the same model.
-func TestInteractiveSigintAbortsModelDiscovery(t *testing.T) {
-	ws, _, _ := setupEnv(t, "en")
-	started := make(chan struct{}, 1)
-	reqCanceled := make(chan struct{}, 1)
-	var mu sync.Mutex
-	var paths []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		paths = append(paths, r.URL.Path)
-		mu.Unlock()
-		select {
-		case started <- struct{}{}:
-		default:
-		}
-		<-r.Context().Done()
-		select {
-		case reqCanceled <- struct{}{}:
-		default:
-		}
-	}))
-	defer srv.Close()
-	configureProfile(t, srv.URL, "mock-model")
-
-	pr, pw := io.Pipe()
-	var out, stderr bytes.Buffer
-	term := ui.NewTestTerminal(pr, &out, 100, 30, false)
-
-	done := make(chan int, 1)
-	go func() {
-		done <- Run([]string{"-C", ws}, term, &out, &stderr)
-	}()
-
-	if _, err := io.WriteString(pw, "/models\r"); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("model discovery did not reach the server")
-	}
-
-	if err := syscall.Kill(os.Getpid(), syscall.SIGINT); err != nil {
-		t.Fatalf("send SIGINT: %v", err)
-	}
-	select {
-	case <-reqCanceled:
-	case <-time.After(5 * time.Second):
-		t.Fatal("discovery request was not canceled by SIGINT")
-	}
-	if _, err := io.WriteString(pw, "/status\r/exit\r"); err != nil {
-		t.Fatal(err)
-	}
-	_ = pw.Close()
-
-	select {
-	case code := <-done:
-		if code != 0 {
-			t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr.String())
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("REPL did not exit after SIGINT + /exit")
-	}
-
-	got := out.String()
-	if !strings.Contains(got, i18n.T("en", "cancelled")) {
-		t.Errorf("output missing localized cancelled notice:\n%s", got)
-	}
-	for _, unwanted := range []string{i18n.T("en", "models_fallback", ""), "Model discovery unavailable", i18n.T("en", "models_title"), "Switched model to:"} {
-		if strings.Contains(got, unwanted) {
-			t.Errorf("aborted discovery printed %q:\n%s", unwanted, got)
-		}
-	}
-	if !strings.Contains(got, "Model: mock-model") {
-		t.Errorf("model changed by the aborted discovery:\n%s", got)
-	}
-	if !strings.Contains(got, i18n.T("en", "goodbye")) {
-		t.Errorf("REPL did not return to the prompt after SIGINT:\n%s", got)
-	}
-	if strings.Contains(stderr.String(), "warning") {
-		t.Errorf("stderr = %q, want no warnings", stderr.String())
-	}
-
-	// The canceled fetch is not retried on the alternate endpoint.
-	mu.Lock()
-	gotPaths := append([]string(nil), paths...)
-	mu.Unlock()
-	if len(gotPaths) != 1 || gotPaths[0] != "/models" {
-		t.Errorf("requested paths = %v, want only [/models]", gotPaths)
-	}
-	pf, err := config.LoadProfiles()
-	if err != nil {
-		t.Fatalf("LoadProfiles: %v", err)
-	}
-	if active, ok := pf.ActiveProfile(); !ok || active.Model != "mock-model" {
-		t.Errorf("profile changed by the aborted discovery: %+v", active)
-	}
-	assertNoForbiddenCLI(t, got)
-}
-
 func TestMCPStatusShowsTransportAndRedactsURL(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
 	cfg := config.MCPConfig{MCPServers: map[string]config.MCPServerConfig{
@@ -1942,5 +1821,37 @@ func TestZeroReadBudget(t *testing.T) {
 	opts, _, done := parseFlags([]string{"--max-read-calls", "0"}, io.Discard, io.Discard)
 	if done || opts.MaxReadCalls == nil || *opts.MaxReadCalls != 0 {
 		t.Fatal("explicit zero lost")
+	}
+}
+
+func TestRunCommandFlags(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	for _, tc := range []struct {
+		args           []string
+		follow, cancel string
+		list           bool
+	}{
+		{[]string{"--follow-run=" + id}, id, "", false},
+		{[]string{"--cancel-run=" + id}, "", id, false},
+		{[]string{"--follow-run", id}, id, "", false},
+		{[]string{"--cancel-run", id}, "", id, false},
+		{[]string{"--list-runs"}, "", "", true},
+	} {
+		opts, code, done := parseFlags(tc.args, io.Discard, io.Discard)
+		if done || code != 0 || opts.FollowRun != tc.follow || opts.CancelRun != tc.cancel || opts.ListRuns != tc.list {
+			t.Errorf("%s: done=%v code=%d follow=%q cancel=%q list=%v", strings.Join(tc.args, " "), done, code, opts.FollowRun, opts.CancelRun, opts.ListRuns)
+		}
+	}
+	for _, args := range [][]string{
+		{"--follow-run=" + id, "--plan"},
+		{"--cancel-run=" + id, "-p", "x"},
+		{"--follow-run=" + id, "--cancel-run=" + id},
+		{"--follow-run=" + id, "--follow-run=" + id},
+		{"--follow-run="},
+		{"--cancel-run="},
+	} {
+		if _, code, done := parseFlags(args, io.Discard, io.Discard); !done || code != 2 {
+			t.Errorf("%s: accepted", strings.Join(args, " "))
+		}
 	}
 }

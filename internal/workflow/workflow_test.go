@@ -10,6 +10,43 @@ import (
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
 
+func TestReviewBindsGateToRunAndCommand(t *testing.T) {
+	dir, work := t.TempDir(), t.TempDir()
+	spec := Spec{Nodes: []Node{
+		{ID: "gate", Kind: KindApproval},
+		{ID: "write", DependsOn: []string{"gate"}, Command: "echo reviewed > marker"},
+	}}
+	st, err := ExecuteOrResume(dir, "run", spec, work, sandbox.ModeOff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := RunnableShellNodes(st, ""); err != nil || len(pending) != 0 {
+		t.Fatalf("before gate: %v %v", pending, err)
+	}
+	if pending, err := RunnableShellNodes(st, "gate"); err != nil || len(pending) != 1 || pending[0].ID != "write" {
+		t.Fatalf("after gate: %v %v", pending, err)
+	}
+	for _, id := range []string{"../run", "other"} {
+		if _, err := ExecuteReviewed(dir, id, st, work, sandbox.ModeOff, "gate", nil); err == nil {
+			t.Fatalf("accepted %q", id)
+		}
+	}
+	disk, err := LoadRun(dir, "run")
+	if err != nil || disk.Nodes["gate"].Status != StatusAwaitingApproval {
+		t.Fatalf("gate changed: %v %v", disk, err)
+	}
+	disk.Spec.Nodes[1].Command = "echo substituted > marker"
+	if err := SaveRun(dir, disk); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExecuteReviewed(dir, "run", st, work, sandbox.ModeOff, "gate", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(work, "marker")); err != nil || strings.TrimSpace(string(got)) != "reviewed" {
+		t.Fatalf("marker: %q %v", got, err)
+	}
+}
+
 func TestDAGCycleAndResumableExecution(t *testing.T) {
 	cyclic := Spec{
 		Name: "cycle",

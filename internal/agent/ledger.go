@@ -33,7 +33,7 @@ func (e *Engine) classifyCall(tc model.ToolCall) activity {
 		return a
 	}
 	if t, ok := e.Registry.Get(tc.Function.Name); ok {
-		switch t.Capability() {
+		switch e.effectiveCapability(t, normalizeToolArgs(tc.Function.Arguments)) {
 		case permissions.CapRead, permissions.CapWeb:
 			switch tc.Function.Name {
 			case "ask_question", "update_tasks", "task":
@@ -77,7 +77,8 @@ func classify(tc model.ToolCall) activity {
 		}
 	case "manage_task":
 		a.cleanup = in.Action == "kill"
-		a.exec = true
+		a.read = in.Action == "subagents"
+		a.exec = !a.read
 	case "shell", "background_run":
 		a = classifyShell(in.Command, 0)
 		a.acceptance = tc.Function.Name == "shell" && runtimeRunner.MatchString(strings.TrimSpace(in.Command))

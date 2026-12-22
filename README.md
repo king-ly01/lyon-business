@@ -1,165 +1,225 @@
-# Lyonex
+<h1 align="center">Lyonex</h1>
 
-Lyonex 0.14.0 · Go — Linux, macOS and Windows (amd64 / arm64). Download the matching lyonex-OS-ARCH binary (.exe on Windows) from GitHub Releases and verify SHA256SUMS. Run lyonex --version before use.
+<p align="center">
+  <a href="https://github.com/king-ly01/lyonex/stargazers"><img src="https://img.shields.io/github/stars/king-ly01/lyonex?style=flat&amp;color=08C" alt="GitHub stars" /></a>
+  <a href="https://github.com/king-ly01/lyonex/releases/latest"><img src="https://img.shields.io/github/v/release/king-ly01/lyonex?label=latest&amp;color=08C" alt="Latest release" /></a>
+  <img src="https://img.shields.io/badge/license-unspecified-lightgrey" alt="License unspecified" />
+  <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-4493F8" alt="macOS | Windows | Linux" />
+  <img src="https://img.shields.io/badge/Go-Native-292929?logo=go&amp;logoColor=white" alt="Go Native" />
+</p>
 
-**Usage in Lyonex 0.14.0**
+<p align="center"><sub>中文 · <a href="docs/README.en.md">English</a> · <a href="docs/REFERENCE.md">技术参考（英文）</a></sub></p>
 
-- Run `lyonex --resume ID -p "continue"` to resume a specific session or `lyonex --continue -p "continue"` to resume the most recently updated one. After an interruption, check which file changes and external actions already took effect to avoid repeating them.
-- `--max-read-calls 0` blocks all exploration reads. It does not allow unlimited reads. Omit the flag to use the default limit.
-- `--yolo` is an alias for `--auto`: it pre-approves write, shell, web and MCP tools for this process only. Neither flag changes the sandbox.
-- When `plan` mode is active, even with `--plan --yolo`, Lyonex denies `write`, `shell`, `mcp` and `web`. MCP tools can write data, so plan mode blocks all MCP calls. Only `read` follows its usual `allow`, `ask` or `deny` rule. Plan mode does not change the `sandbox` setting.
-- `lyonex --runtime-info --output-format json` shows the local version, model, protocol, shell executor, sandbox, mode and effective permissions. It does not start a session, contact a provider, look up keys or print URLs. If only an API key selects the provider, specify `--model` explicitly.
-- Run `lyonex --list-models --probe` to check availability. Add `--vision` to test **vision instead**: Lyonex generates a random eight-square PNG in memory, sends no workspace images, and checks the model's answer against the colors. `ok` means an exact match; `mismatch` means the answer was wrong, not necessarily that image input is unsupported. Use `--output-format json` for machine-readable results. Probes may incur charges. Availability and vision results are cached separately for 24 hours (`model-probes.json` and `model-vision-probes.json`).
-- `--quality fast|standard|thorough` defaults to `standard`; `--verify auto|game|visual|e2e|code` defaults to `auto`. `--vision-model ID` and `--review-model ID` select model IDs on the current endpoint, not separate profiles or URLs.
-- With `-p`, use `--fallback-model a,b` to try model IDs `a` then `b` on the same endpoint. If you omit `--vision-model` and the primary model has a cached vision result of `mismatch`, Lyonex automatically uses the first fallback with a cached `ok` for visual review. Both results must be current and match the same profile, endpoint and API protocol. Lyonex runs no additional probes.
-- `LYON_MAX_THINK_SECS` limits thinking time to 120 seconds by default. Set it to `0` to disable the limit.
-- `LYON_MCP_TOOL_TIMEOUT` sets a global timeout in seconds and overrides each MCP server’s `tool_timeout_secs`. If neither is set, media tools default to 300 seconds and other tools to 120 seconds.
-- In `profiles.json`, set `env` for environment variables and `tmpdir` for the temporary directory, globally or per profile.
-- Lyonex stores workspace notes in `.lyonex/notes.md`. Set `LYON_NO_NOTES=1` to disable them.
+<h2 align="center">在终端里，从读懂代码到验证修改。</h2>
 
-**Development build policy (unreleased)**
+<p align="center">Lyonex 是为日常终端工作打造的多模型 AI 编程 CLI，Go 原生程序启动轻快，无需额外语言运行时。<br />它采用 AGY / Codex 风格的「计划、执行、验证」循环，由本地权限规则决定哪些操作可以执行。</p>
 
-- **Telemetry** is off by default. Set `LYON_TELEMETRY=1` or `LYONEX_TELEMETRY=1` to opt in. Telemetry uses HTTPS only. `LYON_NO_TELEMETRY=1`, `LYONEX_NO_TELEMETRY=1`, `DO_NOT_TRACK=1` or `CI=1` overrides either opt-in.
-- **Shell isolation:** Windows refuses restricted shell commands; native file operations remain available. Linux requires Landlock ABI >= 3 or `bwrap` for restricted shell commands and refuses them if neither is available. macOS uses sandbox-exec when available. In `--runtime-info` JSON, `sandbox_backend` matches the actual `executor`. `sandbox_assurance` is `DISABLED` for `off`, `UNAVAILABLE` for `unavailable` or an empty backend, and `PARTIAL` otherwise. No level guarantees network isolation.
-- **Retries:** `LYON_MAX_RETRIES=0..6` can lower the request retry budget. Go honors any lower client limit. If a shell command times out, Lyonex does not blindly retry it in the same turn, even with a new `call_id`.
-- **Headless verification:** With `-p`, `--strict-verify` returns exit code `0` only if the engine verdict is `PASS`. In the JSON `result`, `ok` still indicates that the turn succeeded, not that verification passed. Read `verification` for the verdict and `tools` for the four outcome counts: `succeeded`, `failed`, `blocked` and `unknown`.
-- **Tool budget:** With `--max-tool-calls` of 4 or more (default 256), writable turns get a halfway reminder and pause exploration at 75% without edits. The final two slots protect saving and checking. Budget refusals retain their IDs but cost no execution slots. The ninth refusal stops the turn. In `-p`, a forced stop or unresolved budget refusal exits nonzero with `ok=false` and `stop_reason` of `tool_limit`, `step_limit`, `guard_limit` or `budget_guard`. Finishing on the last allowed call is valid. Resume with `lyonex -s <ID> -p "continue"`.
-- **Streaming output:** With `--output-format stream-json`, match `tool_call` and `tool_result` events by their shared `call_id`. Check `tool_result.status` for the outcome. If it is `unknown`, check whether file changes or external actions already took effect before retrying.
+## 一行安装
 
-Chromium requires its normal browser sandbox. New hook events: pre_approval (can veto, never grant), tool_error (metadata only). Use grep_search with symbol=true for declarations and references or web_search with site:domain keywords for scoped results.
+**Windows · PowerShell 5.1+ / pwsh**
 
-Lyonex is an independent tool with its own identity, configuration and session store: configuration lives under `~/.config/lyonex/`, sessions under `~/.local/share/lyonex/`, and skills in `<workspace>/.lyonex/skills`, `<workspace>/.agents/skills`, `~/.config/lyonex/skills`, `~/.agents/skills`, `~/.codex/skills`, and `~/.claude/skills` (earliest priority wins on duplicate names; `read_file` permits read-only access to global skill directories while Lyonex never writes to other tools' directories).
-
-## Highlights
-
-- **Linux Kernel Landlock LSM Sandbox**: Pure-Go `landlock_create_ruleset` / `landlock_add_rule` / `landlock_restrict_self` isolation with thread-safe self-exec (`__sandbox-exec`) for `shell` and `background_run` — no CGO required. The development policy requires Landlock ABI >= 3 or a `bwrap` fallback. Supports `workspace-write` (default: `/` read-only, `/tmp` & workspace writable), `read-only` (only `/dev/null` writable), and `off`. When neither backend can enforce a restricted mode, the command is refused before launch. There is no automatic retry without isolation.
-- **One command without a sandbox (Linux, macOS, Windows):** In the local interactive host's `workspace-write` approval prompt for `shell` or `background_run`, press **5** to launch that command with your user account's filesystem access, including outside the workspace. A background process keeps this access for its lifetime. Enter, 1, 2 and automatic approvals retain the configured sandbox. If commands are already allowed, type `/permissions once` before requesting the next command. This forces one review, grants nothing and never replays a failed command. Deny, plan and read-only restrictions still apply. Delegates, parked turns, peer requests and non-interactive runs cannot select 5.
-- **Native Terminal UX**: In the development build, `lyonex` defaults to `lyonex alternate` in a real interactive terminal (TTY). This full-screen view matches the Rust UI: an `EDGE` banner, a `›` input box at the bottom, and a status line showing the model, mode, reasoning effort, working directory, and sandbox status. Use `lyonex inline` to preserve native terminal scrollback. Piped output and `-p` output never enter full-screen mode. The UI folds throttled thinking streams cleanly, supports subsequence `/` completion (`/mdl` -> `/models `) with `TakesArg` Tab spacing, `↑`/`↓` + `Enter` interactive menus and anti-mispress approval prompts (letters move cursor, `Enter` confirms), full `Esc`/`Ctrl+C` screen & SGR cleanup, and normalized bracketed paste (`1 MiB` cap).
-- **OpenAI-Compatible Streaming**: Supports both Chat Completions (`/chat/completions`) and Responses API (`/responses`) over SSE (handling `\n`, `\r\n`, standalone `\r`, UTF-8 BOM, and HTTP 200 `"error": null` vs error payloads), automatic endpoint suffix normalization, `/v1/models` 404 fallback, and clear quota/restriction diagnostics. Transient failures (`429`/`502`/`503`/`504` responses and transport errors) retry up to 6 times with capped exponential backoff (`0.5s`, `1s`, `2s`, `4s`, `8s`, `16s`, up to 7 attempts in total). A `Retry-After` header with delta-seconds or an HTTP date is honored up to `30s` when it exceeds the computed delay. Quota errors never retry, and `Ctrl+C` cancels a pending retry immediately.
-- **Persistent Model Cache & Selection Memory**: Model listings are cached per endpoint and credential in `$XDG_CONFIG_HOME/lyonex/model-cache.json`. A successful nonempty listing replaces the snapshot; errors and empty responses keep the last valid list. A discovered `/v1` path applies to subsequent requests. `profiles.json` remembers `last_profile` and `last_model` across restarts (`CLI flags > Profile > Env`). `/models` opens on the cache (no network round trip while it is current), `/models refresh` re-lists every configured profile — deduplicated by endpoint and credential — in the foreground within a `15s` budget split evenly across endpoints and prints `Refreshed model cache: N provider(s), M models` (`Ctrl+C` cancels it), and an endpoint without a cache entry is listed live before the picker opens. Stale cache entries refresh silently in the background (`LYONEX_NO_BG_REFRESH=1` disables it).
-- **Model routing**: `--profile P -m M` binds the full ID to `P`. `-m P/M` and `/models P/M` first check for a literal ID containing `/`; `@P/M` forces a profile. An exact ID prefers the current account; if only other accounts match and the result is ambiguous, qualify the ID. Switching remembers `last_profile` and `last_model`; `/models default` also changes the default. With no explicit `api`, the final ID selects Responses for GPT-5/6, o3/o4 and Codex, otherwise Chat. `--list-models --output-format json` reports `profile`, `model`, `display`, `key`, `api`, `current`, `default` and `base_url` (origin only).
-- **Cross-Provider Model Picker & Live Runtime Switching**: `/models` (`/model`) lists the active endpoint's cached models first, then the cached models of every other configured profile as `<profile>/<model>` (provider · base URL with any embedded credentials removed), plus *Refresh model cache* and *Custom input*. Picking another provider's model — or `/models <profile>/<model>`, or a bare `/models <model>` that only another configured profile serves — switches the active profile, its client and the model together, so the very next request goes to the endpoint that owns the model. The switch applies to the next model call, including the next step of a multi-step turn, auto-compaction, and `delegate` children created after it, and it is safe under `go test -race`. Session history, background tasks, and the session id stay intact; `profiles.json` records the last selection separately from the configured default, and the session's `index.json` model is updated. `Ctrl+C` aborts a slow or retrying live discovery and keeps the current model.
-- **ReAct Agent Engine (`MaxSteps = 128`, `MaxTurnToolCalls = 256`)**:
-  - **Files & Patches**: `read_file` (text, or multimodal images — `.png`, `.jpg`, `.jpeg`, `.webp`, `.gif` up to 4 MiB, verified by magic bytes), `write_file`, `edit_file`, `apply_patch` (Codex-style and unified diffs with atomic rollback), `list_dir`, `find_files`, `grep_search`
-  - **Shell & Background Tasks**: `shell` (Linux Landlock sandbox, full pipe drain-to-EOF with `[output truncated: …]` header on oversized output, and process-group `SIGKILL` on timeout/cancel), `background_run` (at most 16 concurrent tasks + 32-entry completed history cap + session binding), `manage_task`
-  - **Loop Circuit Breaker**: Injects a steering correction notice after 3 identical failing tool calls or 4 consecutive failing steps in a turn, and aborts cleanly at 5 identical failures or 8 consecutive failing steps to avoid infinite loops.
-  - **Web**: `web_fetch` (HTTPS + SSRF protection) and `web_search` (multi-source automatic fallback; optional `TAVILY_API_KEY`, `BRAVE_API_KEY`, `SEARXNG_URL`)
-  - **Planning, Memory & Skills**: `ask_question`, `update_tasks`, `read_tasks`, `load_skill`, `remember`, `recall_memory`
-  - **Sub-Agents, Custom Agents & Concurrency**: `delegate` (`task` alias) supporting read-only exploration, isolated `git worktree` execution, and named `.lyonex/agents/*.md` agents, plus concurrent read-only tool batches within a step
-  - **Extensions**: MCP stdio JSON-RPC 2.0 client plus Streamable HTTP transport (`url`, `bearer_env`, `headers`; JSON and SSE responses, HTTPS or loopback HTTP only, `Mcp-Session-Id` resumption, credentials never forwarded across redirects), multimodal image outputs, `pre_tool` / `post_tool` hooks (`hooks.json`), custom agents (`agents/*.md`), and `SKILL.md` discovery
-- **3-Scope Permissions, Workspace Trust & 12 Languages**:
-  - `Session > CLI > Global Deny > Project > Global > Default` capability precedence (`read`, `write`, `shell`, `web`, `mcp`) and strictness-preserving `Sandbox` policy (`Session > CLI > Stricter(Global, Project)`), plus read-only `plan` mode.
-  - `/trust`: only workspaces listed in `trusted.json` may let project settings relax permissions; everywhere else project settings can only tighten them. An explicit global `deny` is a floor that no project setting lowers, and a project sandbox setting can only be stricter than the global one.
-  - **Global auto-approve** is off by default. `/mode auto` does not enable it. In `/permissions`, enter **Project**, **Global** or **Session**. The first row shows **[OFF] Global auto-approve** or **[ON] Global auto-approve**. From `read`, press ↑ then Enter to choose OFF or ON with the arrows and confirm with Enter. The current value is preselected; Esc cancels. This switch applies across all projects. Press ↑ twice from `read` to reach `sandbox`. The top-level shortcut (↑ then Enter from Project) immediately sets the opposite of the displayed state.
-  - `/permissions global on` approves every resolved `ask` (including explicit project rules, shell and MCP), even in untrusted workspaces. It does not grant workspace trust, override `deny`, relax plan mode or change sandbox restrictions. `/permissions global off` restores normal prompting. Open windows and running delegates check the switch on their next approval decision. It does not cancel actions already approved. Use `/permissions global status` to check. Only the user-level `auto-approve` file is updated; permission rules stay intact. Only a regular file containing exactly `on` followed by one LF enables it. Missing, unreadable, symlinked or malformed files count as off.
-  - Fail-closed: an unreadable or malformed `permissions.json` (global or project) stops Lyonex before the prompt with `error: initialize permissions: …` and exit code `1`, rather than running with unknown rules.
-  - Built-in UI and model language switching across 12 languages (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `es`, `fr`, `de`, `pt`, `ru`, `ar`, `hi`).
-- **Automatic Context Compaction**: `EstimateTokens` estimates the prompt before every step (Han, Hiragana, Katakana, and Hangul runes count as one token, every other rune as a quarter, plus 1000 per image). A history compacts once it exceeds either default budget — `196,608` estimated tokens or `786,432` bytes of message content — and the older messages are summarized by the model first. If the summarizer fails or returns nothing, the oldest bulky tool outputs are pruned (`[pruned earlier tool output …]`) until the history fits, and a deterministic summary is used only when pruning cannot get there. Single tool outputs are trimmed head/tail to `24,000` characters.
-- **Multi-Terminal Live Session Sharing**: When opening a session, Lyonex claims or attaches to `$XDG_DATA_HOME/lyonex/runtime/sessions/<id>.json` (`0700`/`0600` + `flock` election, loopback `127.0.0.1` HTTP/SSE protected by a 256-bit random Bearer token). Additional terminals opening the same session automatically attach to stream thinking, text, tool progress, and interactive approval/question dialogs in real time; any peer can send messages, approve/deny first (canceling peer prompts), or cancel turns, and a peer automatically takes over as host when the original host exits.
-- **Session Replay & Crash-Safe Tool WAL**: Persists `lyon_thinking` (stripped cleanly before sending requests to any model API) and renders full reasoning, tool calls with arguments, and output previews when reopening via `--resume`, `--continue`, or `/resume`. Every tool call is journaled to `<session>.wal.jsonl` and repaired on crash (`Recovered from interrupted session: …`) alongside `syscall.Flock` serialization on `$XDG_DATA_HOME/lyonex/sessions/`. `-c`/`--continue` always resumes the most recently updated session regardless of `pinned.json`.
-
-## Build
-
-Requires Go 1.24+ (example for Linux):
-
-```bash
-CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/lyonex ./cmd/lyonex
-install -m 0755 bin/lyonex ~/.local/bin/lyonex
+```powershell
+irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
 ```
 
-## Usage
+**Linux · macOS**
 
-```bash
-# Interactive mode
-lyonex
-
-# Headless single-shot mode
-lyonex -p "Inspect go.mod and summarize dependencies" --auto
-
-# Choose verification and helper models on the same endpoint
-lyonex -p "Check the game menu" --quality thorough --verify game --vision-model vendor/vision --review-model vendor/reviewer
-
-# Start in read-only plan mode or custom Landlock sandbox
-lyonex --plan
-lyonex --sandbox read-only
-
-# Auto-approve write_file, edit_file and apply_patch only; deny, plan and read-only still apply
-lyonex --mode accept-edits
-
-# Show version or help
-lyonex --version
-lyonex --help
+```sh
+curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | sh
 ```
 
-### Game verification
+安装器从 [GitHub Releases](https://github.com/king-ly01/lyonex/releases) 下载并核对 `SHA256SUMS`。Windows 安装到 `%USERPROFILE%\.local\bin` 并更新用户 PATH；Linux 和 macOS 安装到 `~/.local/bin`，如有提示请将该目录加入 PATH。
 
-For `--verify game`, test both entry points with real game assets, not placeholders. Exercise the controls from each entry point and inspect the original screenshots of the menu and gameplay. Logs, DOM checks and screenshot paths alone are not enough for `PASS`.
+<details>
+<summary>镜像、代理、指定版本与源码构建</summary>
 
-The optional [visual MCP server](extras/visual-mcp/README.md) can help you interact with the game and inspect screenshots. MCP itself does not grant `PASS`.
+默认下载 `latest`。如需固定版本，请将示例中的标签换成已发布的版本。`LYONEX_INSTALL_DIR` 可指定安装目录。
 
-### Environment Variables (Optional)
+```sh
+curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | LYONEX_VERSION=v0.14.0 sh
+```
 
-- `LYONEX_BASE_URL`, `LYONEX_MODEL`, `LYONEX_API` (`chat` or `responses`), `LYONEX_API_KEY`
-- Standard provider fallbacks: `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`
-- Optional search backends: `TAVILY_API_KEY`, `BRAVE_API_KEY`, `SEARXNG_URL`
+```powershell
+$env:LYONEX_VERSION = 'v0.14.0'
+irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+```
 
-## Interactive Slash Commands
+安装器直接下载 `lyonex-系统-架构`（Windows 带 `.exe`），无需解压。`LYONEX_BASE_URL` 优先于 `LYONEX_MIRROR`，均指向可信 HTTPS 仓库根地址，脚本会追加 `/releases/...`。本地测试可用 `http://localhost` 或 `http://127.0.0.1`。校验表与程序来自同一来源，只能检查完整性。脚本本身仍从 GitHub 获取；代理在下载客户端中配置。**仅为安装进程设置镜像变量**：CLI 运行时使用 `LYONEX_BASE_URL` 指定模型端点。
 
-| Command | Description |
+源码构建需要 Go 1.24+：
+
+```sh
+git clone https://github.com/king-ly01/lyonex.git
+cd lyonex
+go build -trimpath ./cmd/lyonex
+```
+
+</details>
+
+## 30 秒上手
+
+1. 在项目目录运行 `lyonex`。
+2. 输入 `/connect`，选择供应商，确认地址、凭据和模型。
+3. 输入 `/doctor`，检查当前工作区、权限和沙箱。然后试试：**“找出项目的测试入口，先告诉我你准备运行哪些命令。”**
+
+## 核心功能
+
+以下以当前源码为准。已发布版本可能有差异，可用 `lyonex --help` 和 `/help` 核对。右栏为命令和流程示例。
+
+<table>
+<tr>
+<td width="50%" valign="middle">
+
+### 随时切换模型
+
+用 `/connect` 接入云端或本地模型。任务运行中也能用 `/models` 切换：当前请求继续执行，下一次请求用新模型。
+
+</td>
+<td width="50%" valign="middle">
+
+```text
+/connect
+/models
+/models refresh
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 看得见的计划，能继续的任务
+
+`update_tasks` 在终端底部显示进度，恢复会话时沿用最后一次成功更新的清单。模型读完代码就过早交还任务时，Lyonex 会提醒它继续；重复失败时给出具体的重试线索。
+
+</td>
+<td width="50%" valign="middle">
+
+```text
+[x] 读取失败日志
+[>] 修复解析器
+[ ] 重跑测试
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 长日志，按需回读
+
+大输出先显示首尾和关键错误。常见凭据脱敏后，副本存入私有目录（Unix 目录 `0700`、文件 `0600`），可用 `read_tool_output` 分页回读。`--compact-bytes` 可设置压缩阈值；回合内压缩失败时，本地摘要保留任务和错误线索。
+
+</td>
+<td width="50%" valign="middle">
+
+```text
+read_tool_output
+  output_id   = …
+  offset_line = 120
+  limit_lines = 40
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 分工、后台与独立运行
+
+用 `delegate` 分派子任务，`background_run` 启动后台命令。`manage_task` 的 `verify` 操作通过结构化 `checks` 断言（如 `file_exists`、`json_field`、`regex`、`sha256`）验证已停止任务的结果。Linux 还可让单轮请求脱离终端运行。
+
+</td>
+<td width="50%" valign="middle">
+
+```text
+lyonex --detach -p "解释递归"
+lyonex --list-runs
+lyonex --follow-run <ID>
+lyonex --cancel-run <ID>
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 决定哪些命令能运行
+
+Linux 用 Landlock，macOS 用 Seatbelt。Windows 可通过 `/permissions trial` 在 AppContainer 副本中运行。普通 Shell 缺少隔离时，用 ↑↓ + Enter 选择授权范围。AGY 式 `/permissions global on` 跨项目生效，可能放行无沙箱命令。执行前审计写入失败则阻止启动。
+
+</td>
+<td width="50%" valign="middle">
+
+```text
+5. 无沙箱运行一次
+6. 本会话无沙箱自动允许
+3. 拒绝 (Esc)
+/permissions global off
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
+### 接入 Orca，诊断与更新
+
+用 [ACP 桥接器](extras/orca/README.md) 在 Orca Chat 中调用 Lyonex。`extras/orca/lyon-acp.mjs` 需要 Node.js 22+。`--doctor` 和 `/doctor` 共用诊断，`/update apply` 校验后更新，重启生效。
+
+</td>
+<td width="50%" valign="middle">
+
+```text
+lyonex --doctor
+
+/doctor
+/update
+/update apply
+```
+
+</td>
+</tr>
+</table>
+
+## 支持的模型供应商
+
+<p><kbd>OpenAI</kbd> &nbsp; <kbd>DeepSeek</kbd> &nbsp; <kbd>OpenRouter</kbd> &nbsp; <kbd>Ollama</kbd> &nbsp; <kbd>任意 OpenAI 兼容 API</kbd></p>
+
+## 从终端到自动化
+
+先用 `lyonex --plan` 阅读项目，再在交互会话中用 `/permissions check shell git status` 预览规则。`/permissions mode` 可查看会话策略。`permission-rules.json` 能为命令前缀和文件路径设置强制询问或拒绝。`/add-dir PATH @docs` 仅添加读取入口。子智能体可用只读探索或独立 Git 工作树；用 `/agents schedule auto` 调整并发。`delegate` 可设置权限上限、超时和 `verify` 断言，`max_verify_rounds` 限制修复轮数。
+
+```sh
+lyonex --runtime-info --output-format json
+lyonex -p "运行现有测试并报告失败原因" --verify code --strict-verify --output-format stream-json
+```
+
+非交互任务要预先配置权限。从 `tasks_updated` 读取进度，按 `call_id` 配对工具事件，遇到 `unknown` 先检查副作用。严格验证要求 `PASS`；进程退出码为零本身不能证明产物符合预期。中断后用 `--resume ID` 继续，先查看工具日志和工作区改动。
+
+## 常用斜杠命令
+
+| 命令 | 用途 |
 | --- | --- |
-| `/help` (`/?`) | Show available commands |
-| `/connect` | Configure provider connection (`OpenAI`, `DeepSeek`, `OpenRouter`, `Ollama`, `Custom`) |
-| `/models [refresh \| <profile>/<model> \| <model>]` (`/model`) | Open the model picker over the persistent model cache: the active endpoint's models first, then every other configured profile's models as `<profile>/<model>`, plus *Refresh model cache* and *Custom input*. `refresh` re-lists all configured endpoints in the foreground; `<profile>/<model>` switches profile, client and model together; a bare `<model>` that another configured profile serves moves the session there, otherwise the active profile switches model. The switch applies to the next model call, keeps session history, background tasks, and the session id, and updates `profiles.json` and the session's `index.json` model. Stale cache entries are refreshed silently in the background (`LYONEX_NO_BG_REFRESH=1` disables it); `Ctrl+C` aborts a slow or retrying live discovery or refresh and keeps the current model. |
-| `/permissions` (`/perm`) | Edit `Project`, `Global`, or `Session` permissions and Landlock `sandbox` mode |
-| `/permissions once` | Prompt for the next local `shell` or `background_run` even under automatic approval |
-| `/permissions once cancel` | Clear a pending review request. Switching sessions also clears it. |
-| `/permissions global on\|off\|status` | Enable, disable or check persistent automatic approval across projects |
-| `/trust [allow\|revoke]` | Show workspace trust status, grant trust, or revoke it |
-| `/language` (`/lang`) | Switch UI and assistant language (12 languages) |
-| `/mode` | Switch between `auto`, `accept-edits` and `plan`. A configured or command-line plan restriction remains in force. |
-| `/cd <dir>` | Change workspace directory and reload permissions/hooks/agents/skills (skips MCP restart when effective `.mcp.json` fingerprint is unchanged) |
-| `/mcps` (`/mcp`) | Inspect MCP servers (state, transport, URL with any embedded `user:password` removed), view MCP tools, or reload servers |
-| `/hooks` | View or reload `pre_tool` / `post_tool` hooks (`hooks.json`) |
-| `/agents` | Inspect custom agents and persistent scheduler settings (`agent-scheduler.json`) |
-| `/agents schedule auto` | Start at 4 slots, scale to 16; alternatives: `eco` (2), `balanced` (4), `performance` (8), `turbo` (16), `manual N` (1–128). HTTP 429 reduces concurrency temporarily. On Linux, low available memory also limits automatic concurrency. |
-| `/agents schedule tasks N` | Set batch size (alias `batch`, default 64, range 1–512). |
-| Read-only reuse | Identical successful read-only delegates can be reused within a turn. A non-delegation tool invalidates reuse. Failed worktrees keep their files without automatic staging or commit. |
-| `/agents schedule requests N` | Per-turn model HTTP attempts shared by parent and children, retries included (default 512). |
-| `/agents schedule tokens N` | Shared reported usage tokens per turn (default 0 = unlimited). In-flight responses can exceed the limit. |
-| `/agents model status` | Set role models with `/agents model explore ID`, `core ID` or `audit ID` on the current endpoint. IDs may include spaces; use `inherit` to reset. |
-| `/plugins` | Overview and reload all Lyonex native extensions |
-| `/swarm [goal]` | Launch structured multi-agent coordinator turn |
-| `/memory [query]` | List or search persistent project memories (`.lyonex/memory.json`) |
-| `/remember [key content]` | Save or update a project memory entry |
-| `/forget [key]` | Delete a project memory entry |
-| `/undo` / `/redo` | Undo or redo the previous turn's messages and tracked file changes |
-| `/fork [title]` | Fork the current session into a new session |
-| `/pin [item]` / `/unpin [item]` | Pin or unpin models or custom items (`pinned.json`) |
-| `/export [path]` | Export the current session transcript to Markdown |
-| `/worktrees [prune]` | List or prune `git worktree` checkouts |
-| `/update [apply]` | Check GitHub Releases and verify SHA-256 to self-update non-blockingly in the background (manual only; falls back to GNOME `gsettings` `org.gnome.system.proxy` when `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY` env vars are unset) |
-| `/new` | Start a new session |
-| `/resume` | Resume a saved session (replaying interrupted tool calls from its WAL) |
-| `/sessions` | List saved sessions |
-| `/compact` | Compact session conversation context (also triggered automatically near the token budget) |
-| `/diff` | Show workspace `git diff` summary |
-| `/tasks` | Inspect or kill background tasks |
-| `/skills` | List discovered project and global skills |
-| `/clear` | Clear terminal screen and redraw banner |
-| `/status` | Show active provider, model, sandbox, permissions, workspace trust, extensions, and session status |
-| `/exit` (`/quit`, `/q`) | Exit Lyonex cleanly |
+| `/connect` · `/models` | 添加连接、切换模型 |
+| `/doctor` · `/status` | 检查环境、查看当前状态 |
+| `/permissions` · `/permissions once` | 管理规则、要求下次可审批命令先询问 |
+| `/resume` · `/diff` | 继续会话、检查工作区改动 |
+| `/update` · `/update apply` | 检查版本、安装更新 |
+| `/help` | 浏览命令与别名 |
 
-## Configuration & Storage
+[技术参考（英文）](docs/REFERENCE.md) · [Orca 接入](extras/orca/README.md)
 
-- Global config & keys (`0700`/`0600`): `$XDG_CONFIG_HOME/lyonex/` (`profiles.json`, `keys/<name>.key`, `model-cache.json` with its `.model-cache.lock`, `permissions.json`, `auto-approve`, `trusted.json`, `language`, `mcp.json`, `hooks.json`, `pinned.json`, `agents/`, `skills/`)
-- Session history & runtime sharing: `$XDG_DATA_HOME/lyonex/sessions/` (`index.json`, `<id>.jsonl` transcripts, `<id>.wal.jsonl` tool journals, `.lock` session index lock) and `$XDG_DATA_HOME/lyonex/runtime/sessions/` (`<id>.json` loopback descriptors, `<id>.lock`), guarded by `syscall.Flock`
-- Project config: `<workspace>/.lyonex/` (`permissions.json`, `mcp.json`, `hooks.json`, `agents/`, `skills/`, `memory.json`)
+## 平台与安全边界
 
-## Verification
+| 发布平台 | Shell 隔离与限制 |
+| --- | --- |
+| Linux · x86_64 / ARM64 | Landlock ABI ≥ 3，不可用时尝试 Bubblewrap。无法建立受限环境则拒绝启动；文件只读不代表断网。 |
+| macOS · Intel / Apple Silicon | Seatbelt 初始化失败则拒绝启动。文件只读不等于断网。 |
+| Windows · x86_64 / ARM64 | Job Object 管理进程树，不隔离文件。普通 Shell 无沙箱授权可访问工作区外文件。实验性 `/permissions trial <command>` 在 AppContainer 副本中单次运行，丢弃改动。 |
 
-```bash
-gofmt -l .
-go vet ./...
-CGO_ENABLED=0 go test ./...
-go test -race ./...
-```
+**审批范围**：选项 6 仅限本会话。`/permissions global on` 会跨项目、跨重启生效；用 `/permissions global status` 查看，`/permissions global off` 关闭。显式拒绝、强制询问和计划模式仍有效。
+
+**无沙箱执行**：仅本地主机交互回合能为 `shell` 和 `background_run` 选择 5 或 6。光标默认停在拒绝，直接回车即拒绝。仅在 `workspace-write` 后端不可用时才有 6，此时全局自动批准也可能允许无沙箱执行，包括 `require_escalated`。后端正常时，提权请求仍需单次批准。命令规则 `ask` 与 `/permissions once` 强制询问。子智能体、远端终端、挂起和脱离终端的回合不能继承此授权。后台进程在其整个生命周期内保留启动权限。
+
+**网络**：`LYON_SHELL_NETWORK=deny` 单独限制 Shell 及其子进程，即使选择 5、6 或关闭文件沙箱也生效。不支持该限制的平台会拒绝启动。模型请求、Web 和 MCP 连接不在此范围内。

@@ -34,7 +34,24 @@ type Message struct {
 	LyonElapsedMS    int64         `json:"lyon_elapsed_ms,omitempty"` // thinking duration; persisted, never sent upstream
 	ToolCalls        []ToolCall    `json:"tool_calls,omitempty"`
 	ToolCallID       string        `json:"tool_call_id,omitempty"`
+	ToolFailed       bool          `json:"lyon_tool_failed,omitempty"`
+	OutputMetadata   string        `json:"lyon_output_metadata,omitempty"`
+	CompactFacts     *CompactFacts `json:"lyon_compact_facts,omitempty"`
 	Name             string        `json:"name,omitempty"`
+}
+
+type CompactFacts struct {
+	Tasks     []TodoItem `json:"tasks,omitempty"`
+	Files     []string   `json:"files,omitempty"`
+	LastError string     `json:"last_error,omitempty"`
+	Spills    []string   `json:"spills,omitempty"`
+}
+
+type TodoItem struct {
+	ID       string `json:"id"`
+	Content  string `json:"content"`
+	Status   string `json:"status"`
+	Priority string `json:"priority,omitempty"`
 }
 
 type ToolDef struct {

@@ -3,10 +3,12 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyonex/internal/config"
 	"github.com/king-ly01/lyonex/internal/osport"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -38,7 +40,7 @@ func ResolveSafePath(workspaceRoot, targetPath string) (string, error) {
 
 	// Quick lexical check first
 	if !isWithin(realRoot, candidate) {
-		return "", fmt.Errorf("path %q escapes workspace root", targetPath)
+		return "", fmt.Errorf("path %q escapes workspace root; %s", targetPath, outsideHint)
 	}
 
 	// Check symlinks on every existing component
@@ -46,6 +48,91 @@ func ResolveSafePath(workspaceRoot, targetPath string) (string, error) {
 		return "", err
 	}
 	return candidate, nil
+}
+
+func resolveWritePath(workspace, target string) (string, error) {
+	p, err := ResolveSafePath(workspace, target)
+	if err != nil {
+		return "", err
+	}
+	base, _, _ := strings.Cut(filepath.Base(p), ":")
+	name := strings.ToLower(strings.TrimRight(base, " ."))
+	switch name {
+	case "permissions.json", "permission-rules.json", "auto-approve", "trusted.json":
+		dir := filepath.Dir(p)
+		if strings.EqualFold(strings.TrimRight(filepath.Base(dir), " ."), ".lyonex") {
+			return "", errors.New("permission settings cannot be changed by file tools")
+		}
+		cfg, err := config.ConfigDir()
+		if err != nil {
+			return "", err
+		}
+		cfg, err = filepath.Abs(cfg)
+		if err != nil {
+			return "", err
+		}
+		if real, err := filepath.EvalSymlinks(cfg); err == nil {
+			cfg = real
+		}
+		if strings.EqualFold(filepath.Clean(cfg), dir) {
+			return "", errors.New("permission settings cannot be changed by file tools")
+		}
+	}
+	return p, nil
+}
+
+// PathCandidates lists the absolute paths that a file tool may touch for target, so a
+// permission rule matches however the user spelled it. read_file and view_image open
+// "@alias/name" inside an attached directory; every other tool, and an unknown alias,
+// resolves against the workspace. Every spelling is listed: the lexical path, its
+// symlink-resolved form when it exists, and for a workspace-relative target the path
+// ResolveSafePath returns. "~/..." is listed under the home directory and under the
+// workspace, since read tools take the former and the other tools the latter. A target
+// the tools cannot resolve yields nothing; the tool then fails on its own.
+func (env *Env) PathCandidates(tool, target string) []string {
+	if tool == "read_file" || tool == "view_image" {
+		if dir, name, ok := env.attachedDir(target); ok {
+			root, err := filepath.Abs(dir.Path)
+			if err != nil {
+				return nil
+			}
+			return lexicalAndResolved(filepath.Join(root, filepath.FromSlash(name)))
+		}
+	}
+	p := strings.TrimSpace(target)
+	if p == "" {
+		p = "."
+	}
+	var lex string
+	if rest, ok := strings.CutPrefix(p, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return nil
+		}
+		lex = filepath.Join(strings.TrimSpace(home), rest)
+	} else if filepath.IsAbs(p) {
+		lex = filepath.Clean(p)
+	} else {
+		ws, err := filepath.Abs(env.Workspace)
+		if err != nil {
+			return nil
+		}
+		lex = filepath.Join(ws, p)
+	}
+	out := lexicalAndResolved(lex)
+	if resolved, err := ResolveSafePath(env.Workspace, p); err == nil && !slices.Contains(out, resolved) {
+		out = append(out, resolved)
+	}
+	return out
+}
+
+// lexicalAndResolved lists lex and, when it exists, its symlink-resolved spelling.
+func lexicalAndResolved(lex string) []string {
+	out := []string{lex}
+	if real, err := filepath.EvalSymlinks(lex); err == nil && !slices.Contains(out, real) {
+		out = append(out, real)
+	}
+	return out
 }
 
 func isWithin(root, target string) bool {
@@ -73,7 +160,7 @@ func checkNoSymlinkEscape(realRoot, candidate string) error {
 				return rerr
 			}
 			if !isWithin(realRoot, resolved) {
-				return fmt.Errorf("resolved path %q escapes workspace root", resolved)
+				return fmt.Errorf("resolved path %q escapes workspace root; %s", resolved, outsideHint)
 			}
 			// Also ensure no intermediate component between realRoot and cur is a symlink
 			rel, err := filepath.Rel(realRoot, cur)

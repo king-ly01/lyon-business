@@ -132,7 +132,7 @@ func (t *BrowserTool) Execute(ctx context.Context, raw json.RawMessage, env *Env
 			target = "screenshot.png"
 		}
 		var err error
-		screenshotPath, err = ResolveSafePath(env.Workspace, target)
+		screenshotPath, err = resolveWritePath(env.Workspace, target)
 		if err != nil {
 			return "", err
 		}
@@ -718,10 +718,7 @@ func (t *BrowserTool) execScreenshotLocked(ctx context.Context, safePath string)
 	if err != nil {
 		return "", fmt.Errorf("decode screenshot base64: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(safePath), 0o755); err != nil {
-		return "", fmt.Errorf("create screenshot directory: %w", err)
-	}
-	if err := os.WriteFile(safePath, pngBytes, 0o644); err != nil {
+	if err := AtomicWriteFile(safePath, pngBytes, 0o644); err != nil {
 		return "", fmt.Errorf("write screenshot: %w", err)
 	}
 	return fmt.Sprintf("Saved screenshot to %s (%d bytes) sha256=%x", safePath, len(pngBytes), sha256.Sum256([]byte(resp.Data))), nil

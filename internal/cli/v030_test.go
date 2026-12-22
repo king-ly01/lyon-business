@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -166,7 +165,7 @@ func TestV030CLISandboxRefusesWithoutLandlock(t *testing.T) {
 					}
 					continue
 				}
-				if !v030InOrder(result, "Error:", "landlock sandbox unavailable", "ENOSYS", "--sandbox off", "sandbox=off") {
+				if !v030InOrder(result, "backend_unavailable:", "landlock sandbox unavailable", "ENOSYS", "--sandbox off", "sandbox=off") {
 					t.Errorf("%s missing refusal or guidance: %q", id, result)
 				}
 				if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
@@ -174,73 +173,6 @@ func TestV030CLISandboxRefusesWithoutLandlock(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestV030CLIBackgroundTaskLimitAndCleanup(t *testing.T) {
-	ws, _, _ := e2eSetupEnv(t, "en")
-	background := func(id string) model.ToolCall {
-		return toolCall(id, "background_run", `{"command":"exec sleep 60"}`)
-	}
-	var fleet []model.ToolCall
-	for i := 1; i <= 16; i++ {
-		fleet = append(fleet, background(fmt.Sprintf("bg-%d", i)))
-	}
-	fleet = append(fleet, toolCall("running", "manage_task", `{"action":"list"}`))
-	srv := newCLIChatServer(t,
-		sseHandler("", "", fleet),
-		sseHandler("", "", []model.ToolCall{background("overflow")}),
-		sseHandler("", "", []model.ToolCall{
-			toolCall("kill", "manage_task", `{"action":"kill","task_id":"task-1"}`),
-			background("bg-17"),
-		}),
-		sseHandler("fleet at capacity", "", nil))
-	configureProfile(t, srv.URL(), "mock-model")
-	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--auto", "--sandbox", "off"},
-		"start the fleet\r/tasks\r\r/exit\r")
-	assertNoForbiddenCLI(t, out)
-	if code != 0 || !v030InOrder(out, "background task limit reached", "fleet at capacity", "Background Tasks\n") {
-		t.Fatalf("code=%d stdout=%s stderr=%s", code, out, stderr)
-	}
-	if got, _ := findToolMessage(v030RequestBody(t, srv, 2), "overflow"); !strings.Contains(got, "Error: background task limit reached") {
-		t.Errorf("17th start: model saw %q", got)
-	}
-	first, last := v030RequestBody(t, srv, 1), v030RequestBody(t, srv, 3)
-	running, _ := findToolMessage(first, "running")
-	if got, _ := findToolMessage(last, "kill"); got != "killed task-1" {
-		t.Errorf("manage_task kill: model saw %q", got)
-	}
-	pids := make(map[int]bool)
-	for i := 1; i <= 17; i++ {
-		body := first
-		if i == 17 {
-			body = last
-		}
-		result, _ := findToolMessage(body, fmt.Sprintf("bg-%d", i))
-		var id, pid int
-		if _, err := fmt.Sscanf(result, "started task-%d (pid=%d)", &id, &pid); err != nil || id != i || pid <= 0 || pids[pid] {
-			t.Fatalf("start %d: %q", i, result)
-		}
-		pids[pid] = true
-		if i <= 16 && !strings.Contains(running, fmt.Sprintf("task-%d [running] pid=%d ", i, pid)) {
-			t.Errorf("task-%d was not running at capacity: %s", i, running)
-		}
-		status := "running"
-		if i == 1 {
-			status = "killed"
-		}
-		if row := fmt.Sprintf("  task-%d [%s] pid=%d exit=", i, status, pid); !strings.Contains(out, row) {
-			t.Errorf("/tasks missing %q", row)
-		}
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for pid := range pids {
-		for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
-			time.Sleep(time.Millisecond)
-		}
-		if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Errorf("pid %d not reaped after Run: %v", pid, err)
-		}
 	}
 }
 
@@ -1067,11 +999,11 @@ func TestV030LandlockFailClosedE2E(t *testing.T) {
 	if code != 0 || out != "refused to run unsandboxed\n" {
 		t.Fatalf("default sandbox: code=%d out=%q stderr=%q", code, out, stderr)
 	}
-	if !v030InOrder(stderr, i18n.T("en", "tool_running", "shell"), i18n.T("en", "tool_running", "background_run")) {
-		t.Errorf("default sandbox: tool notices missing from stderr:\n%s", stderr)
+	if strings.Contains(stderr, i18n.T("en", "tool_running", "shell")) {
+		t.Fatal("blocked shell was dispatched")
 	}
 	body := v030RequestBody(t, srv, 1)
-	for id, want := range map[string]string{"fg": "Error: build sandbox shell: " + unavailable, "bg": "Error: " + unavailable} {
+	for id, want := range map[string]string{"fg": "backend_unavailable: " + unavailable, "bg": "backend_unavailable: " + unavailable} {
 		if got, ok := findToolMessage(body, id); !ok || got != want {
 			t.Errorf("default sandbox: %s result = (ok=%t, %q), want %q", id, ok, got, want)
 		}
@@ -1082,7 +1014,7 @@ func TestV030LandlockFailClosedE2E(t *testing.T) {
 	if code != 0 || out != "refused again\n" {
 		t.Fatalf("read-only sandbox: code=%d out=%q stderr=%q", code, out, stderr)
 	}
-	if got, ok := findToolMessage(v030RequestBody(t, srv, 3), "ro"); !ok || got != "Error: build sandbox shell: "+unavailable {
+	if got, ok := findToolMessage(v030RequestBody(t, srv, 3), "ro"); !ok || got != "backend_unavailable: "+unavailable {
 		t.Errorf("read-only sandbox: ro result = (ok=%t, %q)", ok, got)
 	}
 	absent("read-only sandbox")
@@ -1615,5 +1547,20 @@ func v030WaitNoTasks(t *testing.T, markers []string, pids []int) {
 			t.Fatalf("background tasks outlived the CLI: %v", live)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestLocalUnavailableSessionApproval(t *testing.T) {
+	ws, _, _ := setupEnv(t, "en")
+	defer sandbox.SetDetectABIFuncForTest(func() (int, error) { return 0, errors.New("unavailable") })()
+	srv := newCLIChatServer(t, sseHandler("", "", []model.ToolCall{
+		toolCall("first", "shell", `{"command":"echo first > approved.txt","sandbox_permissions":"require_escalated","justification":"test local review"}`),
+		toolCall("second", "shell", `{"command":"echo second >> approved.txt"}`),
+	}), sseHandler("done", "", nil))
+	configureProfile(t, srv.URL(), "mock-model")
+	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "run both\r\x1b[A\r/exit\r")
+	b, err := os.ReadFile(filepath.Join(ws, "approved.txt"))
+	if code != 0 || err != nil || strings.Join(strings.Fields(string(b)), " ") != "first second" || !strings.Contains(out, "6. Allow unsandboxed this session") {
+		t.Fatalf("exit %d: %v %q %s %s", code, err, b, out, stderr)
 	}
 }

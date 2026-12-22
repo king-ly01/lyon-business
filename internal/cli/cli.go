@@ -42,44 +42,51 @@ const Version = "0.14.0"
 var newModelClient = model.NewClient
 
 type cliOptions struct {
-	Inline       bool
-	Sandbox      string
-	SandboxSet   bool
-	Version      bool
-	Help         bool
-	Prompt       string
-	PromptSet    bool
-	StrictVerify bool
-	Plan         bool
-	AcceptEdits  bool
-	AllowWrite   bool
-	AllowShell   bool
-	AllowWeb     bool
-	AllowMCP     bool
-	Auto         bool
-	Model        string
-	Profile      string
-	BaseURL      string
-	API          string
-	Effort       string
-	Resume       string
-	Continue     bool
-	ShowThinking bool
-	Workdir      string
-	OutputFormat string
-	JSONOutput   bool
-	MaxSteps     int
-	MaxToolCalls int
-	RuntimeInfo  bool
-	ListModels   bool
-	Probe        bool
-	Vision       bool
-	Quality      string
-	Verify       string
-	VisionModel  string
-	ReviewModel  string
-	Fallback     []string
-	MaxReadCalls *int
+	Detach, DetachedTurn, ListRuns bool
+	FollowRun, CancelRun           string
+	workerArgs                     []string
+	Inline                         bool
+	Sandbox                        string
+	SandboxSet                     bool
+	Version                        bool
+	Help                           bool
+	Prompt                         string
+	PromptSet                      bool
+	PromptStdin                    bool
+	StrictVerify                   bool
+	Plan                           bool
+	AcceptEdits                    bool
+	AllowRead                      bool
+	AllowWrite                     bool
+	AllowShell                     bool
+	AllowWeb                       bool
+	AllowMCP                       bool
+	Auto                           bool
+	Model                          string
+	Profile                        string
+	BaseURL                        string
+	API                            string
+	Effort                         string
+	Resume                         string
+	Continue                       bool
+	ShowThinking                   bool
+	Workdir                        string
+	OutputFormat                   string
+	JSONOutput                     bool
+	MaxSteps                       int
+	CompactBytes                   int
+	MaxToolCalls                   int
+	RuntimeInfo                    bool
+	Doctor                         bool
+	ListModels                     bool
+	Probe                          bool
+	Vision                         bool
+	Quality                        string
+	Verify                         string
+	VisionModel                    string
+	ReviewModel                    string
+	Fallback                       []string
+	MaxReadCalls                   *int
 }
 
 type app struct {
@@ -245,6 +252,7 @@ func (a *app) parkActiveTurnForSwitch() bool {
 			ExtraDirs:        oldEng.ExtraDirsSnapshot(),
 		}
 		fresh.MaxStepOverride = oldEng.MaxStepOverride
+		fresh.CompactBytesOverride = oldEng.CompactBytesOverride
 		fresh.MaxToolCallsOverride = oldEng.MaxToolCallsOverride
 		fresh.MaxReadCalls = oldEng.MaxReadCalls
 		fresh.PlanOnly = oldEng.PlanOnly
@@ -372,7 +380,7 @@ func Main(args []string) int {
 }
 
 // Run executes the CLI with the provided terminal and output streams.
-func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
+func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) {
 	if stdout == nil {
 		stdout = io.Discard
 	}
@@ -387,37 +395,88 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 	if done {
 		return code
 	}
+	if opts.DetachedTurn {
+		lock, err := adoptDetachedLock()
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		defer lock.Close()
+		defer func() {
+			if _, err := fmt.Fprintf(stdout, "{\"type\":\"run_end\",\"ok\":%t}\n", exit == 0); err != nil || flushRun(stdout) != nil {
+				exit = 1
+			}
+		}()
+	}
+	if opts.PromptStdin {
+		data, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20+1))
+		if err != nil || len(data) > 4<<20 || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" {
+			fmt.Fprintln(stderr, "--prompt-stdin requires a nonempty UTF-8 message up to 4 MiB")
+			return 2
+		}
+		opts.Prompt = string(data)
+	}
+	if opts.ListRuns || opts.FollowRun != "" || opts.CancelRun != "" {
+		if err := runControl(opts, stdout); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		return 0
+	}
 	workspace, err := resolveWorkspace(opts.Workdir)
-	if err != nil {
+	if err != nil && !opts.Doctor {
 		fmt.Fprintf(stderr, "error: %v\n", err)
 		return 1
 	}
 
 	perms, err := permissions.NewManager(workspace, permissions.CLIOverrides{
 		AcceptEdits: opts.AcceptEdits,
+		Detached:    opts.DetachedTurn,
 		Plan:        opts.Plan,
 		Sandbox:     sandbox.Mode(opts.Sandbox),
+		AllowRead:   opts.AllowRead,
 		AllowWrite:  opts.AllowWrite || opts.Auto,
 		AllowShell:  opts.AllowShell || opts.Auto,
 		AllowWeb:    opts.AllowWeb || opts.Auto,
 		AllowMCP:    opts.AllowMCP || opts.Auto,
 	})
 	if err != nil {
+		if opts.Doctor {
+			return printRuntimeInfo(opts, workspace, nil, stdout, stderr)
+		}
 		fmt.Fprintf(stderr, "error: initialize permissions: %v\n", err)
 		return 1
 	}
 
+	if opts.Detach || opts.DetachedTurn {
+		if perms.EffectiveSandbox() == sandbox.ModeOff || perms.GlobalAutoApprove() {
+			fmt.Fprintln(stderr, "detached runs require sandbox and local approvals")
+			return 2
+		}
+		if opts.Detach {
+			if err := runControl(opts, stdout); err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			return 0
+		}
+	}
 	if opts.Profile != "" || (opts.Model != "" && opts.BaseURL == "") {
 		if err := selectModel(&opts); err != nil {
+			if opts.Doctor {
+				return printRuntimeInfo(opts, workspace, perms, stdout, stderr)
+			}
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
 	}
-	if opts.RuntimeInfo {
-		return printRuntimeInfo(opts, perms, stdout, stderr)
+	if opts.RuntimeInfo || opts.Doctor {
+		return printRuntimeInfo(opts, workspace, perms, stdout, stderr)
 	}
 
-	telemetry.SpawnDailyPing(Version)
+	if !opts.DetachedTurn {
+		telemetry.SpawnDailyPing(Version)
+	}
 	lang := config.LoadLanguage()
 	profile, apiKey, configured := config.SelectedConnection(opts.Profile, opts.BaseURL, opts.Model, opts.API)
 	if !configured && strings.TrimSpace(profile.BaseURL) != "" && strings.TrimSpace(profile.Model) != "" {
@@ -489,22 +548,26 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) int {
 		Scheduler:       agent.NewScheduler(schedule),
 		Client:          client,
 		MaxStepOverride: opts.MaxSteps, MaxToolCallsOverride: opts.MaxToolCalls, MaxReadCalls: opts.MaxReadCalls, PlanOnly: opts.Plan,
-		HooksManager:    hooksMgr,
-		Agents:          loadedAgents,
-		Perms:           perms,
-		Store:           st,
-		SessionID:       meta.ID,
-		StoreRevision:   meta.Revision,
-		Model:           modelName,
-		ReasoningEffort: opts.Effort,
-		Quality:         opts.Quality,
-		Verify:          opts.Verify,
-		VisionModel:     opts.VisionModel,
-		ReviewModel:     opts.ReviewModel,
-		Workspace:       workspace,
-		Lang:            lang,
-		Skills:          loadedSkills,
-		Tasks:           tasks,
+		CompactBytesOverride: opts.CompactBytes,
+		HooksManager:         hooksMgr,
+		Agents:               loadedAgents,
+		Perms:                perms,
+		Store:                st,
+		SessionID:            meta.ID,
+		StoreRevision:        meta.Revision,
+		Model:                modelName,
+		ReasoningEffort:      opts.Effort,
+		Quality:              opts.Quality,
+		Verify:               opts.Verify,
+		VisionModel:          opts.VisionModel,
+		ReviewModel:          opts.ReviewModel,
+		Workspace:            workspace,
+		Lang:                 lang,
+		Skills:               loadedSkills,
+		Tasks:                tasks,
+	}
+	if err := engine.RecoverBackground(); err != nil {
+		fmt.Fprintln(stderr, "background recovery unavailable:", err)
 	}
 	if meta != nil && meta.TotalUsage != nil {
 		engine.TotalUsage = *meta.TotalUsage
@@ -560,17 +623,24 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {}
 
+	fs.BoolVar(&opts.Detach, "detach", false, "")
+	fs.BoolVar(&opts.DetachedTurn, "detached-turn", false, "")
+	fs.BoolVar(&opts.ListRuns, "list-runs", false, "")
+	fs.StringVar(&opts.FollowRun, "follow-run", "", "")
+	fs.StringVar(&opts.CancelRun, "cancel-run", "", "")
 	fs.BoolVar(&opts.Version, "v", false, "print version")
 	fs.BoolVar(&opts.Version, "V", false, "print version")
 	fs.BoolVar(&opts.Version, "version", false, "print version")
 	fs.BoolVar(&opts.Help, "h", false, "show help")
 	fs.BoolVar(&opts.Help, "help", false, "show help")
 	fs.StringVar(&opts.Prompt, "p", "", "run a single prompt headlessly")
+	fs.BoolVar(&opts.PromptStdin, "prompt-stdin", false, "read a single UTF-8 prompt from stdin (max 4 MiB)")
 	fs.StringVar(&opts.Prompt, "prompt", "", "run a single prompt headlessly")
 	fs.StringVar(&opts.Sandbox, "sandbox", "", "filesystem sandbox policy")
 	var execution string
 	fs.StringVar(&execution, "mode", "auto", "execution mode: auto, plan, or accept-edits")
 	fs.BoolVar(&opts.Plan, "plan", false, "start in read-only plan mode")
+	fs.BoolVar(&opts.AllowRead, "allow-read", false, "allow read tools without asking")
 	fs.BoolVar(&opts.AllowWrite, "allow-write", false, "allow write tools without asking")
 	fs.BoolVar(&opts.AllowShell, "allow-shell", false, "allow shell tools without asking")
 	fs.BoolVar(&opts.AllowWeb, "allow-web", false, "allow web tools without asking")
@@ -597,6 +667,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.StringVar(&opts.OutputFormat, "output-format", "text", "headless output format (text, json, stream-json)")
 	fs.BoolVar(&opts.JSONOutput, "json", false, "alias for --output-format stream-json")
 	fs.IntVar(&opts.MaxSteps, "max-steps", 0, "override max agent steps per turn (up to 512)")
+	fs.IntVar(&opts.CompactBytes, "compact-bytes", 0, "auto-compact byte threshold (0 uses the default budget)")
 	fs.IntVar(&opts.MaxToolCalls, "max-tool-calls", 0, "override max tool calls per turn (up to 2000)")
 	fs.Func("max-read-calls", "limit exploration reads (0 blocks all; omit for the default limit)", func(raw string) error {
 		n, err := strconv.Atoi(raw)
@@ -608,6 +679,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	})
 	fs.Func("fallback-model", "ordered comma-separated fallback model IDs", func(raw string) error { opts.Fallback = strings.Split(raw, ","); return nil })
 	fs.BoolVar(&opts.RuntimeInfo, "runtime-info", false, "print local runtime settings and exit")
+	fs.BoolVar(&opts.Doctor, "doctor", false, "check workspace, sandbox, permissions, audit storage, model config and desktop environment, then exit (exit 1 on any FAIL)")
 	fs.StringVar(&opts.Quality, "quality", "standard", "quality (fast, standard, thorough)")
 	fs.StringVar(&opts.Verify, "verify", "auto", "verification (auto, game, visual, e2e, code)")
 	fs.BoolVar(&opts.StrictVerify, "strict-verify", false, "require a PASS verdict for exit code 0 (-p only)")
@@ -643,6 +715,13 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		}
 	})
 
+	if opts.PromptStdin {
+		if opts.PromptSet || opts.ListModels {
+			fmt.Fprintln(stderr, "--prompt-stdin conflicts with --prompt and --list-models")
+			return opts, 2, true
+		}
+		opts.PromptSet = true
+	}
 	switch execution {
 	case "auto":
 		// Preserve explicit permissions; --mode auto is not --auto.
@@ -667,6 +746,52 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		}
 		opts.Sandbox = string(mode)
 	}
+	if opts.ListRuns || opts.FollowRun != "" || opts.CancelRun != "" {
+		alone := len(args) == 1 && (args[0] == "--list-runs" || strings.HasPrefix(args[0], "--follow-run=") || strings.HasPrefix(args[0], "--cancel-run=")) ||
+			len(args) == 2 && (args[0] == "--follow-run" || args[0] == "--cancel-run")
+		if !alone {
+			fmt.Fprintln(stderr, "run commands must be used alone")
+			return opts, 2, true
+		}
+	}
+	if opts.Detach || opts.DetachedTurn {
+		invalid := opts.Detach == opts.DetachedTurn || opts.Auto || opts.AcceptEdits || opts.Sandbox == "off" || opts.RuntimeInfo || opts.Doctor || opts.ListModels || opts.Help || opts.Version || !opts.PromptSet || opts.JSONOutput
+		if opts.Detach {
+			invalid = invalid || args[0] != "--detach" || !opts.PromptStdin && (strings.TrimSpace(opts.Prompt) == "" || len(opts.Prompt) > 4<<20 || !utf8.ValidString(opts.Prompt))
+			opts.workerArgs = []string{"--detached-turn", "--output-format", "stream-json", "--prompt-stdin"}
+		} else {
+			invalid = invalid || args[0] != "--detached-turn" || !opts.PromptStdin || opts.OutputFormat != "stream-json"
+		}
+		if invalid {
+			fmt.Fprintln(stderr, "detached execution requires a single prompt, local approvals and sandbox")
+			return opts, 2, true
+		}
+	}
+	invalidRun := false
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "follow-run", "cancel-run", "list-runs":
+			invalidRun = !(opts.ListRuns || opts.FollowRun != "" || opts.CancelRun != "")
+		case "output-format":
+			invalidRun = invalidRun || opts.Detach
+		case "detach", "detached-turn", "p", "prompt", "prompt-stdin":
+		default:
+			if opts.Detach {
+				value := f.Value.String()
+				switch f.Name {
+				case "max-read-calls":
+					value = strconv.Itoa(*opts.MaxReadCalls)
+				case "fallback-model":
+					value = strings.Join(opts.Fallback, ",")
+				}
+				opts.workerArgs = append(opts.workerArgs, "--"+f.Name+"="+value)
+			}
+		}
+	})
+	if invalidRun {
+		fmt.Fprintln(stderr, "invalid run arguments")
+		return opts, 2, true
+	}
 	if strings.TrimSpace(opts.Effort) != "" {
 		norm, ok := normalizeEffort(opts.Effort)
 		if !ok {
@@ -678,6 +803,10 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	if opts.Version {
 		fmt.Fprintf(stdout, "Lyonex %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		return opts, 0, true
+	}
+	if opts.CompactBytes < 0 {
+		fmt.Fprintln(stderr, "--compact-bytes must be non-negative")
+		return opts, 2, true
 	}
 	if opts.MaxSteps < 0 || opts.MaxSteps > 512 || opts.MaxToolCalls < 0 || opts.MaxToolCalls > 2000 {
 		fmt.Fprintln(stderr, "--max-steps must be 0..512 and --max-tool-calls 0..2000")
@@ -711,6 +840,10 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	}
 	if opts.RuntimeInfo && (opts.ListModels || opts.PromptSet) {
 		fmt.Fprintln(stderr, "--runtime-info cannot be combined with --list-models or --prompt")
+		return opts, 2, true
+	}
+	if opts.Doctor && (opts.ListModels || opts.PromptSet || opts.RuntimeInfo) {
+		fmt.Fprintln(stderr, "--doctor cannot be combined with --list-models, --prompt or --runtime-info")
 		return opts, 2, true
 	}
 	if opts.Vision && !(opts.Probe && opts.ListModels) {
@@ -754,6 +887,7 @@ func printHelp(w io.Writer) {
 	option("-s, --session <SESSION>", "按 ID 或前缀恢复会话 [aliases: -r, --resume]", "Resume a session by ID or prefix [aliases: -r, --resume]")
 	option("-c, --continue", "继续最近一次会话", "Continue the most recent session")
 	option("-p, --prompt <PROMPT>", "以非交互方式执行一次提示并输出回复", "Run one prompt headlessly and print the response")
+	option("--prompt-stdin", "从标准输入读取单轮 UTF-8 消息（最多 4 MiB）", "Read one UTF-8 prompt from stdin (max 4 MiB)")
 	option("--base-url <BASE_URL>", "指定服务提供商的基础 URL", "Override the provider base URL")
 	option("--profile <PROFILE>", "指定模型配置", "Select a saved model profile")
 	option("-m, --model <MODEL>", "指定模型 ID", "Override the model ID")
@@ -763,6 +897,7 @@ func printHelp(w io.Writer) {
 	option("--verify <auto|game|visual|e2e|code>", "选择验证方式（默认 auto）", "Select verification (default: auto)")
 	option("--strict-verify", "仅用于 -p，验证结果不是 PASS 时以状态码 1 退出", "With -p, exit 1 unless the engine verdict is PASS")
 	option("--api <chat|responses>", "指定 API 模式", "Override the API mode")
+	option("--allow-read", "允许读取工具，无需确认", "Allow read tools without asking")
 	option("--allow-write", "允许写入工具，无需确认", "Allow write tools without asking")
 	option("--allow-shell", "允许 Shell 工具，无需确认", "Allow shell tools without asking")
 	option("--allow-web", "允许网络工具，无需确认", "Allow web tools without asking")
@@ -778,15 +913,19 @@ func printHelp(w io.Writer) {
 	option("--sandbox <workspace-write|read-only|off>", "设置文件系统沙箱策略", "Set the filesystem sandbox policy")
 	option("--show-thinking", "显示模型的完整思考内容", "Show full model thinking output")
 	option("--max-steps <N>", "限制每轮步数（1..512）", "Limit steps per turn (1..512)")
+	option("--compact-bytes <N>", "设置自动压缩的字节阈值（0 使用默认预算）", "Auto-compact above N bytes (0 uses the default budget)")
 	option("--max-tool-calls <N>", "限制每轮工具调用次数（1..2000）", "Limit tool calls per turn (1..2000)")
 	option("--max-read-calls <N>", "限制探索性读取次数（0 表示禁止，省略则使用默认限制）", "Limit exploration reads (0 blocks all; omit for the default limit)")
 	option("--runtime-info", "离线显示本地运行设置并退出，支持 --output-format json", "Show local runtime settings offline and exit (supports --output-format json)")
+	option("--doctor", "检查工作区、沙箱、权限、审计存储、模型配置和桌面环境后退出；任一项 FAIL 则退出码为 1，支持 --output-format json", "Check workspace, sandbox, permissions, audit storage, model config and desktop env, then exit (exit 1 on any FAIL; supports --output-format json)")
 	option("--list-models", "列出已配置和缓存的模型并退出，支持 --json", "List configured and cached models and exit (supports --json)")
 	option("--probe", "与 --list-models 一起测试模型可用性（缓存 24 小时，可能产生费用）", "Test availability with --list-models (24h cache; charges may apply)")
 	option("--vision", "与 --list-models --probe 一起用随机图片测试视觉能力（独立缓存 24 小时，可能产生费用）", "Test a random image with --list-models --probe (separate 24h cache; charges may apply)")
 	option("--fallback-model <MODEL,...>", "为 -p 指定按顺序尝试的备用模型，以逗号分隔", "Try comma-separated fallback models in order for -p")
 	option("-C, --cd <WORKDIR>", "设置工作目录 [aliases: --workdir]", "Set the workspace directory [aliases: --workdir]")
 	option("--output-format <text|json|stream-json>", "设置非交互输出格式", "Set the headless output format")
+	option("--detach -p <prompt>", "后台运行单轮任务 (Linux)", "Run a detached turn (Linux)")
+	option("--list-runs | --follow-run <ID> | --cancel-run <ID>", "管理后台运行", "Manage detached runs")
 	option("--json", "非交互模式下等同于 --output-format stream-json", "Alias for --output-format stream-json in headless mode")
 	option("-h, --help", "显示帮助", "Show this help")
 	option("-V, --version", "显示版本和平台 [aliases: -v]", "Print version and platform [aliases: -v]")
@@ -794,7 +933,7 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, text("\n交互命令：", "\nInteractive commands:"))
 	fmt.Fprintln(w, text("  /permissions once [cancel]  强制审批下一条命令；按 5 仅本次无沙箱执行（如可用）", "  /permissions once [cancel]  Review the next command; press 5 to run unsandboxed once when available"))
 	fmt.Fprintln(w, `  /help /connect /models /effort /thinking /permissions /trust /language /mode
-  /new /sessions /resume /theme /density /compact /diff /cd /tasks /skills /clear /status /exit
+  /new /sessions /resume /theme /density /compact /diff /cd /tasks /skills /clear /doctor /status /exit
   /hooks /agents /mcps (/mcp) /swarm /plugins /workflow /memory /remember /forget
   /undo /redo /fork /pin /unpin /export /worktrees /update
   /btw /rename /handoff /timeline /context /usage /add-dir /boost /review
@@ -892,6 +1031,9 @@ func (a *app) runHeadless(prompt string) int {
 		}
 		if raw, err := json.Marshal(v); err == nil {
 			_, _ = a.stdout.Write(append(raw, '\n'))
+			if a.opts.DetachedTurn {
+				_ = flushRun(a.stdout)
+			}
 		}
 	}
 	logging.Info("headless_start", "workspace", a.workspace, "model", a.profile.Model, "format", outFmt)
@@ -917,6 +1059,7 @@ func (a *app) runHeadless(prompt string) int {
 			fmt.Fprintf(a.stderr, "Recovered %d interrupted tool WAL record(s) into session %s.\n", len(recovered), sessionID)
 		}
 		a.engine.Messages = msgs
+		a.engine.Todos = tools.RestoreTodos(msgs)
 		a.engine.StoreRevision = rev
 		a.engine.ReadOnlyHistory = false
 	} else if a.engine.CurrentClient() == nil {
@@ -1048,6 +1191,10 @@ func (a *app) runHeadless(prompt string) int {
 				ev["error"] = a.toolDisplay(result.Err.Error())
 			}
 			emitJSON(ev)
+			if result.Name == "update_tasks" && result.Status == agent.ToolSucceeded {
+				tasks, done, _ := a.taskProgress()
+				emitJSON(map[string]any{"type": "tasks_updated", "tasks": tasks, "done": done, "total": len(tasks)})
+			}
 		},
 		OnUsage: func(u model.Usage) {
 
@@ -1216,6 +1363,7 @@ func (a *app) runInteractive() int {
 	a.engine.Messages = msgs
 	a.engine.StoreRevision = rev
 	a.engine.ReadOnlyHistory = link.Mode == sharing.ModeClient
+	a.engine.Todos = tools.RestoreTodos(msgs)
 	if len(recovered) > 0 {
 		fmt.Fprintf(a.stderr, "Recovered %d interrupted tool WAL record(s) into session %s.\n", len(recovered), a.engine.SessionID)
 	}
@@ -1276,6 +1424,8 @@ func (a *app) runInteractive() int {
 		if a.term.FullScreen() {
 			label = "› "
 			a.term.SetStatus(a.dockStatus())
+			_, _, progress := a.taskProgress()
+			a.term.SetTaskProgress(progress)
 		}
 		line, canceled, eof, err := a.term.ReadPromptDraft(promptCtx, label, draft, a.slashCommands(), a.history, a.lang)
 		close(promptDone)
@@ -1325,17 +1475,43 @@ func (a *app) runAgentTurnDirect(userPrompt string) {
 
 func (a *app) localApproval(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (int, error) {
 	detail := a.approvalPreview(args)
-	eligible := agent.CanApproveUnsandboxed(ctx)
-	if eligible && detail != "[redacted]" {
-		// Match the tool's decoder and show control characters and the entire command locally.
-		var input struct {
-			Command string `json:"command"`
+	request := agent.ShellApprovalRequest(ctx)
+	mode := ui.StandardApproval
+	if agent.CanApproveUnsandboxed(ctx) && detail != "[redacted]" && a.toolDisplay(request.Command) != "[redacted]" {
+		detail = fmt.Sprintf("%q", request.Command)
+		mode = ui.OptionalUnsandboxed
+	}
+	if agent.RequiresUnsandboxed(ctx) {
+		reason := a.toolDisplay(string(request.Justification))
+		if mode != ui.OptionalUnsandboxed || reason == "[redacted]" || a.term == nil || !a.term.TTY() {
+			return 2, nil
 		}
-		if json.Unmarshal(args, &input) == nil {
-			detail = a.toolDisplay(fmt.Sprintf("%q", input.Command))
+		mode = ui.RequireUnsandboxed
+		if agent.CanApproveUnsandboxedSession(ctx) {
+			mode = ui.RequireUnsandboxedWithSession
+		}
+		if request.RequiresEscalation() {
+			detail = fmt.Sprintf("command: %s\njustification: %q", detail, reason)
+		}
+	} else if agent.MandatoryFileReview(ctx) {
+		if a.term == nil || !a.term.TTY() || a.toolDisplay(string(args)) == "[redacted]" {
+			return 2, nil
+		}
+		mode = ui.OnceOnly
+		detail = fmt.Sprintf("%q", string(args))
+	} else if agent.MandatoryShellReview(ctx) {
+		parsed, err := tools.ParseShellRequest(args)
+		if err != nil || a.toolDisplay(parsed.Command) == "[redacted]" || a.term == nil || !a.term.TTY() {
+			return 2, nil
+		}
+		detail = fmt.Sprintf("%q", parsed.Command)
+		if mode == ui.OptionalUnsandboxed {
+			mode = ui.OnceOrUnsandboxed
+		} else {
+			mode = ui.OnceOnly
 		}
 	}
-	return a.term.SelectLocalApproval(ctx, toolName, cap, detail, a.lang, eligible)
+	return a.term.SelectLocalApproval(ctx, toolName, cap, detail, a.lang, mode)
 }
 
 func (a *app) approveTool(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (agent.ApprovalChoice, error) {
@@ -1348,6 +1524,8 @@ func (a *app) approveTool(ctx context.Context, toolName string, cap permissions.
 		return agent.ApproveOnce, nil
 	case 1:
 		return agent.ApproveSession, nil
+	case 6:
+		return agent.ApproveUnsandboxedSession, nil
 	case 5:
 		return agent.ApproveUnsandboxedOnce, nil
 	default:
@@ -1415,4 +1593,11 @@ func (a *app) bannerInfo() ui.BannerInfo {
 		SkillCount: len(a.skills),
 		Configured: a.engine != nil && a.engine.CurrentClient() != nil,
 	}
+}
+
+func flushRun(out io.Writer) error {
+	if f, ok := out.(interface{ Flush() error }); ok {
+		return f.Flush()
+	}
+	return nil
 }

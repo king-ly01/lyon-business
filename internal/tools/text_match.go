@@ -91,6 +91,7 @@ func nearestLineHint(content, target string) string {
 		return "empty file"
 	}
 	first, _, _ := strings.Cut(strings.TrimSpace(target), "\n")
+	normalized := strings.Join(strings.Fields(first), " ")
 	needle := []rune(clipLine(first, 300))
 	pairs := map[[2]rune]bool{}
 	for i := 1; i < len(needle); i++ {
@@ -100,7 +101,7 @@ func nearestLineHint(content, target string) string {
 	best, score := 0, -1.0
 	for i, line := range lines {
 		text := strings.TrimSpace(line)
-		if text == first {
+		if strings.Join(strings.Fields(text), " ") == normalized {
 			best = i
 			break
 		}
@@ -117,10 +118,7 @@ func nearestLineHint(content, target string) string {
 			best = i
 		}
 	}
-	var out strings.Builder
-	fmt.Fprintf(&out, "nearest line L%d (closest original context):", best+1)
-	for i := max(0, best-2); i < min(len(lines), best+3); i++ {
-		fmt.Fprintf(&out, "\n%d: %s", i+1, clipLine(lines[i], 300))
-	}
-	return out.String()
+	end := min(len(lines), best+1+strings.Count(strings.TrimSuffix(target, "\n"), "\n"))
+	preview := RedactOutput(lines[best])
+	return fmt.Sprintf("hint: closest match near lines %d-%d; re-read lines %d-%d before retrying; nearest line L%d: %s", best+1, end, max(1, best-6), min(len(lines), end+7), best+1, preview[:runeBoundary(preview, 120)])
 }

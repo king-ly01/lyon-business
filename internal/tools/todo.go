@@ -8,15 +8,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
 )
 
-type TodoItem struct {
-	ID       string `json:"id"`
-	Content  string `json:"content"`
-	Status   string `json:"status"`
-	Priority string `json:"priority,omitempty"`
-}
+type TodoItem = model.TodoItem
 
 type TodoStore struct {
 	mu    sync.Mutex
@@ -25,6 +21,36 @@ type TodoStore struct {
 
 func NewTodoStore() *TodoStore {
 	return &TodoStore{}
+}
+
+func RestoreTodos(messages []model.Message) *TodoStore {
+	s := NewTodoStore()
+	updates := make(map[string]string)
+	for _, msg := range messages {
+		if msg.CompactFacts != nil {
+			s.items = msg.CompactFacts.Tasks
+		}
+		for _, call := range msg.ToolCalls {
+			if call.Function.Name == "update_tasks" {
+				updates[call.ID] = call.Function.Arguments
+			}
+		}
+		if msg.Role != "tool" {
+			continue
+		}
+		raw, ok := updates[msg.ToolCallID]
+		delete(updates, msg.ToolCallID)
+		if !ok || msg.ToolFailed || strings.HasPrefix(msg.Content, "Error:") {
+			continue
+		}
+		var args struct {
+			Todos []TodoItem `json:"todos"`
+		}
+		if json.Unmarshal([]byte(raw), &args) == nil {
+			_, _ = s.Replace(args.Todos)
+		}
+	}
+	return s
 }
 
 func normalizeTodoStatus(s string) (string, error) {

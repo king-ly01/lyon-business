@@ -28,6 +28,12 @@ type QuestionResponse struct {
 type QuestionHandler func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
 
 type DelegateTask struct {
+	Permissions     *permissions.DelegateCap `json:"permissions,omitempty"`
+	Writable        *bool                    `json:"writable,omitempty"`
+	TimeoutSecs     *int                     `json:"timeout_secs,omitempty"`
+	Verify          []Assertion              `json:"verify,omitempty"`
+	MaxVerifyRounds *int                     `json:"max_verify_rounds,omitempty"`
+
 	Role         string `json:"role,omitempty"`
 	MaxToolCalls int    `json:"max_tool_calls,omitempty"`
 	MaxReadCalls *int   `json:"max_read_calls,omitempty"`
@@ -40,6 +46,12 @@ type DelegateTask struct {
 }
 
 type DelegateRequest struct {
+	Permissions     *permissions.DelegateCap `json:"permissions,omitempty"`
+	Writable        *bool                    `json:"writable,omitempty"`
+	TimeoutSecs     *int                     `json:"timeout_secs,omitempty"`
+	Verify          []Assertion              `json:"verify,omitempty"`
+	MaxVerifyRounds *int                     `json:"max_verify_rounds,omitempty"`
+
 	Role         string         `json:"role,omitempty"`
 	MaxToolCalls int            `json:"max_tool_calls,omitempty"`
 	MaxReadCalls *int           `json:"max_read_calls,omitempty"`
@@ -57,14 +69,23 @@ type DelegateHandler func(ctx context.Context, req DelegateRequest) (string, err
 type SkillLoadFunc func(name string) (string, error)
 
 type Env struct {
-	Workspace   string
-	SessionID   string
-	Sandbox     sandbox.Mode
-	Tasks       *TaskManager
-	Todos       *TodoStore
-	AskQuestion QuestionHandler
-	LoadSkill   SkillLoadFunc
-	Delegate    DelegateHandler
+	FinalAudit    FinalAudit
+	ExtraDirs     []ExtraDir
+	Workspace     string
+	SessionID     string
+	Sandbox       sandbox.Mode
+	ApprovedShell *ShellRequest
+	Tasks         *TaskManager
+	Todos         *TodoStore
+	AskQuestion   QuestionHandler
+	LoadSkill     SkillLoadFunc
+	Delegate      DelegateHandler
+
+	// StoreDir is the session store directory. When set, large shell,
+	// grep_search and read_file outputs are spilled under
+	// StoreDir/tool-outputs/<SessionID>/ and summarized for the model; when
+	// empty every tool keeps its legacy truncation.
+	StoreDir string
 }
 
 type ImageAttachment struct {
@@ -103,6 +124,7 @@ func NewRegistry() *Registry {
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
 	r.Register(&ReadFileTool{})
+	r.Register(&ReadToolOutputTool{})
 	r.Register(&ViewImageTool{})
 	r.Register(&WriteFileTool{})
 	r.Register(&EditFileTool{})

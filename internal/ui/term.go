@@ -633,6 +633,7 @@ func truncateWidth(s string, maxWidth int) string {
 type Terminal struct {
 	density, theme string
 	statusLeft     string
+	taskProgress   string
 	statusReady    string
 	screenRows     int
 	in             io.Reader

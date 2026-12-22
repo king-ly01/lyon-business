@@ -60,6 +60,8 @@ type PolicyFile struct {
 }
 
 type CLIOverrides struct {
+	Detached    bool
+	AllowRead   bool
 	AcceptEdits bool
 	Plan        bool
 	AllowWrite  bool
@@ -72,18 +74,22 @@ type CLIOverrides struct {
 const defaultSessionID = "__default__"
 
 type Manager struct {
-	promptNextShell bool
-	autoApprovePath string
-	grants          map[grant]bool
-	acceptEdits     bool
-	mu              sync.RWMutex
-	workspace       string
-	global          PolicyFile
-	project         PolicyFile
-	cli             PolicyFile
-	sessionID       string
-	sessions        map[string]PolicyFile
-	session         PolicyFile
+	detached         bool
+	forbidEscalation bool
+	parentRuleRoot   string
+	preset           Preset
+	promptNextShell  bool
+	autoApprovePath  string
+	grants           map[grant]bool
+	acceptEdits      bool
+	mu               sync.RWMutex
+	workspace        string
+	global           PolicyFile
+	project          PolicyFile
+	cli              PolicyFile
+	sessionID        string
+	sessions         map[string]PolicyFile
+	session          PolicyFile
 }
 
 type grant struct {
@@ -108,7 +114,7 @@ func (m *Manager) EvaluateTool(cap Capability, tool string) (Decision, bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	d, plan := m.evaluateRLocked(cap)
-	if d == Ask && cap == CapWrite && m.acceptsEditsLocked() {
+	if !m.forbidEscalation && d == Ask && cap == CapWrite && m.acceptsEditsLocked() {
 		switch tool {
 		case "write_file", "edit_file", "apply_patch":
 			return Allow, false
@@ -136,11 +142,29 @@ func DefaultPolicy() PolicyFile {
 // loadPolicyFile reads a policy file. Only a missing file (including a parent path that is
 // not a directory) counts as absent and yields an empty policy; every other read or parse
 // error is returned so callers can fail closed instead of falling back to the defaults.
+// The file must be regular: a directory in its place is reported as one on every system,
+// because reading a directory on Windows fails with "Incorrect function" rather than EISDIR,
+// and a pipe or device would hang or never end instead of failing.
 func loadPolicyFile(path string) (PolicyFile, error) {
-	data, err := os.ReadFile(path)
+	f, err := openPolicyFile(path)
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return PolicyFile{}, nil
 	}
+	if err != nil {
+		return PolicyFile{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return PolicyFile{}, err
+	}
+	if !info.Mode().IsRegular() {
+		if info.IsDir() {
+			return PolicyFile{}, fmt.Errorf("%s: %w", path, syscall.EISDIR)
+		}
+		return PolicyFile{}, fmt.Errorf("%s: not a regular file", path)
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return PolicyFile{}, err
 	}
@@ -175,7 +199,7 @@ func updatePolicyFile(path string, mutate func(*PolicyFile) error) (PolicyFile, 
 		if err != nil {
 			return err
 		}
-		if err := config.WriteFileSecureUnlocked(path, data); err != nil {
+		if err := writePrivateFile(path, data); err != nil {
 			return err
 		}
 		updated = pf
@@ -203,6 +227,7 @@ func failClosedPolicy() PolicyFile {
 func NewManager(workspace string, cli CLIOverrides) (*Manager, error) {
 	m := &Manager{
 		acceptEdits: cli.AcceptEdits,
+		detached:    cli.Detached,
 		workspace:   workspace,
 		cli:         PolicyFile{Rules: make(map[Capability]Decision)},
 	}
@@ -230,6 +255,9 @@ func NewManager(workspace string, cli CLIOverrides) (*Manager, error) {
 
 	if cli.Plan {
 		m.cli.Mode = ModePlan
+	}
+	if cli.AllowRead {
+		m.cli.Rules[CapRead] = Allow
 	}
 	if cli.AllowWrite {
 		m.cli.Rules[CapWrite] = Allow
@@ -282,7 +310,7 @@ func (m *Manager) SetGlobalAutoApprove(enabled bool) error {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		return config.WriteFileSecureUnlocked(path, []byte(value))
+		return writePrivateFile(path, []byte(value))
 	})
 }
 
@@ -295,6 +323,7 @@ func (m *Manager) SetSessionID(id string) {
 		id = defaultSessionID
 	}
 	if m.sessionID != id {
+		m.preset = ""
 		m.promptNextShell = false
 	}
 	m.sessionID = id
@@ -358,10 +387,16 @@ func decisionStrictness(d Decision) int {
 
 // stricterDecision returns whichever valid decision is more restrictive: Deny > Ask > Allow.
 func stricterDecision(a, b Decision) Decision {
-	if decisionStrictness(a) > decisionStrictness(b) {
+	if b == "" || decisionStrictness(a) > decisionStrictness(b) {
 		return a
 	}
 	return b
+}
+
+// StricterDecision is stricterDecision for callers that combine a capability decision
+// with a rule from permission-rules.json.
+func StricterDecision(a, b Decision) Decision {
+	return stricterDecision(a, b)
 }
 
 // isUntrustedWorkspace reports whether project policy must be clamped to the baseline:
@@ -378,7 +413,7 @@ func (m *Manager) EffectiveMode() Mode {
 }
 
 func (m *Manager) effectiveModeRLocked() Mode {
-	if m.cli.Mode == ModePlan || m.global.Mode == ModePlan || m.project.Mode == ModePlan || m.session.Mode == ModePlan {
+	if m.preset == PresetPlan || m.cli.Mode == ModePlan || m.global.Mode == ModePlan || m.project.Mode == ModePlan || m.session.Mode == ModePlan {
 		return ModePlan
 	}
 	return ModeAuto
@@ -415,7 +450,10 @@ func (m *Manager) acceptsEditsLocked() bool {
 
 func (m *Manager) effectiveRuleRLocked(cap Capability) Decision {
 	rule := m.ruleBeforeAutoApproveRLocked(cap)
-	if rule == Ask && m.GlobalAutoApprove() {
+	if m.forbidEscalation {
+		return stricterDecision(rule, m.cli.Rules[cap])
+	}
+	if !m.detached && rule == Ask && m.GlobalAutoApprove() {
 		return Allow
 	}
 	return rule
@@ -425,11 +463,14 @@ func (m *Manager) effectiveRuleRLocked(cap Capability) Decision {
 func (m *Manager) RuleBeforeAutoApprove(cap Capability) Decision {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.ruleBeforeAutoApproveRLocked(cap)
+	return m.configuredRuleRLocked(cap)
 }
 
 func (m *Manager) ruleBeforeAutoApproveRLocked(cap Capability) Decision {
 	rule := m.configuredRuleRLocked(cap)
+	if m.preset != "" {
+		rule = m.presetRuleLocked(cap, rule)
+	}
 	if rule == Ask && cap != CapMCP && m.grants[grant{m.sessionID, cap, ""}] {
 		return Allow
 	}
@@ -472,6 +513,7 @@ func (m *Manager) ReloadWorkspace(workspace string) error {
 	defer m.mu.Unlock()
 
 	if m.workspace != workspace {
+		m.preset = ""
 		m.grants = nil
 	}
 	m.workspace = workspace
@@ -530,6 +572,9 @@ func (m *Manager) CloneForDelegate(workspace string, forcePlanMode, allowWorktre
 			}
 		default:
 			rules[cap] = m.ruleBeforeAutoApproveRLocked(cap)
+			if m.forbidEscalation {
+				rules[cap] = stricterDecision(rules[cap], m.cli.Rules[cap])
+			}
 		}
 	}
 	mode := parentMode
@@ -538,6 +583,7 @@ func (m *Manager) CloneForDelegate(workspace string, forcePlanMode, allowWorktre
 	}
 
 	child := &Manager{
+		parentRuleRoot:  m.workspace,
 		autoApprovePath: m.autoApprovePath,
 		workspace:       workspace,
 		global:          m.global,
@@ -546,6 +592,9 @@ func (m *Manager) CloneForDelegate(workspace string, forcePlanMode, allowWorktre
 		session:         PolicyFile{Mode: mode, Rules: rules},
 	}
 	child.global.Rules = maps.Clone(m.global.Rules)
+	if m.parentRuleRoot != "" {
+		child.parentRuleRoot = m.parentRuleRoot
+	}
 	child.syncSessionLocked()
 	return child
 }
@@ -652,6 +701,22 @@ func (m *Manager) EffectiveSandbox() sandbox.Mode {
 
 // effectiveSandboxRLocked is EffectiveSandbox for a caller that already holds m.mu.
 func (m *Manager) effectiveSandboxRLocked() sandbox.Mode {
+	if m.forbidEscalation {
+		return sandbox.Stricter(m.cli.Sandbox, m.configuredSandboxLocked())
+	}
+	if m.preset != "" {
+		return m.presetSandboxLocked()
+	}
+	return m.configuredSandboxLocked()
+}
+
+func (m *Manager) ConfiguredSandbox() sandbox.Mode {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.configuredSandboxLocked()
+}
+
+func (m *Manager) configuredSandboxLocked() sandbox.Mode {
 	if s := normalizedSandboxOrEmpty(m.session.Sandbox); s != "" {
 		return s
 	}
@@ -681,4 +746,93 @@ func (m *Manager) SetSandbox(scope Scope, mode sandbox.Mode) error {
 		pf.Sandbox = parsed
 		return nil
 	})
+}
+
+type DelegateCap struct {
+	Mode    Mode         `json:"mode,omitempty"`
+	Read    Decision     `json:"read,omitempty"`
+	Write   Decision     `json:"write,omitempty"`
+	Shell   Decision     `json:"shell,omitempty"`
+	Sandbox sandbox.Mode `json:"sandbox,omitempty"`
+}
+
+func (c DelegateCap) Valid() bool {
+	for _, d := range []Decision{c.Read, c.Write, c.Shell} {
+		if d != "" && !validDecision(d) {
+			return false
+		}
+	}
+	return (c.Mode == "" || c.Mode == ModePlan || c.Mode == ModeAuto) && (c.Sandbox == "" || c.Sandbox == sandbox.ModeReadOnly || c.Sandbox == sandbox.ModeWorkspaceWrite || c.Sandbox == sandbox.ModeOff)
+}
+
+func (c DelegateCap) Intersect(other DelegateCap) DelegateCap {
+	if !c.Valid() || !other.Valid() {
+		return DelegateCap{Mode: ModePlan, Read: Deny, Write: Deny, Shell: Deny, Sandbox: sandbox.ModeReadOnly}
+	}
+	if c.Mode == "" || other.Mode == ModePlan {
+		c.Mode = other.Mode
+	}
+	if c.Sandbox == "" {
+		c.Sandbox = other.Sandbox
+	} else if other.Sandbox != "" {
+		c.Sandbox = sandbox.Stricter(c.Sandbox, other.Sandbox)
+	}
+	c.Read = stricterDecision(c.Read, other.Read)
+	c.Write = stricterDecision(c.Write, other.Write)
+	c.Shell = stricterDecision(c.Shell, other.Shell)
+	return c
+}
+
+func (m *Manager) RestrictForDelegate(workspace string, cap DelegateCap) *Manager {
+	child := m.CloneForDelegate(workspace, false, false)
+	if child == nil {
+		return nil
+	}
+	rules := child.session.Rules
+	base := DelegateCap{Mode: child.session.Mode, Read: rules[CapRead], Write: rules[CapWrite], Shell: rules[CapShell], Sandbox: child.cli.Sandbox}
+	limit := base.Intersect(cap)
+	if limit.Mode == ModePlan {
+		limit.Write = Deny
+		limit.Shell = Deny
+		limit.Sandbox = sandbox.ModeReadOnly
+	}
+	if limit.Sandbox == sandbox.ModeReadOnly {
+		limit.Write = Deny
+	}
+	child.forbidEscalation = true
+	child.cli.Mode = limit.Mode
+	child.cli.Sandbox = limit.Sandbox
+	rules[CapRead], rules[CapWrite], rules[CapShell] = limit.Read, limit.Write, limit.Shell
+	rules[CapMCP], rules[CapWeb] = Deny, Deny
+	child.cli.Rules = maps.Clone(rules)
+	child.session.Mode = limit.Mode
+	child.syncSessionLocked()
+	return child
+}
+
+func (m *Manager) Detached() bool { return m.detached }
+
+func (m *Manager) ForbidsEscalation() bool { return m.forbidEscalation }
+
+func (c *DelegateCap) UnmarshalJSON(data []byte) error {
+	type wire DelegateCap
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for key, value := range fields {
+		switch key {
+		case "mode", "sandbox", "read", "write", "shell":
+		default:
+			return errors.New("unknown delegate permission")
+		}
+		var v string
+		if json.Unmarshal(value, &v) != nil || v == "" {
+			return errors.New("invalid delegate permission")
+		}
+	}
+	if fields == nil || json.Unmarshal(data, (*wire)(c)) != nil || !c.Valid() {
+		return errors.New("invalid delegate permissions")
+	}
+	return nil
 }

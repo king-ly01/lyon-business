@@ -20,14 +20,15 @@ func Supported() bool {
 	return EnsureSupported(ModeReadOnly) == nil
 }
 
-// buildShellCommand hands ModeOff to the plain shell. Every other mode fails here,
-// before anything is spawned, naming the reason and the one explicit way out.
 func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {
 		return nil, err
 	}
 	if err := EnsureSupported(mode); err != nil {
+		return nil, err
+	}
+	if _, err := launchNetwork(); err != nil {
 		return nil, err
 	}
 	cmd := osport.Shell(command)

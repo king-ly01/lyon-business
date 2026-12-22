@@ -17,23 +17,36 @@ func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 	if err != nil {
 		return nil, err
 	}
+	network, err := launchNetwork()
+	if err != nil {
+		return nil, err
+	}
 	if err := EnsureSupported(mode); err != nil {
 		return nil, err
 	}
 	cmd := osport.Shell(command)
-	if mode != ModeOff {
-		if !filepath.IsAbs(workspace) {
-			return nil, errors.New("absolute workspace required")
+	// LYON_SHELL_NETWORK=deny wraps ModeOff too, with the network rule alone: off lifts the
+	// filesystem rules only. Seatbelt is inherited by every child of the command.
+	if mode != ModeOff || network == NetworkDeny {
+		profile, head := `(version 1)(allow default)`, []string{"-p"}
+		if mode != ModeOff {
+			if !filepath.IsAbs(workspace) {
+				return nil, errors.New("absolute workspace required")
+			}
+			root, err := filepath.EvalSymlinks(workspace)
+			if err != nil {
+				return nil, err
+			}
+			head = []string{"-D", "ROOT=" + root, "-p"}
+			profile += `(deny file-write*)(allow file-write* (literal "/dev/null"))`
+			if mode == ModeWorkspaceWrite {
+				profile += `(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp"))`
+			}
 		}
-		root, err := filepath.EvalSymlinks(workspace)
-		if err != nil {
-			return nil, err
+		if network == NetworkDeny {
+			profile += `(deny network*)`
 		}
-		profile := `(version 1)(allow default)(deny file-write*)(allow file-write* (literal "/dev/null"))`
-		if mode == ModeWorkspaceWrite {
-			profile += `(allow file-write* (subpath (param "ROOT")) (subpath "/private/tmp"))`
-		}
-		cmd = exec.Command(seatbelt, append([]string{"-D", "ROOT=" + root, "-p", profile}, cmd.Args...)...)
+		cmd = exec.Command(seatbelt, append(append(head, profile), cmd.Args...)...)
 	}
 	cmd.Dir = workspace
 	osport.Group(cmd)

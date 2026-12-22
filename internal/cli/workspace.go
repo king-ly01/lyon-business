@@ -113,6 +113,7 @@ func (a *app) cmdFork(title string) error {
 	a.leaveSessionSharing()
 	a.engine.SessionID = meta.ID
 	a.engine.Messages = cloneMessages(msgs)
+	a.engine.Todos = tools.RestoreTodos(msgs)
 	a.engine.StoreRevision = rev
 	a.engine.ReadOnlyHistory = false
 	if wasReadOnly {

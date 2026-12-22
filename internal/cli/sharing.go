@@ -313,6 +313,7 @@ func (a *app) joinSessionSharing() {
 	}
 	if a.store != nil {
 		a.engine.Messages = msgs
+		a.engine.Todos = tools.RestoreTodos(msgs)
 		a.engine.StoreRevision = rev
 	}
 	a.engine.ReadOnlyHistory = link.Mode == sharing.ModeClient
@@ -711,7 +712,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	}
 	turnSeq, turnDone := a.beginActiveTurn(cancelTurn)
 	defer a.endActiveTurn(turnSeq, turnDone)
-	if req.Local && a.term.TTY() {
+	if req.Local && req.Actor == "host" && a.term.TTY() {
 		turnCtx = agent.WithLocalTurn(turnCtx, func() bool {
 			a.activeTurnMu.Lock()
 			defer a.activeTurnMu.Unlock()
@@ -866,6 +867,10 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 				return
 			}
 			delete(activeTools, result.CallID)
+			if result.Name == "update_tasks" && result.Status == agent.ToolSucceeded {
+				_, _, progress := a.taskProgress()
+				a.term.SetTaskProgress(progress)
+			}
 			showActivity()
 		},
 		OnThinkingDelta: func(delta string) {
@@ -1023,7 +1028,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 }
 
 func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (agent.ApprovalChoice, error) {
-	if a.shareHost == nil {
+	if a.shareHost == nil || agent.MandatoryShellReview(ctx) || agent.MandatoryFileReview(ctx) || agent.RequiresUnsandboxed(ctx) {
 		return a.approveTool(ctx, toolName, cap, args)
 	}
 	detail := a.approvalPreview(args)
@@ -1038,7 +1043,16 @@ func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permis
 		return agent.ApproveDeny, err
 	}
 	// Remote decisions are limited to 0..2 by Host.respond.
-	if choice == 5 && actor == "host" && agent.CanApproveUnsandboxed(ctx) {
+	if choice == 5 || choice == 6 {
+		if actor != "host" || !agent.CanApproveUnsandboxed(ctx) {
+			return agent.ApproveDeny, nil
+		}
+		if choice == 6 {
+			if !agent.CanApproveUnsandboxedSession(ctx) {
+				return agent.ApproveDeny, nil
+			}
+			return agent.ApproveUnsandboxedSession, nil
+		}
 		return agent.ApproveUnsandboxedOnce, nil
 	}
 	if actor != "" && actor != "host" {
@@ -1364,6 +1378,7 @@ func (a *app) handleClientHostLost() {
 	}
 	if a.store != nil {
 		a.engine.Messages = msgs
+		a.engine.Todos = tools.RestoreTodos(msgs)
 		a.engine.StoreRevision = rev
 	}
 	if len(recovered) > 0 {

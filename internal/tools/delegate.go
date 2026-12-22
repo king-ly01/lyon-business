@@ -12,6 +12,10 @@ import (
 
 type DelegateTool struct{}
 
+const delegateLimitsSchema = `"permissions":{"type":"object","additionalProperties":false,"properties":{"mode":{"enum":["plan","auto"]},"sandbox":{"enum":["read-only","workspace-write","off"]},"read":{"enum":["deny","ask","allow"]},"write":{"enum":["deny","ask","allow"]},"shell":{"enum":["deny","ask","allow"]}}},
+ "writable":{"type":"boolean"},"timeout_secs":{"type":"integer","minimum":1,"maximum":600},"max_verify_rounds":{"type":"integer","minimum":0,"maximum":3},
+ "verify":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["exit_code","non_empty","file_size","file_exists","sha256","regex","json_field"]},"path":{"type":"string"},"expected":{},"pattern":{"type":"string"},"min_bytes":{"type":"integer"},"max_bytes":{"type":"integer"},"pointer":{"type":"string"},"exists":{"type":"boolean"},"equals":{}}}},`
+
 func (t *DelegateTool) Name() string                       { return "delegate" }
 func (t *DelegateTool) Capability() permissions.Capability { return permissions.CapRead }
 func (t *DelegateTool) Description() string {
@@ -21,6 +25,7 @@ func (t *DelegateTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
 		"type": "object",
 		"properties": {
+			` + delegateLimitsSchema + `
 			"role": {"type":"string","enum":["explore","core","audit"],"description":"Use the configured role model on this endpoint; defaults to explore for reads, core for edits."},
 			"max_tool_calls": {"type":"integer","minimum":1},
 			"max_read_calls": {"type":"integer","minimum":0},
@@ -31,7 +36,8 @@ func (t *DelegateTool) Parameters() json.RawMessage {
 				"items": {
 					"type": "object",
 					"properties": {
-						"role": {"type":"string","enum":["explore","core","audit"]},
+						` + delegateLimitsSchema + `
+			"role": {"type":"string","enum":["explore","core","audit"]},
 						"max_tool_calls": {"type":"integer","minimum":1},
 						"max_read_calls": {"type":"integer","minimum":0},
 						"title": {"type": "string", "description": "Optional short label for this subtask."},
@@ -73,11 +79,17 @@ func (t *DelegateTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 		return "", errors.New("prompt cannot be empty (provide prompt or non-empty tasks)")
 	}
 
+	if err := ValidateLimits(args.Permissions, args.TimeoutSecs, args.MaxVerifyRounds, args.Verify); err != nil {
+		return "", err
+	}
 	hasExplicitTopMode := args.Worktree || strings.TrimSpace(args.Mode) != ""
 	args.Mode, args.Worktree = normalizeDelegateMode(args.Agent, args.Mode, args.Worktree)
 
 	for i := range args.Tasks {
 		task := &args.Tasks[i]
+		if err := ValidateLimits(task.Permissions, task.TimeoutSecs, task.MaxVerifyRounds, task.Verify); err != nil {
+			return "", err
+		}
 		if strings.TrimSpace(task.Prompt) == "" {
 			return "", fmt.Errorf("tasks[%d]: prompt cannot be empty", i)
 		}
@@ -99,4 +111,19 @@ func (t *DelegateTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 		return "", errors.New("sub-agent delegation is not configured in this environment")
 	}
 	return env.Delegate(ctx, args)
+}
+
+func ValidateLimits(cap *permissions.DelegateCap, timeout, rounds *int, checks []Assertion) error {
+	if cap != nil && !cap.Valid() || timeout != nil && (*timeout < 1 || *timeout > 600) || rounds != nil && (*rounds < 0 || *rounds > 3) {
+		return errors.New("invalid delegate limits")
+	}
+	if checks != nil && (len(checks) == 0 || len(checks) > 16) {
+		return invalidCheck
+	}
+	for _, c := range checks {
+		if c.validate() != nil {
+			return invalidCheck
+		}
+	}
+	return nil
 }

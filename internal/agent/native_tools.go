@@ -17,6 +17,7 @@ import (
 
 	"github.com/king-ly01/lyonex/internal/agents"
 	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyonex/internal/logging"
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
 	"github.com/king-ly01/lyonex/internal/tools"
@@ -37,7 +38,8 @@ var (
 type worktreeApprovedKey struct{}
 
 func isWorktreeRequest(req tools.DelegateRequest) bool {
-	return req.Worktree || strings.EqualFold(strings.TrimSpace(req.Mode), "worktree")
+	return req.Worktree || strings.EqualFold(strings.TrimSpace(req.Mode), "worktree") ||
+		(req.Writable != nil && *req.Writable && !strings.EqualFold(strings.TrimSpace(req.Mode), "auto"))
 }
 
 func expandDelegateTasks(raw tools.DelegateRequest) []tools.DelegateRequest {
@@ -60,6 +62,24 @@ func expandDelegateTasks(raw tools.DelegateRequest) []tools.DelegateRequest {
 			Mode:         task.Mode,
 			Worktree:     task.Worktree,
 			MaxSteps:     positiveMin(raw.MaxSteps, task.MaxSteps),
+		}
+		sub.TimeoutSecs = readMin(raw.TimeoutSecs, task.TimeoutSecs)
+		sub.MaxVerifyRounds = readMin(raw.MaxVerifyRounds, task.MaxVerifyRounds)
+		sub.Verify = task.Verify
+		if sub.Verify == nil {
+			sub.Verify = raw.Verify
+		}
+		sub.Writable = task.Writable
+		if sub.Writable == nil || raw.Writable != nil && !*raw.Writable {
+			sub.Writable = raw.Writable
+		}
+		sub.Permissions = raw.Permissions
+		if task.Permissions != nil {
+			cap := *task.Permissions
+			if raw.Permissions != nil {
+				cap = cap.Intersect(*raw.Permissions)
+			}
+			sub.Permissions = &cap
 		}
 		if strings.TrimSpace(sub.Agent) == "" {
 			sub.Agent = raw.Agent
@@ -128,6 +148,12 @@ func (e *Engine) isDelegateWorktree(tool tools.Tool, rawArgs json.RawMessage) bo
 func (e *Engine) effectiveCapability(tool tools.Tool, rawArgs json.RawMessage) permissions.Capability {
 	if tool == nil {
 		return permissions.CapRead
+	}
+	if tool.Name() == "manage_task" {
+		var args tools.ManageArgs
+		if json.Unmarshal(rawArgs, &args) == nil && args.Action == "subagents" {
+			return permissions.CapRead
+		}
 	}
 	if e.isDelegateWorktree(tool, rawArgs) {
 		return permissions.CapWrite
@@ -403,6 +429,14 @@ func (e *Engine) delegateBatch(ctx context.Context, rawReq tools.DelegateRequest
 		if out.output != "" {
 			b.WriteString(strings.TrimRight(out.output, "\n"))
 		}
+		if out.err == nil && subReqs[i].Verify != nil {
+			var report struct {
+				Passed bool `json:"verify_passed"`
+			}
+			if json.Unmarshal([]byte(out.output), &report) != nil || !report.Passed {
+				out.err = errors.New("delegate verification failed")
+			}
+		}
 		if out.err != nil {
 			if out.output != "" {
 				b.WriteString("\n")
@@ -609,6 +643,7 @@ func positiveMin(a, b int) int {
 	}
 	return min(a, b)
 }
+
 func readMin(a, b *int) *int {
 	if a == nil || (b != nil && *b < *a) {
 		return b
@@ -689,10 +724,45 @@ func (e *Engine) delegateSingle(ctx context.Context, rawReq tools.DelegateReques
 }
 
 func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, customAgent *agents.AgentDef, client *model.Client, modelID string) (output string, runErr error) {
+	if err := tools.ValidateLimits(req.Permissions, req.TimeoutSecs, req.MaxVerifyRounds, req.Verify); err != nil {
+		return "", err
+	}
+	timeout := 600
+	roundLimit := req.MaxVerifyRounds
+	cap := permissions.DelegateCap{}
+	if customAgent != nil {
+		timeout = positiveMin(timeout, customAgent.TimeoutSecs)
+		roundLimit = readMin(roundLimit, customAgent.MaxVerifyRounds)
+		if customAgent.Permissions != nil {
+			cap = *customAgent.Permissions
+		}
+	}
+	if req.TimeoutSecs != nil {
+		timeout = min(timeout, *req.TimeoutSecs)
+	}
+	if req.Permissions != nil {
+		cap = cap.Intersect(*req.Permissions)
+	}
+	rounds := 0
+	if roundLimit != nil {
+		rounds = *roundLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
 	var err error
 	isWorktree := isWorktreeRequest(req)
 	isAuto := strings.EqualFold(strings.TrimSpace(req.Mode), "auto")
 
+	if !isAuto && !isWorktree || req.Writable != nil && !*req.Writable || e.PlanOnly || customAgent != nil && customAgent.Mode == "readonly" {
+		cap.Mode = permissions.ModePlan
+	}
+	parent := e.Perms
+	if parent == nil {
+		parent, err = permissions.NewManager(e.Workspace, permissions.CLIOverrides{})
+		if err != nil {
+			return "", err
+		}
+	}
 	if isWorktree {
 		ctx, err = e.approveWorktreeDelegate(ctx, req)
 		if err != nil {
@@ -741,17 +811,86 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 
 	extraDirs := e.ExtraDirsSnapshot()
 
-	if !isWorktree {
-		childPerms := e.Perms
-		if !isAuto {
-			childPerms = e.Perms.CloneForDelegate(e.Workspace, true, false)
-			if childPerms == nil {
-				childPerms, err = permissions.NewManager(e.Workspace, permissions.CLIOverrides{Plan: true})
-				if err != nil {
-					return "", err
-				}
+	var record tools.SubagentRecord
+	var exitReason string
+	preserveWorktree := false
+	run := func(child *Engine, branch string) (res *TurnResult, turnErr error) {
+		child.Perms = parent.RestrictForDelegate(child.Workspace, cap)
+		if child.Tasks == nil {
+			child.Tasks = tools.NewTaskManager()
+		}
+		defer child.Tasks.KillAll()
+		record = tools.NewSubagentRecord(req.Prompt, cmp.Or(req.Agent, req.Role), timeout, child.Perms)
+		if branch != "" {
+			record.WorktreePath = child.Workspace
+			record.Branch = branch
+		}
+		persist := e.Store != nil && e.SessionID != "" && e.Tasks != nil
+		if persist {
+			if err := e.Tasks.SaveSubagent(e.Store, e.SessionID, &record); err != nil {
+				return nil, fmt.Errorf("unsafe subagent storage: %w", err)
 			}
 		}
+		defer func() {
+			now := time.Now().UnixMilli()
+			record.FinishedAt = &now
+			record.Status = "completed"
+			switch {
+			case errors.Is(turnErr, context.DeadlineExceeded):
+				record.Status = "timed_out"
+			case errors.Is(turnErr, context.Canceled):
+				record.Status = "cancelled"
+			case turnErr != nil:
+				record.Status = "failed"
+			case record.VerifyPassed != nil && *record.VerifyPassed:
+				record.Status = "verified"
+			case record.VerifyPassed != nil:
+				record.Status = "verification_failed"
+			}
+			if persist {
+				if err := e.Tasks.SaveSubagent(e.Store, e.SessionID, &record); err != nil {
+					logging.Warn("subagent final persistence failed")
+				}
+				if err := record.Audit(e.Store, e.SessionID, "runtime"); err != nil {
+					logging.Warn("subagent final audit failed")
+				}
+			}
+		}()
+		res, exitReason, turnErr = child.runVerified(childCtx, req, childHooks, rounds, &record)
+		return res, turnErr
+	}
+	if req.Verify != nil || isWorktree && req.Writable != nil && *req.Writable {
+		defer func() {
+			if record.VerifyPassed == nil && !preserveWorktree {
+				return
+			}
+			report := map[string]any{"response": output}
+			if record.VerifyPassed != nil {
+				passed := *record.VerifyPassed
+				verdict := "FAIL"
+				if passed {
+					verdict = "PASS"
+				}
+				report["verification"] = verdict
+				report["verify_passed"] = passed
+				report["verify_rounds"] = record.VerifyRounds
+				report["business_verified"] = passed
+			}
+			if errors.Is(runErr, context.DeadlineExceeded) {
+				exitReason = exitTimeout
+			}
+			if exitReason != "" {
+				report["error"] = exitReason
+			}
+			if preserveWorktree {
+				report["worktree_path"] = record.WorktreePath
+			}
+			if data, err := json.Marshal(report); err == nil {
+				output = string(data)
+			}
+		}()
+	}
+	if !isWorktree {
 		if e.Registry != nil {
 			if _, hasShell := e.Registry.Get("shell"); !hasShell {
 				constraint := "Shell execution is unavailable in this session; verify edits by reading files directly without requesting shell commands."
@@ -773,7 +912,7 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 			ExtraDirs:       extraDirs,
 			HooksManager:    e.HooksManager,
 			SystemOverride:  childSys,
-			Perms:           childPerms,
+
 			Registry:        childReg,
 			Approve:         e.Approve,
 			DelegateDepth:   e.DelegateDepth + 1,
@@ -781,11 +920,11 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 			Scheduler:       slot.gate, MaxToolCallsOverride: childTools, MaxReadCalls: childReads, PlanOnly: e.PlanOnly,
 		}
 		defer func() { e.AddUsage(child.SnapshotUsage()) }()
-		res, err := child.RunTurn(childCtx, req.Prompt, childHooks)
+		res, err := run(child, "")
 		if res == nil {
-			return "", childError(res, err)
+			return "", err
 		}
-		return res.Response, childError(res, err)
+		return res.Response, err
 	}
 
 	if strings.TrimSpace(e.Workspace) == "" {
@@ -830,7 +969,6 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 		return "", wtErr
 	}
 
-	preserveWorktree := false
 	cleanupWorktree := func() {
 		gitWorktreeMu.Lock()
 		defer gitWorktreeMu.Unlock()
@@ -845,17 +983,18 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 		}
 	}()
 
-	// Only an explicit worktree approval may outlive a global auto-approve toggle.
-	childPerms := e.Perms.CloneForDelegate(wtDir, false, ctx.Value(worktreeApprovedKey{}) != nil)
-	if childPerms == nil {
-		childPerms, err = permissions.NewManager(wtDir, permissions.CLIOverrides{})
-		if err != nil {
-			return "", err
+	approve := e.Approve
+	if ctx.Value(worktreeApprovedKey{}) != nil && cap.Write != permissions.Ask {
+		approve = func(c context.Context, name string, k permissions.Capability, args json.RawMessage) (ApprovalChoice, error) {
+			if k == permissions.CapWrite && !MandatoryFileReview(c) {
+				return ApproveOnce, nil
+			}
+			if e.Approve == nil {
+				return ApproveDeny, nil
+			}
+			return e.Approve(c, name, k, args)
 		}
 	}
-	childTasks := tools.NewTaskManager()
-	defer childTasks.KillAll()
-
 	child := &Engine{
 		Client:          client,
 		Model:           modelID,
@@ -867,18 +1006,16 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 		ExtraDirs:       extraDirs,
 		HooksManager:    e.HooksManager,
 		SystemOverride:  childSys,
-		Perms:           childPerms,
+
 		Registry:        childReg,
-		Approve:         e.Approve,
-		Tasks:           childTasks,
+		Approve:         approve,
 		DelegateDepth:   e.DelegateDepth + 1,
 		MaxStepOverride: childSteps,
 		Scheduler:       slot.gate, MaxToolCallsOverride: childTools, MaxReadCalls: childReads, PlanOnly: e.PlanOnly,
 	}
 	defer func() { e.AddUsage(child.SnapshotUsage()) }()
 
-	res, turnErr := child.RunTurn(childCtx, req.Prompt, childHooks)
-	turnErr = childError(res, turnErr)
+	res, turnErr := run(child, branch)
 	canceled := ctx.Err() != nil || errors.Is(turnErr, context.Canceled)
 	state := e.inspectWorktreeState(wtDir, baseHead)
 	confirmedClean := state.stateCheckErr == nil && !state.hasChanges
@@ -914,4 +1051,92 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 		return notice, fmt.Errorf("child agent returned no result (worktree preserved at %s on branch %s)", wtDir, branch)
 	}
 	return res.Response + "\n\n" + notice, nil
+}
+
+func (child *Engine) checkDelegateFiles(checks []tools.Assertion) ([]string, error) {
+	denied := errors.New("delegate verification read denied")
+	if d, _ := child.Perms.Evaluate(permissions.CapRead); d != permissions.Allow {
+		return nil, denied
+	}
+	env := tools.Env{Workspace: child.Workspace}
+	for _, path := range (tools.ManageArgs{Action: "verify", Checks: checks}).Paths() {
+		targets := env.PathCandidates("read_file", path)
+		if len(targets) == 0 {
+			return nil, denied
+		}
+		for _, name := range []string{"read_file", "manage_task"} {
+			d, _, err := child.Perms.EvaluateFile(name, targets)
+			if err != nil || d == permissions.Deny || d == permissions.Ask {
+				return nil, denied
+			}
+		}
+	}
+	return tools.VerifyDelegate(child.Workspace, checks)
+}
+
+const (
+	exitSteps   = "max_steps budget exhausted"
+	exitCalls   = "max_tool_calls budget exhausted"
+	exitTimeout = "subagent timed out"
+)
+
+func budgetExit(res *TurnResult) string {
+	if res == nil {
+		return ""
+	}
+	switch res.StopReason {
+	case "step_limit":
+		return exitSteps
+	case "tool_limit":
+		return exitCalls
+	}
+	return ""
+}
+
+func (child *Engine) runVerified(ctx context.Context, req tools.DelegateRequest, hooks Hooks, rounds int, record *tools.SubagentRecord) (*TurnResult, string, error) {
+	remainingSteps := child.MaxStepOverride
+	prompt := req.Prompt
+	if req.Verify != nil {
+		record.VerifyPassed = new(bool)
+		if _, err := child.checkDelegateFiles(req.Verify); err != nil {
+			return nil, "", err
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, "", err
+		}
+		child.MaxStepOverride = remainingSteps
+		res, err := child.RunTurn(ctx, prompt, hooks)
+		if err = childError(res, err); err != nil || req.Verify == nil {
+			return res, budgetExit(res), err
+		}
+		remainingSteps -= max(1, res.Steps)
+		child.MaxToolCallsOverride -= res.toolCalls
+		if child.MaxReadCalls != nil {
+			reads := max(0, *child.MaxReadCalls-res.readCalls)
+			child.MaxReadCalls = &reads
+		}
+		record.VerifyRounds++
+		failures, err := child.checkDelegateFiles(req.Verify)
+		if err != nil {
+			return res, "", err
+		}
+		if err = ctx.Err(); err != nil {
+			return res, "", err
+		}
+		*record.VerifyPassed = len(failures) == 0
+		if *record.VerifyPassed {
+			return res, "", nil
+		}
+		switch {
+		case remainingSteps <= 0:
+			return res, exitSteps, nil
+		case child.MaxToolCallsOverride <= 0:
+			return res, exitCalls, nil
+		case record.VerifyRounds > rounds:
+			return res, "", nil
+		}
+		prompt = "Repair failed artifact checks and retry: " + strings.Join(failures, ", ")
+	}
 }

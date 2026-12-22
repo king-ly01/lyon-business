@@ -282,3 +282,15 @@ func TestDiscoverLyonAndLyonexPriority(t *testing.T) {
 		}
 	})
 }
+
+func TestAgentPermissionCeiling(t *testing.T) {
+	a := parseAgentFile("---\nname: qa\ntimeout_secs: 600\nmax_verify_rounds: 0\npermissions:\n  mode: plan\n  read: ask\n  write: deny\n  shell: deny\n  sandbox: read-only\n---\nInspect", "qa")
+	if a.invalidLimits || a.TimeoutSecs != 600 || a.MaxVerifyRounds == nil || *a.MaxVerifyRounds != 0 || a.Permissions == nil || a.Permissions.Mode != "plan" || a.Permissions.Read != "ask" || a.Permissions.Write != "deny" || a.Permissions.Shell != "deny" || a.Permissions.Sandbox != "read-only" {
+		t.Fatalf("%+v", a)
+	}
+	for _, field := range []string{"timeout_secs: 0", "timeout_secs: 601", "max_verify_rounds: 4", "max_verify_rounds: -1", "permissions:\n  shell: sometimes", "permissions: {\"web\":\"allow\"}"} {
+		if !parseAgentFile("---\n"+field+"\n---\nInspect", "qa").invalidLimits {
+			t.Fatal(field)
+		}
+	}
+}

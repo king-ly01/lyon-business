@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -554,16 +553,22 @@ func TestCloseKillsProcessGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartClient: %v", err)
 	}
-	pid := c.transport.(*stdioTransport).cmd.Process.Pid
-	if err := syscall.Kill(pid, 0); err != nil {
-		t.Fatalf("helper process %d not alive after start: %v", pid, err)
+	tr := c.transport.(*stdioTransport)
+	// waitDone closes once cmd.Wait has reaped the helper, so it must still be
+	// open now and ProcessState must be set after Close. This replaces the
+	// Unix-only syscall.Kill(pid, 0) probes so the test builds on Windows too.
+	pid := tr.cmd.Process.Pid
+	select {
+	case <-tr.waitDone:
+		t.Fatalf("helper process %d already exited after start", pid)
+	default:
 	}
 
 	if err := c.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatalf("helper process %d still exists after Close: %v", pid, err)
+	if tr.cmd.ProcessState == nil {
+		t.Fatalf("helper process %d still exists after Close", pid)
 	}
 	if err := c.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)

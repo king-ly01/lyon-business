@@ -2,8 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -12,6 +15,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/hooks"
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyonex/internal/tools"
 )
 
 const (
@@ -218,6 +222,9 @@ func estimateMessageChars(msgs []model.Message) int {
 // once it exceeds either DefaultAutoCompactChars bytes or
 // DefaultAutoCompactTokens estimated tokens.
 func (e *Engine) autoCompactLimits() (charLimit int, tokenLimit int) {
+	if e.CompactBytesOverride > 0 {
+		return e.CompactBytesOverride, 0
+	}
 	charLimit = max(e.AutoCompactChars, 0)
 	tokenLimit = max(e.AutoCompactTokens, 0)
 	if charLimit == 0 && tokenLimit == 0 {
@@ -313,22 +320,34 @@ func (e *Engine) compact(ctx context.Context, opts compactOptions) (beforeCount 
 	}
 	if strings.TrimSpace(summary) != "" {
 		compacted := withSummary(summary, e.Messages[split:])
+		compacted[0].CompactFacts = e.compactFacts(older)
 		if err := e.commitCompacted(compacted, opts.auto); err != nil {
 			return beforeCount, beforeCount, err
 		}
 		return beforeCount, len(compacted), nil
 	}
 
-	// The summarizer is unavailable, failed or returned nothing.
-	if opts.auto {
-		if pruned, ok := pruneEarlierToolOutputs(e.Messages, split, opts.charLimit, opts.tokenLimit); ok {
+	// The facts come from the unpruned history: a pruned body no longer
+	// starts with "Error:" and its anchor line is gone.
+	facts := e.compactFacts(e.Messages)
+	// An explicit byte override requires a structured fallback even if pruning would fit.
+	if opts.auto && e.CompactBytesOverride == 0 {
+		base, baseSplit := e.Messages, split
+		if hasCompactFacts(facts) {
+			// The refreshed summary is in place before pruning so its size
+			// is part of the budget the pruned history has to satisfy.
+			base, baseSplit = withPrunedFacts(e.Messages, split, facts)
+		}
+		if pruned, ok := pruneEarlierToolOutputs(base, baseSplit, opts.charLimit, opts.tokenLimit); ok {
 			if err := e.commitCompacted(pruned, true); err != nil {
 				return beforeCount, beforeCount, err
 			}
 			return beforeCount, len(pruned), nil
 		}
 	}
-	compacted := withSummary(deterministicSummary(older), e.Messages[split:])
+	local := tools.RedactOutput(deterministicSummary(older)) + factSections(facts)
+	compacted := withSummary(local, e.Messages[split:])
+	compacted[0].CompactFacts = facts
 	if err := e.commitCompacted(compacted, opts.auto); err != nil {
 		return beforeCount, beforeCount, err
 	}
@@ -396,7 +415,7 @@ func pruneEarlierToolOutputs(msgs []model.Message, split, charLimit, tokenLimit 
 		}
 	}
 	for i := 0; i < split; i++ {
-		if pruned[i].Role != "tool" {
+		if pruned[i].Role != "tool" || pruned[i].ToolFailed || strings.Contains(pruned[i].Content, `"spilled":true`) {
 			continue
 		}
 		body := prunedToolBody(pruned[i].Content)
@@ -601,4 +620,147 @@ func deterministicSummary(older []model.Message) string {
 		fmt.Fprintf(&b, "- %s: %s\n", m.Role, line)
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+var errorAnchor = regexp.MustCompile(`(?i)\b(error|fail(?:ed|ure)?|panic|traceback|assertion|exception|fatal)(?:\b|_)`)
+var outputID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+func separateLineMetadata(text string) (string, string) {
+	line, rest, ok := strings.Cut(text, "\n")
+	if !ok || len(line) <= 16<<10 {
+		return text, ""
+	}
+	var meta struct {
+		Lines       int  `json:"total_lines"`
+		Spilled     bool `json:"spilled"`
+		Unavailable bool `json:"spill_unavailable"`
+	}
+	if json.Unmarshal([]byte(rest), &meta) != nil || meta.Lines != 1 || (!meta.Spilled && !meta.Unavailable) {
+		return text, ""
+	}
+	return line + "\n", strings.TrimSpace(rest)
+}
+
+func (e *Engine) compactFacts(messages []model.Message) *model.CompactFacts {
+	f := &model.CompactFacts{}
+	calls := make(map[string]model.ToolCall)
+	for _, m := range messages {
+		if m.CompactFacts != nil {
+			*f = *m.CompactFacts
+			f.Files, f.Spills = slices.Clone(f.Files), slices.Clone(f.Spills)
+		}
+		for _, tc := range m.ToolCalls {
+			calls[tc.ID] = tc
+		}
+		if m.Role != "tool" {
+			continue
+		}
+		tc := calls[m.ToolCallID]
+		name := m.Name
+		if name == "" {
+			name = tc.Function.Name
+		}
+		failed := m.ToolFailed || strings.HasPrefix(m.Content, "Error:")
+		if failed {
+			line, _, _ := strings.Cut(strings.TrimSpace(m.Content), "\n")
+			for l := range strings.SplitSeq(m.Content, "\n") {
+				if errorAnchor.MatchString(l) {
+					line = l
+					break
+				}
+			}
+			f.LastError = name + ": " + TrimHeadTail(tools.RedactOutput(line), 500)
+		} else if name == "write_file" || name == "edit_file" || name == "apply_patch" {
+			paths := classify(tc).paths
+			if name == "apply_patch" {
+				var args struct{ Patch string }
+				if json.Unmarshal([]byte(tc.Function.Arguments), &args) == nil {
+					paths = tools.PatchTargets(args.Patch)
+				}
+			}
+			for _, p := range paths {
+				if !slices.Contains(f.Files, p) {
+					f.Files = append(f.Files, p)
+				}
+			}
+		}
+		if name != "shell" && name != "grep_search" && name != "read_file" {
+			continue
+		}
+		body := m.Content
+		if m.OutputMetadata != "" {
+			body = m.OutputMetadata
+		}
+		for l := range strings.SplitSeq(body, "\n") {
+			if !strings.Contains(l, `"spilled"`) {
+				continue
+			}
+			var meta struct {
+				Spilled bool   `json:"spilled"`
+				ID      string `json:"output_id"`
+				Lines   int    `json:"total_lines"`
+				Anchors []int  `json:"anchor_lines"`
+			}
+			if json.Unmarshal([]byte(l), &meta) == nil && meta.Spilled && outputID.MatchString(meta.ID) {
+				anchors, _ := json.Marshal(meta.Anchors)
+				row := fmt.Sprintf("%s total_lines=%d anchor_lines=%s", meta.ID, meta.Lines, anchors)
+				if !slices.Contains(f.Spills, row) {
+					f.Spills = append(f.Spills, row)
+				}
+			}
+		}
+	}
+	if e.Todos != nil {
+		f.Tasks = e.Todos.List()
+	} else {
+		f.Tasks = tools.RestoreTodos(e.Messages).List()
+	}
+	if len(f.Tasks) == 0 {
+		f.Tasks = nil
+	}
+	return f
+}
+
+func factSections(f *model.CompactFacts) string {
+	var b strings.Builder
+	b.WriteString("\n[open_tasks]\n")
+	for _, item := range f.Tasks {
+		if item.Status == "pending" || item.Status == "in_progress" {
+			fmt.Fprintf(&b, "%s (%s): %s\n", item.ID, item.Status, tools.RedactOutput(item.Content))
+		}
+	}
+	fmt.Fprintf(&b, "[modified_files]\n%s\n[last_error]\n%s\n[spilled_outputs]\n%s", strings.Join(f.Files, "\n"), f.LastError, strings.Join(f.Spills, "\n"))
+	return b.String()
+}
+
+// fallbackFactsHeader opens the facts-only summary that pruning leaves in
+// front of a history without an earlier summary.
+const fallbackFactsHeader = "[Session facts preserved across compaction]"
+
+// hasCompactFacts reports whether f carries anything a fallback summary shows
+// or a later compaction restores.
+func hasCompactFacts(f *model.CompactFacts) bool {
+	return f != nil && (len(f.Files) > 0 || len(f.Spills) > 0 || f.LastError != "" || len(f.Tasks) > 0)
+}
+
+// withPrunedFacts puts exactly one fallback summary in front of a history
+// whose earlier tool bodies pruning is about to shrink. A summary left by an
+// earlier compaction keeps its conversation text and has its fact sections
+// refreshed, so a repeated pruning never stacks a stale copy; without one, a
+// facts-only system message is prepended. The verbatim recent part keeps its
+// messages; the returned index is where it starts in the new slice.
+func withPrunedFacts(msgs []model.Message, split int, facts *model.CompactFacts) ([]model.Message, int) {
+	lead := fallbackFactsHeader
+	kept := make([]model.Message, 0, len(msgs)+1)
+	for i, m := range msgs {
+		if i < split && m.CompactFacts != nil {
+			if text := strings.TrimSuffix(m.Content, factSections(m.CompactFacts)); strings.TrimSpace(text) != "" {
+				lead = text
+			}
+			continue
+		}
+		kept = append(kept, m)
+	}
+	out := append([]model.Message{{Role: "system", Content: lead + factSections(facts), CompactFacts: facts}}, kept...)
+	return out, split + len(out) - len(msgs)
 }

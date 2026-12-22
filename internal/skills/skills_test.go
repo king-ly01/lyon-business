@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"unicode/utf8"
 )
@@ -567,68 +566,77 @@ func TestSkillFileAtSizeLimit(t *testing.T) {
 }
 
 func TestSkillFormatRejectsUnsafeFallback(t *testing.T) {
-	for _, kind := range []string{"file link", "directory link", "directory", "fifo", "oversized", "changed filename", "changed directory", "changed root same dir"} {
+	// "fifo" needs mkfifo, so it is covered by skills_unix_test.go.
+	for _, kind := range []string{"file link", "directory link", "directory", "oversized", "changed filename", "changed directory", "changed root same dir"} {
 		t.Run(kind, func(t *testing.T) {
-			root := t.TempDir()
-			path := filepath.Join(root, "demo", "SKILL.md")
-			writeFile(t, path, "---\nname: demo\n---\n")
-			specs := []DirSpec{{Dir: root}}
-			skills, err := LoadFromDirs(specs)
-			if err != nil || len(skills) != 1 {
-				t.Fatalf("discovery = %v, %v", skills, err)
-			}
-			s := skills[0]
-			outside := filepath.Join(t.TempDir(), "SKILL.md")
-			writeFile(t, outside, "outside")
-			if err := os.Remove(path); err != nil {
-				t.Fatal(err)
-			}
-			switch kind {
-			case "file link":
-				err = os.Symlink(outside, path)
-			case "directory link":
-				if err := os.Remove(filepath.Dir(path)); err != nil {
-					t.Fatal(err)
-				}
-				err = os.Symlink(filepath.Dir(outside), filepath.Dir(path))
-			case "directory":
-				err = os.Mkdir(path, 0o755)
-			case "fifo":
-				err = syscall.Mkfifo(path, 0o600)
-			case "oversized":
-				writeFile(t, path, strings.Repeat("x", (1<<20)+1))
-			case "changed filename":
-				s.Path = path + ".other"
-				writeFile(t, s.Path, "other")
-				writeFile(t, path, "original")
-			case "changed directory":
-				s.Path = outside
-				writeFile(t, path, "original")
-			case "changed root same dir":
-				otherSkill := filepath.Join(t.TempDir(), "demo", "SKILL.md")
-				writeFile(t, otherSkill, "other")
-				s.Path = otherSkill
-				writeFile(t, path, "original")
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := s.Format(); err == nil {
-				t.Error("Format accepted unsafe fallback")
-			}
-			if s.Path != path {
-				return
-			}
-			if got, err := LoadFromDirs(specs); err != nil || len(got) != 0 {
-				t.Errorf("rediscovered %d skills, err = %v", len(got), err)
-			}
-			// Synthetic skills have no trusted root. O_NOFOLLOW covers the final component.
-			if kind != "directory link" {
-				if _, err := (Skill{Path: path}).Format(); err == nil {
-					t.Error("synthetic skill accepted unsafe fallback")
-				}
-			}
+			assertUnsafeFallbackRejected(t, kind, nil)
 		})
+	}
+}
+
+// assertUnsafeFallbackRejected swaps the discovered SKILL.md for the unsafe shape
+// named by kind and checks that Format and rediscovery both refuse it. replace
+// only serves "fifo".
+func assertUnsafeFallbackRejected(t *testing.T, kind string, replace func(path string) error) {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, "demo", "SKILL.md")
+	writeFile(t, path, "---\nname: demo\n---\n")
+	specs := []DirSpec{{Dir: root}}
+	skills, err := LoadFromDirs(specs)
+	if err != nil || len(skills) != 1 {
+		t.Fatalf("discovery = %v, %v", skills, err)
+	}
+	s := skills[0]
+	outside := filepath.Join(t.TempDir(), "SKILL.md")
+	writeFile(t, outside, "outside")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	switch kind {
+	case "file link":
+		err = os.Symlink(outside, path)
+	case "directory link":
+		if err := os.Remove(filepath.Dir(path)); err != nil {
+			t.Fatal(err)
+		}
+		err = os.Symlink(filepath.Dir(outside), filepath.Dir(path))
+	case "directory":
+		err = os.Mkdir(path, 0o755)
+	case "fifo":
+		err = replace(path)
+	case "oversized":
+		writeFile(t, path, strings.Repeat("x", (1<<20)+1))
+	case "changed filename":
+		s.Path = path + ".other"
+		writeFile(t, s.Path, "other")
+		writeFile(t, path, "original")
+	case "changed directory":
+		s.Path = outside
+		writeFile(t, path, "original")
+	case "changed root same dir":
+		otherSkill := filepath.Join(t.TempDir(), "demo", "SKILL.md")
+		writeFile(t, otherSkill, "other")
+		s.Path = otherSkill
+		writeFile(t, path, "original")
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Format(); err == nil {
+		t.Error("Format accepted unsafe fallback")
+	}
+	if s.Path != path {
+		return
+	}
+	if got, err := LoadFromDirs(specs); err != nil || len(got) != 0 {
+		t.Errorf("rediscovered %d skills, err = %v", len(got), err)
+	}
+	// Synthetic skills have no trusted root. O_NOFOLLOW covers the final component.
+	if kind != "directory link" {
+		if _, err := (Skill{Path: path}).Format(); err == nil {
+			t.Error("synthetic skill accepted unsafe fallback")
+		}
 	}
 }
 

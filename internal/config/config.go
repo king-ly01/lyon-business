@@ -289,7 +289,18 @@ func WithTargetLock(targetPath string, fn func() error) error {
 	return WithFileLock(lockPath, fn)
 }
 
+// TempFileCreator creates the empty temporary file a secure write fills before it
+// replaces its target. It has the contract of os.CreateTemp and must leave no file behind
+// when it fails. It is for systems where the 0600 mode alone does not keep a file private,
+// so the file can be created private through the very handle the content is then written
+// with, before anything is written and before it replaces the target.
+type TempFileCreator func(dir, pattern string) (*os.File, error)
+
 func writeFileSecureUnlocked(path string, data []byte) error {
+	return writeFileSecureUnlockedWith(path, data, nil)
+}
+
+func writeFileSecureUnlockedWith(path string, data []byte, createTemp TempFileCreator) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("target path cannot be empty")
 	}
@@ -297,7 +308,11 @@ func writeFileSecureUnlocked(path string, data []byte) error {
 	if err := EnsureDir(dir); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	create := createTemp
+	if create == nil {
+		create = os.CreateTemp
+	}
+	tmp, err := create(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -334,6 +349,13 @@ func writeFileSecureUnlocked(path string, data []byte) error {
 // without acquiring the target lock. Callers must already hold WithTargetLock(path, ...).
 func WriteFileSecureUnlocked(path string, data []byte) error {
 	return writeFileSecureUnlocked(path, data)
+}
+
+// WriteFileSecureUnlockedWith is WriteFileSecureUnlocked with createTemp creating the
+// temporary file in place of os.CreateTemp. An error from createTemp, or from any later
+// step, leaves path as it was and removes the temporary file.
+func WriteFileSecureUnlockedWith(path string, data []byte, createTemp TempFileCreator) error {
+	return writeFileSecureUnlockedWith(path, data, createTemp)
 }
 
 // WriteFileSecure atomically writes data to path with 0600 permissions under a

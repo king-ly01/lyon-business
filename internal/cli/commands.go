@@ -75,7 +75,8 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/add-dir", Description: i18n.T(a.lang, "cmd_add_dir"), TakesArg: true},
 		{Name: "/boost", Description: i18n.T(a.lang, "cmd_boost"), TakesArg: true},
 		{Name: "/review", Description: i18n.T(a.lang, "cmd_review"), TakesArg: true},
-		{Name: "/sandbox", Description: "Sandbox mode and active backend"},
+		{Name: "/sandbox", Description: "Sandbox status or trial <command> in a disposable Windows copy", TakesArg: true},
+		{Name: "/doctor", Description: "Check workspace, sandbox, permissions, audit storage, model config and desktop environment"},
 		{Name: "/status", Description: i18n.T(a.lang, "cmd_status")},
 	}
 }
@@ -133,6 +134,23 @@ func (a *app) handleSlashCommand(line string) bool {
 	case "/permissions":
 		if arg == "" {
 			a.cmdPermissions()
+		} else if fields[1] == "mode" {
+			a.cmdPermissionMode(fields[2:])
+		} else if fields[1] == "trial" {
+			err = a.sandboxTrial(strings.TrimSpace(strings.TrimPrefix(arg, "trial")))
+		} else if fields[1] == "check" {
+			remaining := strings.TrimSpace(strings.TrimPrefix(arg, "check"))
+			tool, command, _ := strings.Cut(remaining, " ")
+			if (tool != "shell" && tool != "background_run") || strings.TrimSpace(command) == "" {
+				fmt.Fprintln(a.stdout, "Usage: /permissions check shell|background_run <command>")
+				break
+			}
+			d, mandatory, checkErr := a.perms.EvaluateCommand(tool, command)
+			if checkErr != nil {
+				err = checkErr
+				break
+			}
+			fmt.Fprintf(a.stdout, "%s: decision=%s mandatory=%t sandbox=%s %s (not executed)\n", tool, d, mandatory, a.perms.EffectiveSandbox(), shellNetworkStatus())
 		} else {
 			a.cmdGlobalApproval(arg)
 		}
@@ -240,9 +258,17 @@ func (a *app) handleSlashCommand(line string) bool {
 	case "/clear":
 		a.cmdClear()
 	case "/sandbox":
-		fmt.Fprintln(a.stdout, "Sandbox:", a.sandboxStatus())
+		if arg == "" {
+			fmt.Fprintln(a.stdout, "Sandbox:", a.sandboxStatus())
+		} else if command, ok := strings.CutPrefix(arg, "trial "); ok {
+			err = a.sandboxTrial(strings.TrimSpace(command))
+		} else {
+			err = errors.New("usage: /sandbox [trial <command>]")
+		}
 	case "/status":
 		a.cmdStatus()
+	case "/doctor":
+		err = a.cmdDoctor()
 	case "/exit":
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "goodbye"))
 		return true
@@ -519,6 +545,42 @@ func (a *app) setGlobalApproval(enabled bool) {
 	fmt.Fprintln(a.stdout, a.globalApprovalLabel())
 }
 
+const permissionModeHint = "/permissions mode [plan|read-only|auto|full-access|reset]"
+
+func (a *app) cmdPermissionMode(args []string) {
+	if len(args) > 1 {
+		fmt.Fprintln(a.stdout, permissionModeHint)
+		return
+	}
+	if len(args) == 1 {
+		p := permissions.Preset(args[0])
+		confirmed := false
+		if p == permissions.PresetFullAccess {
+			if a.term == nil || !a.term.FullScreen() || a.engine == nil || a.engine.ReadOnlyHistory || a.engine.DelegateDepth != 0 || a.shareClient != nil {
+				fmt.Fprintln(a.stdout, "full-access requires the interactive host terminal.")
+				return
+			}
+			fmt.Fprintln(a.stdout, "Session full-access may disable the sandbox and allow all tools.")
+			answer, canceled, err := a.term.ReadLine("Type confirm: ", "", false)
+			confirmed = err == nil && !canceled && answer == "confirm"
+		}
+		if err := a.perms.SetPreset(p, confirmed); err != nil {
+			fmt.Fprintln(a.stdout, err, permissionModeHint)
+			return
+		}
+	}
+	p := a.perms.Preset()
+	if p == "" {
+		p = "default"
+	}
+	fmt.Fprintf(a.stdout, "Session preset=%s mode=%s sandbox=%s %s\n", p, a.opts.displayMode(a.perms), a.perms.EffectiveSandbox(), shellNetworkStatus())
+	summary := a.perms.EffectiveSummary()
+	for _, cap := range permissions.AllCapabilities {
+		fmt.Fprintf(a.stdout, "%s=%s ", cap, summary[cap])
+	}
+	fmt.Fprintln(a.stdout, "\n"+permissionModeHint)
+}
+
 func (a *app) cmdPermissions() {
 	scopes := []struct {
 		label string
@@ -537,6 +599,7 @@ func (a *app) cmdPermissions() {
 		})
 	}
 	displayed := a.globalApprovalState()
+	scopeItems[2].Description = permissionModeHint
 	scopeItems = append(scopeItems, ui.SelectItem{
 		Label: i18n.T(a.lang, "perm_auto", strings.ToLower(displayed)), Description: i18n.T(a.lang, "perm_auto_desc"), Value: "auto-approve",
 	})
@@ -566,7 +629,7 @@ func (a *app) cmdPermissions() {
 			Value:       string(cap),
 		})
 	}
-	capItems = append(capItems, ui.SelectItem{Label: "sandbox", Value: "sandbox", Description: string(a.perms.EffectiveSandbox())})
+	capItems = append(capItems, ui.SelectItem{Label: "sandbox", Value: "sandbox", Description: string(a.perms.ConfiguredSandbox())})
 	_, capItem, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_cap_title", string(scope)), capItems, false)
 	if err != nil {
 		fmt.Fprintln(a.stdout, err.Error())
@@ -582,7 +645,7 @@ func (a *app) cmdPermissions() {
 	if capItem.Value == "sandbox" {
 		var items []ui.SelectItem
 		for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeReadOnly, sandbox.ModeOff} {
-			items = append(items, ui.SelectItem{Label: string(mode), Value: string(mode), Selected: mode == a.perms.EffectiveSandbox()})
+			items = append(items, ui.SelectItem{Label: string(mode), Value: string(mode), Selected: mode == a.perms.ConfiguredSandbox()})
 		}
 		_, item, canceled, err := a.term.SelectOne("Sandbox", items, false)
 		if err == nil && !canceled {
@@ -1554,7 +1617,7 @@ func selectModel(opts *cliOptions) error {
 		}
 	}
 	var cache *config.ModelCache
-	if !opts.RuntimeInfo {
+	if !opts.RuntimeInfo && !opts.Doctor {
 		cache, _ = config.LoadModelCache()
 	}
 	p, id, err := routeModel(*active, profiles, cache, strings.TrimSpace(opts.Model))
@@ -1855,7 +1918,7 @@ func (a *app) cmdResume(arg string) {
 	a.engine.StoreRevision = rev
 	a.engine.ReadOnlyHistory = link != nil && link.Mode == sharing.ModeClient
 	a.undoStack, a.redoStack = nil, nil
-	a.engine.Todos = tools.NewTodoStore()
+	a.engine.Todos = tools.RestoreTodos(msgs)
 	if a.perms != nil {
 		a.perms.SetSessionID(meta.ID)
 	}
@@ -1894,6 +1957,7 @@ func (a *app) cmdCompact() bool {
 		if err == nil && a.store != nil && a.engine != nil && strings.TrimSpace(a.engine.SessionID) != "" {
 			if msgs, rev, loadErr := a.store.LoadMessagesWithRevision(a.engine.SessionID); loadErr == nil && rev > a.engine.StoreRevision {
 				a.engine.Messages = msgs
+				a.engine.Todos = tools.RestoreTodos(msgs)
 				a.engine.StoreRevision = rev
 			}
 		}
@@ -2036,12 +2100,16 @@ func (a *app) cmdCD(arg string) {
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "cd_switched", newWS))
 }
 
+func shellNetworkStatus() string {
+	return "LYON_SHELL_NETWORK=" + shellNetworkPolicy(os.Getenv("LYON_SHELL_NETWORK"))
+}
+
 func (a *app) sandboxStatus() string {
 	mode := a.perms.EffectiveSandbox()
 	if mode == sandbox.ModeOff {
-		return string(mode)
+		return string(mode) + "\n  " + shellNetworkStatus()
 	}
-	return fmt.Sprintf("%s\n  Backend: %s", mode, sandbox.ActiveBackend())
+	return fmt.Sprintf("%s\n  Backend: %s\n  %s", mode, sandbox.ActiveBackend(), shellNetworkStatus())
 }
 
 func (a *app) printBackgroundTurns() {
