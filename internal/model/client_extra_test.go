@@ -1429,7 +1429,49 @@ func TestMessageLyonElapsedMSJSON(t *testing.T) {
 	}
 }
 
+func TestModelIdleTimeout(t *testing.T) {
+	for raw, secs := range map[string]int{
+		"": 300, "bad": 300, "-1": 300, "0": 300, "1": 1,
+		" 42 ": 42, "3600": 3600, "3601": 300, "18446744073709551616": 300,
+	} {
+		t.Setenv("LYONEX_MODEL_IDLE_SECS", raw)
+		tr := NewClient("", "", "", "en").HTTPClient.Transport.(*http.Transport)
+		if got, want := tr.ResponseHeaderTimeout, time.Duration(secs)*time.Second; got != want {
+			t.Errorf("LYONEX_MODEL_IDLE_SECS=%q: got %v, want %v", raw, got, want)
+		}
+	}
+}
+
+func TestRetryAfterHeaderTimeout(t *testing.T) {
+	isolateXDGDirs(t)
+	t.Setenv("LYONEX_MODEL_IDLE_SECS", "1")
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"recovered"}}]}`)
+	}))
+	defer srv.Close()
+	c := NewClient(srv.URL+"/v1", "", "chat", "en")
+	c.MaxRetries = 1
+	c.RetryBaseDelay = time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	resp, err := c.StreamChat(ctx, ChatRequest{Model: "m", Messages: []Message{{Role: "user", Content: "ping"}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Content != "recovered" || hits.Load() != 2 {
+		t.Fatalf("content = %q, hits = %d", resp.Content, hits.Load())
+	}
+}
+
 func TestNewClientTransport(t *testing.T) {
+	t.Setenv("LYONEX_MODEL_IDLE_SECS", "")
 	isolateXDGDirs(t)
 	c := NewClient("", "", "", "en")
 	if c.HTTPClient.Timeout != 0 {
@@ -1439,8 +1481,8 @@ func TestNewClientTransport(t *testing.T) {
 	if !ok {
 		t.Fatalf("Transport = %T, want *http.Transport", c.HTTPClient.Transport)
 	}
-	if tr.ResponseHeaderTimeout != 120*time.Second {
-		t.Errorf("ResponseHeaderTimeout = %v, want 120s", tr.ResponseHeaderTimeout)
+	if tr.ResponseHeaderTimeout != 300*time.Second {
+		t.Errorf("ResponseHeaderTimeout = %v, want 300s", tr.ResponseHeaderTimeout)
 	}
 	if tr.Proxy == nil || reflect.ValueOf(tr.Proxy).Pointer() != reflect.ValueOf(http.ProxyFromEnvironment).Pointer() {
 		t.Error("Proxy is not http.ProxyFromEnvironment")
@@ -2175,4 +2217,36 @@ func TestTruncatedAndEmptySSERetriesAndErrors(t *testing.T) {
 			t.Fatalf("resp=%+v hits=%d, want content='clean' hits=2", resp, hits.Load())
 		}
 	})
+}
+
+func TestStreamIdleTimeout(t *testing.T) {
+	for _, mid := range []bool{false, true} {
+		t.Run(fmt.Sprintf("midstream=%t", mid), func(t *testing.T) {
+			var attempts atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				attempts.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				if mid {
+					fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"hello"}}]}`+"\n\n")
+				}
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			}))
+			defer server.Close()
+			c := NewClient(server.URL, "key", "chat", "en")
+			c.StreamIdleTimeout = 150 * time.Millisecond
+			c.RetryBaseDelay = time.Millisecond
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_, err := c.CloneWithMaxRetries(1).StreamChat(ctx, ChatRequest{Model: "mock", Messages: []Message{{Role: "user", Content: "hi"}}}, func(StreamEvent) {})
+			var timeout net.Error
+			want := int32(2)
+			if mid {
+				want = 1
+			}
+			if !errors.As(err, &timeout) || !timeout.Timeout() || ctx.Err() != nil || attempts.Load() != want {
+				t.Fatalf("err=%v attempts=%d want %d", err, attempts.Load(), want)
+			}
+		})
+	}
 }

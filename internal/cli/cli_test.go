@@ -48,7 +48,7 @@ func assertNoForbiddenCLI(t *testing.T, out string) {
 func setupEnv(t *testing.T, lang string) (workspace, cfgDir, dataDir string) {
 	t.Helper()
 	for _, key := range []string{
-		"LYONEX_BASE_URL", "LYONEX_MODEL", "LYONEX_API", "LYONEX_API_KEY",
+		"LYONEX_BASE_URL", "LYONEX_MODEL", "LYONEX_API", "LYONEX_API_KEY", "LYONEX_LANG",
 		"OPENAI_BASE_URL", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
 	} {
 		t.Setenv(key, "")
@@ -489,7 +489,7 @@ func TestInteractiveHelpAndExit(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
 	for _, want := range []string{
-		"Lyonex 0.15.0 · Go",
+		"Lyonex 0.15.1 · Go",
 		"Lyonex Commands",
 		"/help",
 		"/language",
@@ -568,6 +568,45 @@ func TestInteractiveLanguageAndPermissionsAndMode(t *testing.T) {
 		}
 	}
 	assertNoForbiddenCLI(t, out)
+}
+
+func TestLyonexLangEnvStartsInJapaneseAndLanguageStillOverrides(t *testing.T) {
+	ws, cfgDir, _ := setupEnv(t, "en")
+	t.Setenv(config.LangEnvVar, "ja")
+	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/exit\r")
+	if code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
+	}
+	// The banner speaks the environment's language, not the saved one.
+	for _, want := range []string{"Language: ja (日本語)", "/model  モデルを選択", "/resume  セッションを再開", "さようなら！"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+	for _, leaked := range []string{"Select model", "Language: en (", "Goodbye!"} {
+		if strings.Contains(out, leaked) {
+			t.Errorf("output leaked the saved language %q:\n%s", leaked, out)
+		}
+	}
+	assertNoForbiddenCLI(t, out)
+	// The override lasts for this run only: the file still says en.
+	data, err := os.ReadFile(filepath.Join(cfgDir, "lyonex", "language"))
+	if err != nil || strings.TrimSpace(string(data)) != "en" {
+		t.Errorf("persisted language = %q, %v; want en", strings.TrimSpace(string(data)), err)
+	}
+	// /language still switches in-session and persists as usual.
+	code, out, stderr = runInteractiveCLI(t, []string{"-C", ws}, "/language en\r/exit\r")
+	if code != 0 {
+		t.Fatalf("override exit code = %d, want 0 (stderr=%q)", code, stderr)
+	}
+	for _, want := range []string{"Language: ja (日本語)", "Language switched to: en (English)", "Goodbye!"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("override output missing %q:\n%s", want, out)
+		}
+	}
+	if got := config.LoadLanguage(); got != "en" {
+		t.Errorf("persisted language after /language = %q, want en", got)
+	}
 }
 
 func TestInteractiveModelsDiscoveryFallback(t *testing.T) {
@@ -953,7 +992,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 		if !strings.Contains(out, "\x1b[H\x1b[2J") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
-		if count := strings.Count(out, "Lyonex 0.15.0 · Go"); count < 2 {
+		if count := strings.Count(out, "Lyonex 0.15.1 · Go"); count < 2 {
 			t.Errorf("banner count = %d, want at least 2 after clear", count)
 		}
 		assertNoForbiddenCLI(t, out)
@@ -1145,7 +1184,7 @@ func TestUpdateRejectsInvalidOrOlderTags(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 	executablePath = func() (string, error) { return filepath.Join(ws, "missing"), nil }
-	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.14.0": "newer than release", "v0.15.0": "up to date", "v0.4.invalid": "invalid release version", "v0.15.1": "has no lyonex-"} {
+	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.14.0": "newer than release", "v0.15.1": "up to date", "v0.4.invalid": "invalid release version", "v0.15.2": "has no lyonex-"} {
 		t.Run(tag, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"tag_name":%q}`, tag)

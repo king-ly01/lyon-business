@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 type SlashCommand struct {
@@ -311,6 +312,10 @@ func (t *Terminal) renderPromptMenu(matches []SlashCommand, sel int) []string {
 	return lines
 }
 
+// promptSizePoll is how long a prompt waits for a key before it looks at the
+// grid again.
+const promptSizePoll = 100 * time.Millisecond
+
 // ReadPrompt reads one line of input with interactive editing and an inline
 // fuzzy slash-command menu.
 func (t *Terminal) ReadPrompt(promptLabel string, cmds []SlashCommand, history []string, lang string) (line string, canceled bool, eof bool, err error) {
@@ -365,6 +370,7 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 	menuSel := 0
 	menuDismissed := false
 
+read:
 	for {
 		menuOpen := !menuDismissed && strings.HasPrefix(string(buf), "/") && !strings.ContainsAny(string(buf), " \t\r\n")
 		var matches []SlashCommand
@@ -378,12 +384,9 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 		} else {
 			menuSel = 0
 		}
-		var cols, rows int
-		if docked {
-			cols, rows = t.Size()
-		}
+		cols, rows := t.Size()
 		var rerr error
-		if rows >= dockRows+2 && cols >= 4 {
+		if docked && rows >= dockRows+2 && cols >= 4 {
 			_ = rs.Clear()
 			rerr = dock.render(buf, cursor, matches, menuSel, cols, rows)
 		} else {
@@ -398,7 +401,22 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 			return "", false, false, rerr
 		}
 
-		ke, kerr := t.ReadKeyContext(ctx)
+		// Some terminals change the grid without a resize event (Windows
+		// Terminal's font zoom), so the size is polled between keys; only a
+		// change draws the prompt again, and nothing is consumed while waiting.
+		var ke KeyEvent
+		var kerr error
+		for {
+			var idle bool
+			ke, kerr, idle = t.ReadKeyContextWait(ctx, promptSizePoll)
+			if !idle {
+				break
+			}
+			if c, r := t.Size(); c != cols || r != rows {
+				t.resized()
+				continue read
+			}
+		}
 		if kerr == nil && docked && len(matches) > 0 {
 			switch ke.Kind {
 			case KeyEsc:

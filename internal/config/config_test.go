@@ -69,3 +69,33 @@ func TestProfilesAndKeysSecurity(t *testing.T) {
 		t.Errorf("LoadLanguage = %q, want ja", got)
 	}
 }
+
+func TestStartupLanguageHonorsLyonexLangEnv(t *testing.T) {
+	// The resolver is pure: a blank value keeps the saved code, anything else
+	// is normalized exactly like /language, unknown codes included.
+	for _, tc := range []struct{ env, saved, want string }{
+		{"", "en", "en"}, {"   ", "en", "en"}, {"\t\n", "fr", "fr"},
+		{"ja", "en", "ja"}, {" JA_jp ", "en", "ja"}, {"zh_tw", "en", "zh-TW"}, {"xx", "en", "zh-CN"},
+	} {
+		if got := envLanguage(tc.env, tc.saved); got != tc.want {
+			t.Errorf("envLanguage(%q, %q) = %q, want %q", tc.env, tc.saved, got, tc.want)
+		}
+	}
+
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(LangEnvVar, "")
+	if err := SaveLanguage("en"); err != nil {
+		t.Fatalf("SaveLanguage: %v", err)
+	}
+	if got := StartupLanguage(); got != "en" {
+		t.Errorf("StartupLanguage without %s = %q, want en", LangEnvVar, got)
+	}
+	t.Setenv(LangEnvVar, "ja")
+	if got := StartupLanguage(); got != "ja" {
+		t.Errorf("StartupLanguage with %s=ja = %q, want ja", LangEnvVar, got)
+	}
+	// The override lasts for this run only: the file still says en.
+	if got := LoadLanguage(); got != "en" {
+		t.Errorf("%s rewrote the persisted language: %q, want en", LangEnvVar, got)
+	}
+}

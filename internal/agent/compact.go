@@ -27,7 +27,7 @@ const (
 	// compacts once it exceeds either budget. It is a quarter of the character
 	// default, matching the ASCII token estimate, so dense CJK scripts reach
 	// the token budget first.
-	DefaultAutoCompactTokens = 196_608
+	DefaultAutoCompactTokens = 65_536
 
 	// DefaultMaxToolOutputChars bounds the runes kept from a single tool output.
 	DefaultMaxToolOutputChars = 24_000
@@ -36,7 +36,7 @@ const (
 	// applies together with DefaultAutoCompactTokens when neither
 	// AutoCompactChars nor AutoCompactTokens holds a positive value; a history
 	// compacts once it exceeds either budget.
-	DefaultAutoCompactChars = 786_432
+	DefaultAutoCompactChars = 262_144
 
 	// transcriptLineChars bounds each message line of a summarizer transcript
 	// and of the deterministic summary.
@@ -51,7 +51,7 @@ const (
 
 	// DefaultCompactTimeout bounds each model-based compaction request before
 	// falling back to local pruning or deterministic summarization.
-	DefaultCompactTimeout = 45 * time.Second
+	DefaultCompactTimeout = 120 * time.Second
 )
 
 // TrimHeadTail bounds s to at most maxChars runes while keeping the beginning
@@ -500,13 +500,20 @@ func prepareCompactOlder(older []model.Message) []model.Message {
 		return nil
 	}
 	prepared := make([]model.Message, len(older))
-	for i, m := range older {
+	toolsSeen := 0
+	for i := len(older) - 1; i >= 0; i-- {
+		m := older[i]
 		m.ReasoningContent = ""
 		m.ReasoningSource = ""
 		m.LyonThinking = ""
 		m.LyonElapsedMS = 0
-		if m.Role == "tool" && len(m.Content) > compactToolOutputMaxBytes {
-			m.Content = trimBytesHeadTail(m.Content, compactToolOutputMaxBytes)
+		if m.Role == "tool" {
+			toolsSeen++
+			limit := compactToolOutputMaxBytes
+			if toolsSeen > 6 {
+				limit = 1024
+			}
+			m.Content = trimBytesHeadTail(m.Content, limit)
 		}
 		if len(m.ToolCalls) > 0 {
 			calls := make([]model.ToolCall, len(m.ToolCalls))
@@ -569,12 +576,39 @@ func (e *Engine) summarizeWithModel(ctx context.Context, older []model.Message) 
 }
 
 func formatTranscript(msgs []model.Message) string {
-	var b strings.Builder
-	for _, m := range msgs {
-		line := messageLine(m)
-		fmt.Fprintf(&b, "%s: %s\n", m.Role, line)
+	const budget = 128*1024 - 1024 // reserve the instructions
+	goal, summary, facts := -1, -1, -1
+	for i, m := range msgs {
+		if goal < 0 && m.Role == "user" {
+			goal = i
+		}
+		if m.Role == "system" {
+			summary = i
+		}
+		if m.CompactFacts != nil {
+			facts = i
+		}
 	}
-	return strings.TrimRight(b.String(), "\n")
+	lines := make([]string, len(msgs))
+	remaining := budget
+	for _, priority := range []bool{true, false} {
+		for i := len(msgs) - 1; i >= 0 && remaining > 64; i-- {
+			if (i == 0 || i == goal || i == summary || i == facts || i >= len(msgs)-10) != priority {
+				continue
+			}
+			m := msgs[i]
+			line := m.Role + ": " + messageLine(m)
+			if i == facts && hasCompactFacts(m.CompactFacts) {
+				sections := factSections(m.CompactFacts)
+				if !strings.Contains(line, sections) {
+					line += sections
+				}
+			}
+			lines[i] = trimBytesHeadTail(line, min(remaining-1, budget/14-1)) + "\n"
+			remaining -= len(lines[i])
+		}
+	}
+	return strings.TrimRight(strings.Join(lines, ""), "\n")
 }
 
 func messageLine(m model.Message) string {

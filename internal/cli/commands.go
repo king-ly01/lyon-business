@@ -1538,6 +1538,11 @@ func (a *app) applyModel(raw string) {
 	a.applyModelWithPersistence(raw, false)
 }
 
+// applyModelWithPersistence switches to the model raw resolves to, saving
+// the selection when persistProfile is set, and reports the switch once for
+// every path: typed, default and picker. A foreground turn keeps its model
+// for the rest of the turn, so the engine change waits until that turn ends
+// while the profile, the session record and the notice reflect the choice now.
 func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 	profile, newModel := a.resolveModelTarget(raw)
 	if a.opts.API != "" {
@@ -1556,10 +1561,11 @@ func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 		profile.ModelScope() != a.profile.ModelScope() ||
 		profile.AutoAPI != a.profile.AutoAPI || profile.API != a.profile.API ||
 		profile.APIKeyEnv != a.profile.APIKeyEnv
+	var client *model.Client
 	if profileSwitched || (a.client == nil && strings.TrimSpace(profile.BaseURL) != "") {
 		a.profile = profile
-		a.client = modelClient(profile, key, a.lang)
-		a.engine.SetClient(a.client)
+		client = modelClient(profile, key, a.lang)
+		a.client = client
 	}
 	a.profile.Model = newModel
 	if a.profile.API == "" {
@@ -1574,14 +1580,12 @@ func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 	} else if err := config.RememberModel(a.profile); err != nil {
 		fmt.Fprintf(a.stderr, "warning: save last selection: %v\n", err)
 	}
-	// Live switch: the engine picks the new model up before its next request.
-	a.engine.SetModel(newModel)
-	if a.store != nil && strings.TrimSpace(a.engine.SessionID) != "" && !a.isAttachedClient() && !a.engine.ReadOnlyHistory {
-		if err := a.store.UpdateModel(a.engine.SessionID, newModel); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintf(a.stderr, "warning: update session model: %v\n", err)
-		}
+	deferred := a.switchEngineModel(client, newModel)
+	if deferred {
+		fmt.Fprintln(a.stdout, i18n.T(a.lang, "models_switch_pending"))
+	} else {
+		fmt.Fprintln(a.stdout, i18n.T(a.lang, "models_switched", newModel))
 	}
-	fmt.Fprintln(a.stdout, i18n.T(a.lang, "models_switched", newModel))
 	baseDisplay := config.CanonicalModelEndpoint(profile.BaseURL)
 	if persistProfile {
 		if profileSwitched {
@@ -1591,6 +1595,50 @@ func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 	} else if profileSwitched {
 		fmt.Fprintf(a.stdout, "Active profile: %q (%s)\n", profile.Name, baseDisplay)
 	}
+}
+
+// switchEngineModel hands a model choice to the engine. While a foreground
+// turn runs, the engine keeps the model that turn started with and the choice
+// is applied when the turn ends or the session is switched; the engines of
+// turns parked in the background are never touched. It reports whether the
+// change was deferred.
+func (a *app) switchEngineModel(client *model.Client, name string) bool {
+	a.activeTurnMu.Lock()
+	if a.activeTurnDone != nil {
+		a.pendingModel = &pendingModel{client: client, model: name}
+		a.activeTurnMu.Unlock()
+		return true
+	}
+	a.activeTurnMu.Unlock()
+	if client != nil {
+		a.engine.SetClient(client)
+	}
+	a.engine.SetModel(name)
+	a.recordSessionModel(name)
+	return false
+}
+
+// recordSessionModel notes on the active session the model its next message
+// uses, which is the model the engine holds when a selection reaches it.
+func (a *app) recordSessionModel(name string) {
+	if a.store == nil || a.engine == nil || strings.TrimSpace(a.engine.SessionID) == "" || a.isAttachedClient() || a.engine.ReadOnlyHistory {
+		return
+	}
+	if err := a.store.UpdateModel(a.engine.SessionID, name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintf(a.stderr, "warning: update session model: %v\n", err)
+	}
+}
+
+// effectiveModel is the model the next message uses: a selection still waiting
+// for the running turn counts, as it reaches the engine before that message.
+func (a *app) effectiveModel() string {
+	a.activeTurnMu.Lock()
+	pending := a.pendingModel
+	a.activeTurnMu.Unlock()
+	if pending != nil {
+		return pending.model
+	}
+	return a.engine.CurrentModel()
 }
 
 func selectModel(opts *cliOptions) error {
@@ -1759,14 +1807,12 @@ func (a *app) persistActiveModel(p config.Profile, newModel string) {
 }
 
 func (a *app) cmdNew() {
-	meta, err := a.store.Create(a.workspace, a.engine.CurrentModel(), "")
+	meta, err := a.store.Create(a.workspace, a.effectiveModel(), "")
 	if err != nil {
 		fmt.Fprintf(a.stdout, "Failed to create session: %v\n", err)
 		return
 	}
-	if a.parkActiveTurnForSwitch() {
-		fmt.Fprintln(a.stdout, "Previous task moved to background.")
-	}
+	parked := a.parkActiveTurnForSwitch()
 	a.leaveSessionSharing()
 	a.engine.SessionID = meta.ID
 	a.engine.StoreRevision = meta.Revision
@@ -1780,6 +1826,11 @@ func (a *app) cmdNew() {
 	}
 	if a.tasks != nil {
 		a.tasks.SetSession(meta.ID)
+	}
+	// The new session starts on a clean page; the notices follow the banner.
+	a.clearScreen()
+	if parked {
+		fmt.Fprintln(a.stdout, "Previous task moved to background.")
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_created", meta.ID))
 	a.joinSessionSharing()
@@ -1876,9 +1927,8 @@ func (a *app) cmdResume(arg string) {
 		fmt.Fprintf(a.stdout, "Already in active session: %s\n", meta.ID)
 		return
 	}
-	if a.parkActiveTurnForSwitch() {
-		fmt.Fprintln(a.stdout, "Previous task moved to background.")
-	}
+	oldID := a.engine.SessionID
+	parked := a.parkActiveTurnForSwitch()
 	a.leaveSessionSharing()
 	a.activeAgent = ""
 	a.preAgentEffort = ""
@@ -1907,8 +1957,19 @@ func (a *app) cmdResume(arg string) {
 		msgs, recovered, rev, err = a.store.RecoverWALWithRevision(meta.ID)
 	}
 	if err != nil {
+		if parked {
+			fmt.Fprintln(a.stdout, "Previous task moved to background.")
+		}
 		fmt.Fprintf(a.stdout, "Failed to load session %q: %v\n", meta.ID, err)
 		return
+	}
+	// Another session's history replaces the page; resuming the one already
+	// shown keeps its scrollback.
+	if meta.ID != oldID {
+		a.clearScreen()
+	}
+	if parked {
+		fmt.Fprintln(a.stdout, "Previous task moved to background.")
 	}
 	if len(recovered) > 0 {
 		fmt.Fprintf(a.stdout, "Recovered %d interrupted tool WAL record(s) for session %s.\n", len(recovered), meta.ID)
@@ -1964,9 +2025,10 @@ func (a *app) cmdCompact() bool {
 	} else if a.engine != nil && a.engine.ReadOnlyHistory {
 		err = agent.ErrReadOnlySession
 	} else {
-		a.engineOpMu.Lock()
-		before, after, err = a.engine.Compact(turnCtx)
-		a.engineOpMu.Unlock()
+		eng := a.engine
+		eng.LockOps()
+		before, after, err = eng.Compact(turnCtx)
+		eng.UnlockOps()
 		if err == nil {
 			a.persistSessionUsage()
 		}
@@ -2234,8 +2296,24 @@ func (a *app) cmdSkills() {
 }
 
 func (a *app) cmdClear() {
+	if a.term == nil || !a.term.TTY() {
+		return
+	}
+	a.clearScreen()
+}
+
+// clearScreen wipes the visible screen and prints the banner again, the way a
+// fresh start looks, for a session switch that succeeded. A piped output
+// stream has no screen to clear and keeps its transcript.
+func (a *app) clearScreen() {
+	if a.term == nil || !a.term.TTY() {
+		return
+	}
 	fmt.Fprint(a.stdout, "\x1b[H\x1b[2J")
 	fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))
+	if a.docked && a.opts.Inline {
+		fmt.Fprintln(a.stdout)
+	}
 }
 
 func (a *app) cmdStatus() {

@@ -4,13 +4,11 @@ import (
 	"io"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/permissions"
 )
 
@@ -59,12 +57,11 @@ func explicitFacts(input string) []string {
 	return facts
 }
 
-// Insert into the request copy, not the history, and keep the actual user
-// request after the untrusted facts.
-func withWorkspaceNotes(messages []model.Message, notes string) []model.Message {
-	return slices.Insert(messages, 1, model.Message{Role: "user", Content: notes})
-}
-
+// workspaceNotes keeps the explicit facts of `input` in `<workspace>/.lyonex/notes.md`
+// and returns what the file holds, as a prompt block. The file is the user's record
+// of what earlier sessions established; RunTurn only writes to it, and never puts
+// the block into a request: a session sees nothing of the earlier ones unless the
+// user asks for it.
 func (e *Engine) workspaceNotes(input string) string {
 	if e.Workspace == "" || os.Getenv("LYON_NO_NOTES") != "" || e.DelegateDepth != 0 || (e.MaxReadCalls != nil && *e.MaxReadCalls == 0) {
 		return ""

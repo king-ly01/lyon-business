@@ -138,6 +138,8 @@ var catalog = map[string]map[string]string{
 		"banner_hint":            "   /model  选择模型     /resume  恢复会话",
 		"models_fetching":        "正在获取可用模型列表...",
 		"models_switched":        "已切换模型为: %s",
+		"models_switch_pending":  "已切换模型。当前任务将继续安全完成，新模型从下一条消息生效。按 Ctrl+C 可取消当前任务。",
+		"session_forked":         "已分叉会话: %s",
 		"perm_scope_title":       "选择要编辑的权限作用域",
 		"perm_auto":              "全局自动批准: %s",
 		"perm_auto_desc":         "切换所有项目的 ask 自动批准，新窗口也生效",
@@ -280,6 +282,8 @@ var catalog = map[string]map[string]string{
 		"mode_switched":          "執行模式已切換為: %s",
 		"session_created":        "已建立新工作階段: %s",
 		"session_resumed":        "已恢復工作階段: %s (%d 則訊息)",
+		"models_switch_pending":  "已切換模型。目前任務將繼續安全完成，新模型從下一條訊息生效。按 Ctrl+C 可取消目前任務。",
+		"session_forked":         "已分叉會話: %s",
 		"banner_hint":            "   /model  選擇模型     /resume  恢復工作階段",
 		"session_compacted":      "已壓縮上下文（%d -> %d 則訊息）。",
 		"cancelled":              "已取消目前操作。",
@@ -370,6 +374,8 @@ var catalog = map[string]map[string]string{
 		"banner_hint":            "   /model  Select model     /resume  Resume",
 		"models_fetching":        "Fetching available models...",
 		"models_switched":        "Switched model to: %s",
+		"models_switch_pending":  "Model switched. The current turn will finish safely. The new model applies to your next message. Press Ctrl+C to cancel the current turn.",
+		"session_forked":         "Forked session: %s",
 		"perm_scope_title":       "Select permission scope to edit",
 		"perm_auto":              "Global auto-approve: %s",
 		"perm_auto_desc":         "Toggle automatic approval of ask in all projects and new windows",
@@ -492,6 +498,7 @@ var catalog = map[string]map[string]string{
 	},
 	"ja": {
 		"welcome_hint":           "メッセージを入力して開始。/ でコマンド、Ctrl+C で中断。",
+		"banner_hint":            "   /model  モデルを選択     /resume  セッションを再開",
 		"thinking":               "思考中...",
 		"approval_title":         "ツール実行の承認: %s",
 		"approval_once":          "今回のみ許可 (y / 1)",
@@ -510,10 +517,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "このターンのツール呼び出し上限 (%d 回) に達しました。",
 		"models_cache_refreshed":     "モデルキャッシュを更新しました: プロバイダー %d 件、モデル %d 件",
+		"models_switch_pending":      "モデルを切り替えました。現在のタスクは安全に完了し、新しいモデルは次のメッセージから適用されます。Ctrl+C で現在のタスクをキャンセルできます。",
+		"session_forked":             "セッションを分岐しました: %s",
 		"models_cache_refresh_label": "モデルキャッシュを更新",
 	},
 	"ko": {
 		"welcome_hint":           "메시지를 입력해 시작하세요. / 명령어 메뉴, Ctrl+C 중단.",
+		"banner_hint":            "   /model  모델 선택     /resume  세션 복원",
 		"thinking":               "생각 중...",
 		"approval_title":         "도구 실행 승인: %s",
 		"approval_once":          "이번만 허용 (y / 1)",
@@ -532,10 +542,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "이 턴의 도구 호출 한도 (%d회)에 도달했습니다.",
 		"models_cache_refreshed":     "모델 캐시를 새로 고쳤습니다: 제공자 %d개, 모델 %d개",
+		"models_switch_pending":      "모델이 전환되었습니다. 현재 작업은 안전하게 완료되며, 새 모델은 다음 메시지부터 적용됩니다. Ctrl+C로 현재 작업을 취소할 수 있습니다.",
+		"session_forked":             "세션을 포크했습니다: %s",
 		"models_cache_refresh_label": "모델 캐시 새로 고침",
 	},
 	"es": {
 		"welcome_hint":           "Escribe un mensaje para comenzar, / para comandos, Ctrl+C para cancelar.",
+		"banner_hint":            "   /model  seleccionar modelo     /resume  reanudar sesión",
 		"thinking":               "Pensando...",
 		"approval_title":         "Aprobación de herramienta: %s",
 		"approval_once":          "Permitir una vez (y / 1)",
@@ -554,10 +567,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "Se alcanzó el límite de llamadas a herramientas (%d) para este turno.",
 		"models_cache_refreshed":     "Caché de modelos actualizada: %d proveedor(es), %d modelos",
+		"models_switch_pending":      "Modelo cambiado. La tarea actual terminará de forma segura. El nuevo modelo se aplica a partir del próximo mensaje. Pulsa Ctrl+C para cancelar la tarea actual.",
+		"session_forked":             "Sesión bifurcada: %s",
 		"models_cache_refresh_label": "Actualizar caché de modelos",
 	},
 	"fr": {
 		"welcome_hint":           "Tapez un message pour commencer, / pour les commandes, Ctrl+C pour annuler.",
+		"banner_hint":            "   /model  choisir un modèle     /resume  reprendre la session",
 		"thinking":               "Réflexion...",
 		"approval_title":         "Approbation d'outil : %s",
 		"approval_once":          "Autoriser une fois (y / 1)",
@@ -576,10 +592,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "Limite d'appels d'outils atteinte (%d) pour ce tour.",
 		"models_cache_refreshed":     "Cache des modèles actualisé : %d fournisseur(s), %d modèles",
+		"models_switch_pending":      "Modèle changé. La tâche en cours se terminera sans risque. Le nouveau modèle s'applique à partir du prochain message. Appuyez sur Ctrl+C pour annuler la tâche en cours.",
+		"session_forked":             "Session dérivée : %s",
 		"models_cache_refresh_label": "Actualiser le cache des modèles",
 	},
 	"de": {
 		"welcome_hint":           "Nachricht eingeben zum Starten, / für Befehle, Strg+C zum Abbrechen.",
+		"banner_hint":            "   /model  Modell wählen     /resume  Sitzung fortsetzen",
 		"thinking":               "Denke nach...",
 		"approval_title":         "Werkzeug-Freigabe: %s",
 		"approval_once":          "Einmal erlauben (y / 1)",
@@ -598,10 +617,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "Maximale Werkzeugaufruf-Grenze (%d) für diesen Zug erreicht.",
 		"models_cache_refreshed":     "Modell-Cache aktualisiert: %d Anbieter, %d Modelle",
+		"models_switch_pending":      "Modell gewechselt. Die aktuelle Aufgabe wird sicher abgeschlossen. Das neue Modell gilt ab der nächsten Nachricht. Strg+C bricht die aktuelle Aufgabe ab.",
+		"session_forked":             "Sitzung verzweigt: %s",
 		"models_cache_refresh_label": "Modell-Cache aktualisieren",
 	},
 	"pt": {
 		"welcome_hint":           "Digite uma mensagem para começar, / para comandos, Ctrl+C para cancelar.",
+		"banner_hint":            "   /model  selecionar um modelo     /resume  retomar sessão",
 		"thinking":               "Pensando...",
 		"approval_title":         "Aprovação de ferramenta: %s",
 		"approval_once":          "Permitir uma vez (y / 1)",
@@ -620,10 +642,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "Limite de chamadas de ferramentas atingido (%d) para este turno.",
 		"models_cache_refreshed":     "Cache de modelos atualizado: %d provedor(es), %d modelos",
+		"models_switch_pending":      "Modelo alterado. A tarefa atual será concluída com segurança. O novo modelo vale a partir da próxima mensagem. Pressione Ctrl+C para cancelar a tarefa atual.",
+		"session_forked":             "Sessão bifurcada: %s",
 		"models_cache_refresh_label": "Atualizar cache de modelos",
 	},
 	"ru": {
 		"welcome_hint":           "Введите сообщение для начала, / для команд, Ctrl+C для отмены.",
+		"banner_hint":            "   /model  выбрать модель     /resume  возобновить сеанс",
 		"thinking":               "Думаю...",
 		"approval_title":         "Подтверждение инструмента: %s",
 		"approval_once":          "Разрешить один раз (y / 1)",
@@ -642,10 +667,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "Достигнут предел вызовов инструментов (%d) для этого хода.",
 		"models_cache_refreshed":     "Кэш моделей обновлён (провайдеров: %d, моделей: %d)",
+		"models_switch_pending":      "Модель переключена. Текущая задача будет безопасно завершена, новая модель вступит в силу со следующего сообщения. Нажмите Ctrl+C, чтобы отменить текущую задачу.",
+		"session_forked":             "Создан форк сеанса: %s",
 		"models_cache_refresh_label": "Обновить кэш моделей",
 	},
 	"ar": {
 		"welcome_hint":           "اكتب رسالة للبدء، / للأوامر، Ctrl+C للإلغاء.",
+		"banner_hint":            "   /model  اختر نموذجًا     /resume  استئناف الجلسة",
 		"thinking":               "جارٍ التفكير...",
 		"approval_title":         "تأكيد إذن الأداة: %s",
 		"approval_once":          "السماح مرة واحدة (y / 1)",
@@ -664,10 +692,13 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "تم الوصول إلى الحد الأقصى لاستدعاءات الأداة (%d) لهذا الدور.",
 		"models_cache_refreshed":     "تم تحديث ذاكرة النماذج المؤقتة: %d مزوّد، %d نموذج",
+		"models_switch_pending":      "تم تبديل النموذج. ستكتمل المهمة الحالية بأمان، ويسري النموذج الجديد من الرسالة التالية. اضغط Ctrl+C لإلغاء المهمة الحالية.",
+		"session_forked":             "تم التفرع من الجلسة: %s",
 		"models_cache_refresh_label": "تحديث ذاكرة النماذج المؤقتة",
 	},
 	"hi": {
 		"welcome_hint":           "शुरू करने के लिए संदेश लिखें, कमांड के लिए /, रद्द करने के लिए Ctrl+C।",
+		"banner_hint":            "   /model  मॉडल चुनें     /resume  सत्र फिर शुरू करें",
 		"thinking":               "सोच रहा है...",
 		"approval_title":         "टूल अनुमति पुष्टि: %s",
 		"approval_once":          "एक बार अनुमति दें (y / 1)",
@@ -686,6 +717,8 @@ var catalog = map[string]map[string]string{
 
 		"max_tool_calls_reached":     "इस टर्न के लिए टूल कॉल सीमा (%d) तक पहुँच गई।",
 		"models_cache_refreshed":     "मॉडल कैश रीफ़्रेश किया गया: %d प्रदाता, %d मॉडल",
+		"models_switch_pending":      "मॉडल बदल दिया गया। वर्तमान कार्य सुरक्षित रूप से पूरा होगा, नया मॉडल अगले संदेश से लागू होगा। वर्तमान कार्य रद्द करने के लिए Ctrl+C दबाएँ।",
+		"session_forked":             "सत्र फ़ोर्क किया गया: %s",
 		"models_cache_refresh_label": "मॉडल कैश रीफ़्रेश करें",
 	},
 }

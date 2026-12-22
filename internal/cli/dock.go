@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/king-ly01/lyonex/internal/agent"
 	"github.com/king-ly01/lyonex/internal/i18n"
 	"github.com/king-ly01/lyonex/internal/permissions"
 	"github.com/king-ly01/lyonex/internal/sandbox"
@@ -15,6 +16,9 @@ import (
 )
 
 func (a *app) bannerTools() string {
+	if a.perms == nil {
+		return ""
+	}
 	summary := a.perms.EffectiveSummary()
 	tools := make([]string, 0, len(permissions.AllCapabilities))
 	for _, cap := range permissions.AllCapabilities {
@@ -45,8 +49,15 @@ func activityText(text string) string {
 }
 
 func (a *app) toolDisplay(text string) string {
-	if a.engine != nil {
-		if c := a.engine.CurrentClient(); c != nil && c.APIKey != "" && strings.Contains(text, c.APIKey) {
+	return a.toolDisplayOf(a.engine, text)
+}
+
+// toolDisplayOf is toolDisplay for a turn running on eng, which may have been
+// parked behind a session that replaced it; the key redacted is the one that
+// turn actually uses.
+func (a *app) toolDisplayOf(eng *agent.Engine, text string) string {
+	if eng != nil {
+		if c := eng.CurrentClient(); c != nil && c.APIKey != "" && strings.Contains(text, c.APIKey) {
 			return "[redacted]"
 		}
 	}

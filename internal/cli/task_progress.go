@@ -1,6 +1,9 @@
 package cli
 
-import "github.com/king-ly01/lyonex/internal/ui"
+import (
+	"github.com/king-ly01/lyonex/internal/agent"
+	"github.com/king-ly01/lyonex/internal/ui"
+)
 
 type taskRow struct {
 	ID       string `json:"id"`
@@ -10,15 +13,21 @@ type taskRow struct {
 }
 
 func (a *app) taskProgress() ([]taskRow, int, string) {
-	if a.engine.Todos == nil {
+	return a.taskProgressOf(a.engine)
+}
+
+// taskProgressOf is taskProgress for a turn running on eng, which may have
+// been parked behind a session that replaced it.
+func (a *app) taskProgressOf(eng *agent.Engine) ([]taskRow, int, string) {
+	if eng == nil || eng.Todos == nil {
 		return nil, 0, ""
 	}
-	items := a.engine.Todos.List()
+	items := eng.Todos.List()
 	rows := make([]taskRow, 0, len(items))
 	done := 0
 	var active, pending string
 	for _, t := range items {
-		text := a.toolDisplay(t.Content)
+		text := a.toolDisplayOf(eng, t.Content)
 		rows = append(rows, taskRow{t.ID, text, t.Status, t.Priority})
 		switch t.Status {
 		case "completed":

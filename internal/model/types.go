@@ -31,7 +31,8 @@ type Message struct {
 	ReasoningContent string        `json:"reasoning_content,omitempty"`
 	ReasoningSource  string        `json:"reasoning_source,omitempty"`
 	LyonThinking     string        `json:"lyon_thinking,omitempty"`
-	LyonElapsedMS    int64         `json:"lyon_elapsed_ms,omitempty"` // thinking duration; persisted, never sent upstream
+	LyonElapsedMS    int64         `json:"lyon_elapsed_ms,omitempty"`   // thinking duration; persisted, never sent upstream
+	LyonInterruption string        `json:"lyon_interruption,omitempty"` // why a turn stopped early; persisted, never sent upstream
 	ToolCalls        []ToolCall    `json:"tool_calls,omitempty"`
 	ToolCallID       string        `json:"tool_call_id,omitempty"`
 	ToolFailed       bool          `json:"lyon_tool_failed,omitempty"`

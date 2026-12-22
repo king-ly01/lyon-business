@@ -183,8 +183,8 @@ func TestTrimHeadTail(t *testing.T) {
 	})
 
 	t.Run("default tool output bound", func(t *testing.T) {
-		if DefaultAutoCompactTokens != 196_608 || DefaultMaxToolOutputChars != 24_000 || DefaultAutoCompactChars != 786_432 {
-			t.Fatalf("defaults = %d / %d / %d, want 196608 / 24000 / 786432", DefaultAutoCompactTokens, DefaultMaxToolOutputChars, DefaultAutoCompactChars)
+		if DefaultAutoCompactTokens != 65_536 || DefaultMaxToolOutputChars != 24_000 || DefaultAutoCompactChars != 262_144 {
+			t.Fatalf("defaults = %d / %d / %d, want 65536 / 24000 / 262144", DefaultAutoCompactTokens, DefaultMaxToolOutputChars, DefaultAutoCompactChars)
 		}
 		got := TrimHeadTail(strings.Repeat("y", 100_000), DefaultMaxToolOutputChars)
 		if n := utf8.RuneCountInString(got); n != DefaultMaxToolOutputChars {
@@ -352,9 +352,9 @@ func TestMaybeAutoCompactDefaultBudgetCountsDenseScripts(t *testing.T) {
 	}
 
 	t.Run("dense cjk crosses the token default only", func(t *testing.T) {
-		// 624000 bytes, below the character default, and 8 x 26004 = 208032
+		// 216000 bytes, below the character default, and 8 x 9004 = 72032
 		// estimated tokens, above the token default.
-		dense := history(strings.Repeat("漢", 26_000))
+		dense := history(strings.Repeat("漢", 9_000))
 		if chars, tokens := estimateMessageChars(dense), EstimateTokens(dense); chars >= DefaultAutoCompactChars || tokens <= DefaultAutoCompactTokens {
 			t.Fatalf("fixture = %d chars / %d tokens, want under %d chars and over %d tokens", chars, tokens, DefaultAutoCompactChars, DefaultAutoCompactTokens)
 		}
@@ -368,9 +368,9 @@ func TestMaybeAutoCompactDefaultBudgetCountsDenseScripts(t *testing.T) {
 	})
 
 	t.Run("wide cyrillic crosses the character default only", func(t *testing.T) {
-		// 960000 bytes, above the character default, and 8 x 15004 = 120032
+		// 320000 bytes, above the character default, and 8 x 5004 = 40032
 		// estimated tokens, below the token default.
-		wide := history(strings.Repeat("д", 60_000))
+		wide := history(strings.Repeat("д", 20_000))
 		if chars, tokens := estimateMessageChars(wide), EstimateTokens(wide); chars < DefaultAutoCompactChars || tokens > DefaultAutoCompactTokens {
 			t.Fatalf("fixture = %d chars / %d tokens, want over %d chars and under %d tokens", chars, tokens, DefaultAutoCompactChars, DefaultAutoCompactTokens)
 		}
@@ -1443,14 +1443,14 @@ func TestCompactionPromptAndResponsesPromptCacheKey(t *testing.T) {
 func TestCompactTimeoutFastFallback(t *testing.T) {
 	isolateAgentTest(t)
 
-	if DefaultCompactTimeout != 45*time.Second {
-		t.Fatalf("DefaultCompactTimeout = %v, want 45s", DefaultCompactTimeout)
+	if DefaultCompactTimeout != 120*time.Second {
+		t.Fatalf("DefaultCompactTimeout = %v, want 120s", DefaultCompactTimeout)
 	}
-	if got := (&Engine{}).compactTimeout(); got != 45*time.Second {
-		t.Fatalf("default compactTimeout() = %v, want 45s", got)
+	if got := (&Engine{}).compactTimeout(); got != 120*time.Second {
+		t.Fatalf("default compactTimeout() = %v, want 120s", got)
 	}
-	if got := (&Engine{CompactTimeout: -5 * time.Second}).compactTimeout(); got != 45*time.Second {
-		t.Fatalf("negative compactTimeout() = %v, want 45s", got)
+	if got := (&Engine{CompactTimeout: -5 * time.Second}).compactTimeout(); got != 120*time.Second {
+		t.Fatalf("negative compactTimeout() = %v, want 120s", got)
 	}
 	if got := (&Engine{CompactTimeout: 50 * time.Millisecond}).compactTimeout(); got != 50*time.Millisecond {
 		t.Fatalf("configured compactTimeout() = %v, want 50ms", got)
@@ -1580,4 +1580,21 @@ func TestCompactTimeoutFastFallback(t *testing.T) {
 			t.Errorf("original client MaxRetries mutated to %d", client.MaxRetries)
 		}
 	})
+}
+
+func TestSummaryTranscriptBudget(t *testing.T) {
+	msgs := []model.Message{{Role: "system", Content: "previous summary", CompactFacts: &model.CompactFacts{Files: []string{"ledger.go"}}}, {Role: "user", Content: "original goal"}}
+	for range 200 {
+		msgs = append(msgs, model.Message{Role: "tool", Content: strings.Repeat("界", 4000)})
+	}
+	msgs = append(msgs, model.Message{Role: "assistant", Content: "most recent"})
+	got := formatTranscript(prepareCompactOlder(msgs))
+	if len(got) > 128*1024 || !utf8.ValidString(got) {
+		t.Fatalf("invalid transcript: %d bytes", len(got))
+	}
+	for _, want := range []string{"previous summary", "ledger.go", "original goal", "most recent"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
 }

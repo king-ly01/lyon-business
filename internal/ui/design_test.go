@@ -6,7 +6,7 @@ import (
 )
 
 func TestDesign(t *testing.T) {
-	for _, w := range []int{20, 24, 40, 56, 75, 76, 96, 120} {
+	for _, w := range []int{20, 24, 40, 56, 75, 76, 96, 120, 160, 240} {
 		for _, theme := range []string{"edge", "sigil"} {
 			b := RenderBanner(BannerInfo{Width: w, Theme: theme, Configured: true, Workspace: strings.Repeat("中文", 50)}, false)
 			if w == 40 || w == 76 {
@@ -17,7 +17,8 @@ func TestDesign(t *testing.T) {
 				h, n = 4, 40
 			}
 			if w >= 76 {
-				h, n = 10, 76
+				// A wide banner spans the grid minus a margin column each side.
+				h, n = 10, w-2
 				if theme == "sigil" {
 					h = 9
 				}

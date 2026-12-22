@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/i18n"
 	"github.com/king-ly01/lyonex/internal/model"
 	"github.com/king-ly01/lyonex/internal/tools"
 	"github.com/king-ly01/lyonex/internal/ui"
@@ -93,16 +94,27 @@ func (a *app) cmdMemory(cmd, arg string) error {
 }
 
 func (a *app) cmdFork(title string) error {
-	wasReadOnly := a.isAttachedClient() || (a.engine != nil && a.engine.ReadOnlyHistory)
-	msgs := a.engine.Messages
-	if wasReadOnly && a.store != nil && strings.TrimSpace(a.engine.SessionID) != "" {
+	// A running turn keeps appending to the engine, so a busy fork copies the
+	// saved history instead of racing it; the fork is created and filled
+	// before the turn is parked, so a failure leaves the session as it was.
+	busy := a.isTurnActive()
+	detached := busy || a.isAttachedClient() || (a.engine != nil && a.engine.ReadOnlyHistory)
+	var msgs []model.Message
+	if detached {
+		// The live turn owns engine.Messages here, so it is never read; the
+		// store is the only source, and without one there is nothing to copy.
+		if a.store == nil || strings.TrimSpace(a.engine.SessionID) == "" {
+			return errors.New("fork: session history is unavailable while the current turn is running")
+		}
 		loaded, err := a.store.LoadMessages(a.engine.SessionID)
 		if err != nil {
 			return err
 		}
 		msgs = loaded
+	} else {
+		msgs = a.engine.Messages
 	}
-	meta, err := a.store.Create(a.workspace, a.engine.CurrentModel(), title)
+	meta, err := a.store.Create(a.workspace, a.effectiveModel(), title)
 	if err != nil {
 		return err
 	}
@@ -110,13 +122,18 @@ func (a *app) cmdFork(title string) error {
 	if err != nil {
 		return err
 	}
+	parked := false
+	if busy {
+		parked = a.parkActiveTurnForSwitch()
+	}
 	a.leaveSessionSharing()
 	a.engine.SessionID = meta.ID
 	a.engine.Messages = cloneMessages(msgs)
 	a.engine.Todos = tools.RestoreTodos(msgs)
 	a.engine.StoreRevision = rev
 	a.engine.ReadOnlyHistory = false
-	if wasReadOnly {
+	if detached {
+		// Undo and redo refer to the source session's turns and usage.
 		a.undoStack, a.redoStack = nil, nil
 		a.engine.TotalUsage = model.Usage{}
 	}
@@ -126,7 +143,13 @@ func (a *app) cmdFork(title string) error {
 	if a.tasks != nil {
 		a.tasks.SetSession(meta.ID)
 	}
-	fmt.Fprintf(a.stdout, "Forked session: %s\n", meta.ID)
+	if parked {
+		a.clearScreen()
+	}
+	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_forked", meta.ID))
+	if parked {
+		renderSessionReplay(a.stdout, a.lang, msgs, a.term.Color())
+	}
 	a.joinSessionSharing()
 	return nil
 }

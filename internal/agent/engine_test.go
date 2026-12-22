@@ -822,18 +822,32 @@ func TestRunTurnMaxTurnToolCalls(t *testing.T) {
 
 func TestRunTurnContextCancellation(t *testing.T) {
 	isolateAgentTest(t)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	ws := t.TempDir()
+	st, err := store.Open()
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	meta, err := st.Create(ws, "mock-model", "cancel-session")
+	if err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	fs := newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ []byte) {
 		cancel()
 		<-r.Context().Done()
-	})
+	}, respondChat("done", "", nil, model.Usage{}))
 	e := &Engine{
-		Client:   fs.client(),
-		Registry: tools.NewRegistry(),
-		Model:    "mock-model",
-		Lang:     "en",
+		Client:    fs.client(),
+		Registry:  tools.NewRegistry(),
+		Model:     "mock-model",
+		Lang:      "en",
+		Store:     st,
+		SessionID: meta.ID,
+		Workspace: ws,
 	}
 
 	res, err := e.RunTurn(ctx, "cancel me", Hooks{})
@@ -842,6 +856,60 @@ func TestRunTurnContextCancellation(t *testing.T) {
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+	// Nothing of the model arrived, so the prompt stays with the marker saying why
+	// the turn stopped: exactly two messages, in memory and in the store.
+	want := []model.Message{
+		{Role: "user", Content: "cancel me"},
+		{Role: "assistant", Content: "[已取消]", LyonInterruption: "cancelled"},
+	}
+	if !reflect.DeepEqual(e.Messages, want) {
+		t.Fatalf("history = %+v, want %+v", e.Messages, want)
+	}
+	saved, err := st.LoadMessages(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(saved, want) {
+		t.Fatalf("stored = %+v, want %+v", saved, want)
+	}
+	// A reopened session shows the model the prompt and the marker as the turn it
+	// is; the metadata stays home like every other `lyon_*` field.
+	reopened := &Engine{Client: fs.client(), Registry: tools.NewRegistry(), Model: "mock-model", Lang: "en", Store: st, SessionID: meta.ID, Workspace: ws}
+	if reopened.Messages, err = st.LoadMessages(meta.ID); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = reopened.RunTurn(context.Background(), "and now", Hooks{}); err != nil || res == nil {
+		t.Fatalf("reopened turn: %v", err)
+	}
+	var req struct{ Messages []model.Message }
+	if err := json.Unmarshal(fs.requestBody(1), &req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Messages) != 4 || req.Messages[0].Role != "system" || req.Messages[1].Content != "cancel me" ||
+		req.Messages[2].Role != "assistant" || req.Messages[2].Content != "[已取消]" || req.Messages[3].Content != "and now" {
+		t.Fatalf("reopened request: %+v", req.Messages)
+	}
+	if body := string(fs.requestBody(1)); strings.Contains(body, "lyon_interruption") {
+		t.Fatalf("interruption metadata leaked upstream: %s", body)
+	}
+	// A prompt cancelled before any reply keeps its marker after an earlier reply too.
+	earlier := []model.Message{{Role: "user", Content: "earlier"}, {Role: "assistant", Content: "reply"}}
+	lateCtx, lateCancel := context.WithCancel(context.Background())
+	defer lateCancel()
+	late := &Engine{
+		Client:   newFakeServer(t, func(w http.ResponseWriter, r *http.Request, _ []byte) { lateCancel(); <-r.Context().Done() }).client(),
+		Registry: tools.NewRegistry(),
+		Model:    "mock-model",
+		Lang:     "en",
+		Messages: append([]model.Message(nil), earlier...),
+	}
+	if _, err := late.RunTurn(lateCtx, "cancel me again", Hooks{}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if len(late.Messages) != 4 || late.Messages[2].Content != "cancel me again" ||
+		late.Messages[3].Role != "assistant" || late.Messages[3].Content != "[已取消]" || late.Messages[3].LyonInterruption != "cancelled" {
+		t.Fatalf("history after a cancelled prompt: %+v", late.Messages)
 	}
 }
 

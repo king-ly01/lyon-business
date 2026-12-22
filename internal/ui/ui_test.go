@@ -40,7 +40,7 @@ func assertNoForbiddenSeqs(t *testing.T, out string) {
 
 func TestRenderBanner(t *testing.T) {
 	info := BannerInfo{
-		Version:    "0.15.0",
+		Version:    "0.15.1",
 		Provider:   "demo-provider",
 		Model:      "demo-model",
 		API:        "chat",
@@ -57,7 +57,7 @@ func TestRenderBanner(t *testing.T) {
 		t.Fatalf("plain banner must not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Lyonex 0.15.0 · Go",
+		"Lyonex 0.15.1 · Go",
 		"╱╱",
 		"demo-provider",
 		"demo-model",
@@ -79,7 +79,7 @@ func TestRenderBanner(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("colored banner should contain ANSI color codes")
 	}
-	for _, want := range []string{"Lyonex 0.15.0 · Go", "EDGE", "╱", "/workspace/sample"} {
+	for _, want := range []string{"Lyonex 0.15.1 · Go", "EDGE", "╱", "/workspace/sample"} {
 		if !strings.Contains(colored, want) {
 			t.Errorf("colored banner missing %q:\n%s", want, colored)
 		}
@@ -88,14 +88,38 @@ func TestRenderBanner(t *testing.T) {
 
 	configured := BannerInfo{Lang: "en", Configured: true}
 	out := RenderBanner(configured, false)
-	if !strings.Contains(out, "Lyonex 0.15.0 · Go") {
+	if !strings.Contains(out, "Lyonex 0.15.1 · Go") {
 		t.Errorf("default version missing: %s", out)
 	}
 	if strings.Contains(out, "No model configured yet") {
 		t.Errorf("configured banner should not show no-model hint: %s", out)
 	}
-	jaBanner := RenderBanner(BannerInfo{Lang: "ja", Configured: true}, false)
-	if strings.Contains(jaBanner, "选择模型") || !strings.Contains(jaBanner, "Select model") {
+	// Every locale names the two commands in its own language; the keys
+	// themselves stay literal.
+	for lang, hint := range map[string][2]string{
+		"zh-CN": {"选择模型", "恢复会话"}, "zh-TW": {"選擇模型", "恢復工作階段"}, "en": {"Select model", "Resume"},
+		"ja": {"モデルを選択", "セッションを再開"}, "ko": {"모델 선택", "세션 복원"},
+		"es": {"seleccionar modelo", "reanudar sesión"}, "fr": {"choisir un modèle", "reprendre la session"},
+		"de": {"Modell wählen", "Sitzung fortsetzen"}, "pt": {"selecionar um modelo", "retomar sessão"},
+		"ru": {"выбрать модель", "возобновить сеанс"}, "ar": {"اختر نموذجًا", "استئناف الجلسة"},
+		"hi": {"मॉडल चुनें", "सत्र फिर शुरू करें"},
+	} {
+		banner := RenderBanner(BannerInfo{Lang: lang, Configured: true}, false)
+		if !strings.Contains(banner, "/model") || !strings.Contains(banner, "/resume") {
+			t.Errorf("%s banner must keep the literal command keys: %s", lang, banner)
+		}
+		for _, want := range hint {
+			if !strings.Contains(banner, want) {
+				t.Errorf("%s banner missing native hint %q: %s", lang, want, banner)
+			}
+		}
+		for _, line := range strings.Split(banner, "\n") {
+			if cells(line) > 78 {
+				t.Errorf("%s banner line exceeds the default grid: %q", lang, line)
+			}
+		}
+	}
+	if jaBanner := RenderBanner(BannerInfo{Lang: "ja", Configured: true}, false); strings.Contains(jaBanner, "选择模型") {
 		t.Errorf("non-Chinese banner should not hardcode Chinese hint: %s", jaBanner)
 	}
 	twBanner := RenderBanner(BannerInfo{Lang: "zh-TW", Configured: true}, false)

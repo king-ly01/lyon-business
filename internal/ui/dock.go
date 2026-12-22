@@ -47,8 +47,28 @@ type promptDock struct {
 	t      *Terminal
 	lang   string
 	inline *RenderState
+	cols   int
 	rows   int
 	lines  []string
+}
+
+// Repaint clears the alternate screen, runs draw with the cursor at the top of
+// the content region and marks where draw ended as the output position the
+// dock resumes from. An inline terminal owns its scrollback and reports false.
+func (t *Terminal) Repaint(draw func()) bool {
+	if !t.FullScreen() {
+		return false
+	}
+	_, rows := t.Size()
+	t.stateMu.Lock()
+	if t.screenRows != 0 {
+		t.screenRows = rows
+	}
+	t.stateMu.Unlock()
+	_ = t.writeString("\x1b[r\x1b[H\x1b[2J" + contentRegion(rows-dockRows))
+	draw()
+	_ = t.writeString(savePos)
+	return true
 }
 
 func dockText(s string) string {
@@ -174,7 +194,9 @@ func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel,
 	}
 
 	var b strings.Builder
-	changed := d.rows != rows || len(d.lines) != len(lines)
+	// Either dimension redraws every row: the rows moved, or the lines were
+	// padded for a width that is no longer there.
+	changed := d.cols != cols || d.rows != rows || len(d.lines) != len(lines)
 	if changed {
 		// Recover the output position *before* growing the dock. Saving it
 		// on every keystroke would instead save the editing cursor.
@@ -199,7 +221,7 @@ func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel,
 		}
 	}
 	fmt.Fprintf(&b, "\x1b[%d;%dH", rows-1, col+1)
-	d.rows, d.lines = rows, lines
+	d.cols, d.rows, d.lines = cols, rows, lines
 	return t.writeString(b.String())
 }
 
@@ -217,13 +239,13 @@ func (d *promptDock) clear() error {
 	active := d.t.screenRows != 0
 	d.t.stateMu.Unlock()
 	if !active {
-		d.rows, d.lines = 0, nil
+		d.cols, d.rows, d.lines = 0, 0, nil
 		return nil
 	}
 	var b strings.Builder
 	d.erase(&b, rows)
 	b.WriteString(contentRegion(rows - dockRows))
 	b.WriteString(restorePos)
-	d.rows, d.lines = 0, nil
+	d.cols, d.rows, d.lines = 0, 0, nil
 	return d.t.writeString(b.String())
 }

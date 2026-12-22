@@ -267,15 +267,34 @@ func (d *keyDecoder) readKey() (KeyEvent, error) {
 }
 
 func (d *keyDecoder) readKeyContext(ctx context.Context) (KeyEvent, error) {
+	ke, _, err := d.readKeyWaitContext(ctx, 0)
+	return ke, err
+}
+
+// readKeyWaitContext reads one key, waiting at most timeout for its first byte
+// when timeout is positive. A wait that ran out reports no key and consumed
+// nothing, so the caller may look at something else and read again; the bytes
+// after a first one keep the decoder's own short timeouts.
+func (d *keyDecoder) readKeyWaitContext(ctx context.Context, timeout time.Duration) (KeyEvent, bool, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	b, ok, err := d.readByteContext(ctx, 0, false)
+	b, ok, err := d.readByteContext(ctx, timeout, timeout > 0)
 	if err != nil {
-		return KeyEvent{}, err
+		return KeyEvent{}, false, err
 	}
 	if !ok {
-		return KeyEvent{}, io.EOF
+		if timeout > 0 {
+			return KeyEvent{}, true, nil
+		}
+		return KeyEvent{}, false, io.EOF
 	}
+	ke, err := d.decodeKey(b)
+	return ke, false, err
+}
+
+// decodeKey decodes the key that begins with b, reading the rest of a longer
+// sequence with short timeouts so a lone escape or a cut sequence still ends.
+func (d *keyDecoder) decodeKey(b byte) (KeyEvent, error) {
 	switch b {
 	case 0x03:
 		return KeyEvent{Kind: KeyCtrlC}, nil
@@ -653,6 +672,7 @@ type Terminal struct {
 	rawMu          sync.Mutex
 	rawDepth       int
 	rawState       *RawTerminal
+	resizeHook     func()
 }
 
 func NewTerminal(in io.Reader, out io.Writer, inFD, outFD uintptr) *Terminal {
@@ -890,6 +910,75 @@ func (t *Terminal) ReadKeyContext(ctx context.Context) (KeyEvent, error) {
 		t.dec = newKeyDecoder(t.in)
 	}
 	return t.dec.readKeyContext(ctx)
+}
+
+// ReadKeyContextWait reads the next key event, waiting at most timeout for it to
+// begin arriving; idle then reports that nothing was read. The decoder keeps
+// every byte, so the caller can poll between waits without losing input.
+func (t *Terminal) ReadKeyContextWait(ctx context.Context, timeout time.Duration) (KeyEvent, error, bool) {
+	if t.dec == nil {
+		t.dec = newKeyDecoder(t.in)
+	}
+	ke, idle, err := t.dec.readKeyWaitContext(ctx, timeout)
+	return ke, err, idle
+}
+
+// HoldRaw keeps the input in raw mode until the returned function runs, so a
+// reader outside a prompt, such as one watching for commands during a task,
+// sees keys as they are typed. Nested holds share one mode switch.
+func (t *Terminal) HoldRaw() (restore func()) {
+	return t.beginInteractive()
+}
+
+// Echo writes text the terminal would not echo itself while it is in raw
+// mode, such as keys typed during a running task on an inline terminal.
+func (t *Terminal) Echo(text string) error {
+	if text == "" {
+		return nil
+	}
+	return t.writeString(text)
+}
+
+// UnreadKeys puts text back in front of whatever the user types next, so the
+// next prompt reads it as if it had just been typed. Only the key reader that
+// stopped may call it.
+func (t *Terminal) UnreadKeys(text string) {
+	if text == "" || t.dec == nil {
+		return
+	}
+	t.dec.mu.Lock()
+	t.dec.pending = append([]byte(text), t.dec.pending...)
+	t.dec.mu.Unlock()
+}
+
+// CanReadKeys reports whether keys arrive as they are typed: an interactive
+// terminal on a real input stream, as opposed to a piped script.
+func (t *Terminal) CanReadKeys() bool {
+	return t.isInteractive() && !isBufferedInput(t.in)
+}
+
+// SetResizeHook registers resize to run whenever a prompt notices the grid
+// changed, before it draws itself again.
+func (t *Terminal) SetResizeHook(resize func()) {
+	t.stateMu.Lock()
+	t.resizeHook = resize
+	t.stateMu.Unlock()
+}
+
+func (t *Terminal) resized() {
+	t.stateMu.Lock()
+	hook := t.resizeHook
+	t.stateMu.Unlock()
+	if hook != nil {
+		hook()
+	}
+}
+
+// SetSize sets the grid a terminal without a real output FD reports, for tests.
+func (t *Terminal) SetSize(cols, rows int) {
+	t.stateMu.Lock()
+	t.cols, t.rows = cols, rows
+	t.stateMu.Unlock()
 }
 
 func (t *Terminal) bufferedReader() *bufio.Reader {

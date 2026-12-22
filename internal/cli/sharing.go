@@ -226,14 +226,23 @@ func (a *app) syncEngineUsage(target model.Usage) {
 }
 
 func (a *app) persistSessionUsage() {
-	if a == nil || a.store == nil || a.engine == nil || a.isAttachedClient() || a.engine.ReadOnlyHistory {
+	if a == nil {
 		return
 	}
-	sessionID := strings.TrimSpace(a.engine.SessionID)
+	a.persistUsage(a.engine, a.isAttachedClient())
+}
+
+// persistUsage records the usage a turn accumulated on eng under that engine's
+// own session, however the session that replaced it looks now.
+func (a *app) persistUsage(eng *agent.Engine, attached bool) {
+	if a == nil || a.store == nil || eng == nil || attached || eng.ReadOnlyHistory {
+		return
+	}
+	sessionID := strings.TrimSpace(eng.SessionID)
 	if sessionID == "" {
 		return
 	}
-	u := a.engine.SnapshotUsage()
+	u := eng.SnapshotUsage()
 	if u.PromptTokens == 0 && u.CompletionTokens == 0 && u.TotalTokens == 0 {
 		return
 	}
@@ -547,9 +556,10 @@ func (a *app) executeCompact(ctx context.Context, actor string) (int, int, error
 	if a.engine.ReadOnlyHistory {
 		return 0, 0, agent.ErrReadOnlySession
 	}
-	a.engineOpMu.Lock()
-	before, after, err := a.engine.Compact(ctx)
-	a.engineOpMu.Unlock()
+	eng := a.engine
+	eng.LockOps()
+	before, after, err := eng.Compact(ctx)
+	eng.UnlockOps()
 	if err == nil {
 		a.persistSessionUsage()
 	}
@@ -692,9 +702,15 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		})
 	}
 
+	// The turn keeps its own engine, host and attachment for its whole life:
+	// a session switch while it runs replaces a.engine and a.shareHost for the
+	// next session, and this turn must finish on what it started with.
+	eng := a.engine
+	host := a.shareHost
+	attached := a.isAttachedClient()
 	signals := a.signals
-	beforeMsgs := cloneMessages(a.engine.Messages)
-	msgCount := len(a.engine.Messages)
+	beforeMsgs := cloneMessages(eng.Messages)
+	msgCount := len(eng.Messages)
 	tracker := turnFiles{workspace: a.workspace, before: make(map[string]fileState)}
 	sp := newLiveStreamPrinter(a.term, a.lang, a.showThinkingEnabled)
 	anyText := false
@@ -704,14 +720,16 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	var cancelBroadcastOnce sync.Once
 	cancelTurn := func() {
 		cancel()
-		if a.shareHost != nil {
+		if host != nil {
 			cancelBroadcastOnce.Do(func() {
-				a.shareHost.BroadcastCancel("host")
+				host.BroadcastCancel("host")
 			})
 		}
 	}
 	turnSeq, turnDone := a.beginActiveTurn(cancelTurn)
-	defer a.endActiveTurn(turnSeq, turnDone)
+	a.activeTurnMu.Lock()
+	parked := a.activePark
+	a.activeTurnMu.Unlock()
 	if req.Local && req.Actor == "host" && a.term.TTY() {
 		turnCtx = agent.WithLocalTurn(turnCtx, func() bool {
 			a.activeTurnMu.Lock()
@@ -725,7 +743,6 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		thinking, activityFormat = "thinking", "agents %d · tools %d"
 	}
 	a.term.ShowActivity(thinking)
-	defer a.term.ShowActivity("")
 
 	var activityMu sync.Mutex
 	activeTools := make(map[string]string)
@@ -739,7 +756,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 				if name == "shell" {
 					detail = preview.Command
 				}
-				if c := a.engine.CurrentClient(); c != nil && c.APIKey != "" {
+				if c := eng.CurrentClient(); c != nil && c.APIKey != "" {
 					detail = strings.ReplaceAll(detail, c.APIKey, "***")
 				}
 				label += " " + activityText(detail)
@@ -754,7 +771,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	}
 	var agents []*activity
 	completed, failed := 0, 0
-	scheduler := a.engine.DelegateScheduler()
+	scheduler := eng.DelegateScheduler()
 	showActivity := func() {
 		if a.isTurnSuppressed(turnSeq) {
 			return
@@ -807,11 +824,10 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 		}
 	}()
-	defer func() { close(stopClock); <-clockDone }()
 
 	hooks := agent.Hooks{
 		OnAgentStart: func(title string) (agent.Hooks, func(bool)) {
-			if c := a.engine.CurrentClient(); c != nil && c.APIKey != "" {
+			if c := eng.CurrentClient(); c != nil && c.APIKey != "" {
 				title = strings.ReplaceAll(title, c.APIKey, "***")
 			}
 			item := &activity{title: activityText(title), started: time.Now(), tools: make(map[string]string)}
@@ -868,7 +884,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 			delete(activeTools, result.CallID)
 			if result.Name == "update_tasks" && result.Status == agent.ToolSucceeded {
-				_, _, progress := a.taskProgress()
+				_, _, progress := a.taskProgressOf(eng)
 				a.term.SetTaskProgress(progress)
 			}
 			showActivity()
@@ -878,8 +894,8 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 				return
 			}
 			sp.OnThinkingDelta(delta)
-			if a.shareHost != nil && delta != "" {
-				a.shareHost.Broadcast(sharing.Event{Type: sharing.EventThinkingDelta, Delta: delta})
+			if host != nil && delta != "" {
+				host.Broadcast(sharing.Event{Type: sharing.EventThinkingDelta, Delta: delta})
 			}
 		},
 		OnThinkingDone: func(totalChars int, elapsed time.Duration) {
@@ -888,8 +904,8 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 			sp.OnThinkingDone(totalChars, elapsed)
 			needsTrailingNewline = false
-			if a.shareHost != nil {
-				a.shareHost.Broadcast(sharing.Event{
+			if host != nil {
+				host.Broadcast(sharing.Event{
 					Type:       sharing.EventThinkingDone,
 					TotalChars: totalChars,
 					ElapsedMS:  elapsed.Milliseconds(),
@@ -903,8 +919,8 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			sp.OnTextDelta(delta)
 			anyText = true
 			needsTrailingNewline = !strings.HasSuffix(delta, "\n")
-			if a.shareHost != nil {
-				a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: delta})
+			if host != nil {
+				host.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: delta})
 			}
 		},
 		OnToolStart: func(name string, args json.RawMessage) {
@@ -912,11 +928,11 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 				return
 			}
 			tracker.capture(name, args)
-			display := a.toolDisplay(string(args))
+			display := a.toolDisplayOf(eng, string(args))
 			sp.OnToolStart(name, display)
 			needsTrailingNewline = false
-			if a.shareHost != nil {
-				a.shareHost.Broadcast(sharing.Event{
+			if host != nil {
+				host.Broadcast(sharing.Event{
 					Type:     sharing.EventToolStart,
 					ToolName: name,
 					ToolArgs: display,
@@ -927,10 +943,10 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			if a.isTurnSuppressed(turnSeq) {
 				return
 			}
-			output, err = a.toolDisplay(output), a.toolDisplayError(err)
+			output, err = a.toolDisplayOf(eng, output), a.toolDisplayError(err)
 			sp.OnToolEnd(name, output, err)
 			needsTrailingNewline = false
-			if a.shareHost != nil {
+			if host != nil {
 				ev := sharing.Event{
 					Type:       sharing.EventToolEnd,
 					ToolName:   name,
@@ -940,7 +956,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 				if err != nil {
 					ev.Error = err.Error()
 				}
-				a.shareHost.Broadcast(ev)
+				host.Broadcast(ev)
 			}
 		},
 		OnUsage: func(u model.Usage) {
@@ -951,79 +967,119 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			if u.PromptTokens > 0 || u.CompletionTokens > 0 || u.TotalTokens > 0 {
 				needsTrailingNewline = false
 			}
-			if a.shareHost != nil {
+			if host != nil {
 				uc := u
-				a.shareHost.Broadcast(sharing.Event{Type: sharing.EventUsage, Usage: &uc})
+				host.Broadcast(sharing.Event{Type: sharing.EventUsage, Usage: &uc})
 			}
 		},
 	}
 
 	signals.setCancel(cancelTurn)
-	a.engineOpMu.Lock()
-	res, turnErr := a.engine.RunTurn(turnCtx, req.Prompt, hooks)
-	a.engineOpMu.Unlock()
-	a.persistSessionUsage()
-	turnCancelled := turnCtx.Err() == context.Canceled
-	suppressed := a.isTurnSuppressed(turnSeq)
-	signals.clearCancel()
-	cancel()
+	type runOutcome struct {
+		res *agent.TurnResult
+		err error
+	}
+	outcome := make(chan runOutcome, 1)
+	go func() {
+		// The lock belongs to this engine, so a turn parked in the background
+		// never blocks the engine of the session that replaced it.
+		eng.LockOps()
+		res, err := eng.RunTurn(turnCtx, req.Prompt, hooks)
+		eng.UnlockOps()
+		outcome <- runOutcome{res: res, err: err}
+	}()
+	stopKeys := a.watchBusyInput(turnCtx, cancelTurn)
 
-	if suppressed {
-		if needsTrailingNewline {
+	// finish runs once, on the goroutine that sees the outcome: the
+	// interactive goroutine when the turn ended, or the turn's own goroutine
+	// when a busy command parked it behind another session.
+	finish := func(out runOutcome) {
+		res, turnErr := out.res, out.err
+		suppressed := a.isTurnSuppressed(turnSeq)
+		a.persistUsage(eng, attached)
+		turnCancelled := turnCtx.Err() == context.Canceled
+		if !suppressed {
+			signals.clearCancel()
+		}
+		cancel()
+		close(stopClock)
+		<-clockDone
+		defer a.endActiveTurn(turnSeq, turnDone)
+		if suppressed {
+			// Nothing of the foreground is touched: the session that replaced
+			// this turn owns the activity row, the undo stack, the cancel
+			// signal and the stream printer by now.
+			if host != nil {
+				host.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: i18n.T(a.lang, "cancelled")})
+			}
+			return
+		}
+		defer a.term.ShowActivity("")
+		// A model chosen during the turn, however it ended, applies to the
+		// next message; the engine is idle from here on.
+		defer a.applyPendingModel()
+
+		changes := tracker.changes(a.stderr)
+		if turnErr == nil || len(eng.Messages) > msgCount || len(changes) > 0 {
+			a.undoStack = append(a.undoStack, undoRecord{before: beforeMsgs, after: cloneMessages(eng.Messages), files: changes})
+			a.redoStack = nil
+		}
+		if signals.isTerminated() {
+			if host != nil {
+				host.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: i18n.T(a.lang, "cancelled")})
+			}
+			return
+		}
+		if turnErr != nil {
+			sp.sp.Flush()
+			var errText string
+			var quotaErr *model.QuotaError
+			switch {
+			case errors.As(turnErr, &quotaErr):
+				errText = quotaErr.Error()
+			case turnCancelled || errors.Is(turnErr, context.Canceled):
+				errText = i18n.T(a.lang, "cancelled")
+			default:
+				errText = turnErr.Error()
+			}
+			fmt.Fprintln(a.stdout, errText)
+			if host != nil {
+				host.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: errText})
+			}
+			return
+		}
+		if !anyText && res != nil && strings.TrimSpace(res.Response) != "" {
+			sp.OnTextDelta(res.Response + "\n")
+			if host != nil {
+				host.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: res.Response + "\n"})
+			}
+		} else if needsTrailingNewline {
 			sp.OnTextDelta("\n")
+			if host != nil {
+				host.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: "\n"})
+			}
 		}
-		if a.shareHost != nil {
-			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: i18n.T(a.lang, "cancelled")})
-		}
-		return
-	}
-
-	changes := tracker.changes(a.stderr)
-	if turnErr == nil || len(a.engine.Messages) > msgCount || len(changes) > 0 {
-		a.undoStack = append(a.undoStack, undoRecord{before: beforeMsgs, after: cloneMessages(a.engine.Messages), files: changes})
-		a.redoStack = nil
-	}
-	if signals.isTerminated() {
-		if a.shareHost != nil {
-			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: i18n.T(a.lang, "cancelled")})
-		}
-		return
-	}
-	if turnErr != nil {
-		sp.sp.Flush()
-		var errText string
-		var quotaErr *model.QuotaError
-		switch {
-		case errors.As(turnErr, &quotaErr):
-			errText = quotaErr.Error()
-		case turnCancelled || errors.Is(turnErr, context.Canceled):
-			errText = i18n.T(a.lang, "cancelled")
-		default:
-			errText = turnErr.Error()
-		}
-		fmt.Fprintln(a.stdout, errText)
-		if a.shareHost != nil {
-			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: errText})
-		}
-		return
-	}
-	if !anyText && res != nil && strings.TrimSpace(res.Response) != "" {
-		sp.OnTextDelta(res.Response + "\n")
-		if a.shareHost != nil {
-			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: res.Response + "\n"})
-		}
-	} else if needsTrailingNewline {
-		sp.OnTextDelta("\n")
-		if a.shareHost != nil {
-			a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTextDelta, Delta: "\n"})
+		a.bgTurnsMu.Lock()
+		background := len(a.bgTurns)
+		a.bgTurnsMu.Unlock()
+		sp.sp.Finish(background)
+		if host != nil {
+			host.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor})
 		}
 	}
-	a.bgTurnsMu.Lock()
-	background := len(a.bgTurns)
-	a.bgTurnsMu.Unlock()
-	sp.sp.Finish(background)
-	if a.shareHost != nil {
-		a.shareHost.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor})
+	stopKeysOnce := sync.OnceFunc(func() {
+		a.term.UnreadKeys(stopKeys())
+	})
+	select {
+	case out := <-outcome:
+		stopKeysOnce()
+		finish(out)
+	case <-parked:
+		// A busy /new, /resume or /fork moved this turn to the background:
+		// the interactive loop continues at once while the turn finishes on
+		// its own goroutine, touching nothing of the session that replaced it.
+		stopKeysOnce()
+		go func() { finish(<-outcome) }()
 	}
 }
 
@@ -1035,6 +1091,11 @@ func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permis
 	var localPrompt func(context.Context) (int, error)
 	if a.term != nil && a.term.TTY() {
 		localPrompt = func(appCtx context.Context) (int, error) {
+			release, ok := a.turnInput(appCtx)
+			if !ok {
+				return 2, nil
+			}
+			defer release()
 			return a.localApproval(appCtx, toolName, cap, args)
 		}
 	}
@@ -1082,6 +1143,11 @@ func (a *app) sharedAskQuestion(ctx context.Context, req tools.QuestionRequest) 
 	var localPrompt func(context.Context) (tools.QuestionResponse, error)
 	if a.term != nil && a.term.TTY() {
 		localPrompt = func(qCtx context.Context) (tools.QuestionResponse, error) {
+			release, ok := a.turnInput(qCtx)
+			if !ok {
+				return tools.QuestionResponse{}, context.Canceled
+			}
+			defer release()
 			return a.term.AskQuestionContext(qCtx, req, a.lang)
 		}
 	}

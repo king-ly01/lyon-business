@@ -81,6 +81,13 @@ func WithLocalTurn(ctx context.Context, active func() bool) context.Context {
 	return context.WithValue(ctx, localTurnKey{}, active)
 }
 
+// LocalTurnActive reports whether the turn in ctx still owns the local
+// terminal. A turn without a local marker (headless or shared) always does.
+func LocalTurnActive(ctx context.Context) bool {
+	active, ok := ctx.Value(localTurnKey{}).(func() bool)
+	return !ok || active == nil || active()
+}
+
 func CanApproveUnsandboxed(ctx context.Context) bool {
 	review, ok := ctx.Value(shellPromptKey{}).(shellReview)
 	return ok && ctx.Err() == nil && review.active()
@@ -193,6 +200,11 @@ type Engine struct {
 	AutoCompactTokens    int
 	CompactTimeout       time.Duration
 
+	// opMu serializes RunTurn and Compact on this engine only. A parked turn
+	// keeps its own engine, so its lock never holds back the session that
+	// replaced it.
+	opMu sync.Mutex
+
 	// modelMu guards live changes to Client, Model and ReasoningEffort.
 	modelMu       sync.RWMutex
 	extraDirsMu   sync.RWMutex
@@ -206,6 +218,14 @@ var ErrReadOnlySession = errors.New("attached terminal cannot modify shared sess
 
 // errModelClientNotConfigured is returned by RunTurn when no client is set.
 var errModelClientNotConfigured = errors.New("model client is not configured")
+
+// LockOps takes the engine's whole-operation lock shared by RunTurn and
+// Compact. It belongs to this engine, so a turn parked in the background never
+// blocks a replacement session's engine.
+func (e *Engine) LockOps() { e.opMu.Lock() }
+
+// UnlockOps releases the lock taken by LockOps.
+func (e *Engine) UnlockOps() { e.opMu.Unlock() }
 
 // SetModel switches the model used for every later request of this engine.
 func (e *Engine) SetModel(name string) {
@@ -579,10 +599,10 @@ func (e *Engine) SnapshotUsage() model.Usage {
 }
 
 func (e *Engine) buildRequestMessages() []model.Message {
-	return e.buildTurnMessages("", "")
+	return e.buildTurnMessages("")
 }
 
-func (e *Engine) buildTurnMessages(guidance, notes string) []model.Message {
+func (e *Engine) buildTurnMessages(guidance string) []model.Message {
 	sysKey := fmt.Sprintf("%s|%s|%s|%d", e.SessionID, e.Workspace, e.Lang, len(e.Skills))
 	e.usageMu.Lock()
 	systemPrompt := e.sessionSysPrompt
@@ -680,9 +700,6 @@ func (e *Engine) buildTurnMessages(guidance, notes string) []model.Message {
 				reqMsgs[pos].Content = text
 			}
 		}
-	}
-	if notes != "" {
-		reqMsgs = withWorkspaceNotes(reqMsgs, notes)
 	}
 	for i, m := range reqMsgs {
 		if m.OutputMetadata == "" {
@@ -1203,7 +1220,22 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	if err := e.appendMessage(model.Message{Role: "user", Content: userInput}); err != nil {
 		return nil, err
 	}
-	notes := e.workspaceNotes(userInput)
+	// The prompt is persisted from here on. A turn cancelled before any reply leaves
+	// it with a marker saying why the turn stopped, so a reopened session keeps the
+	// request it never saw answered; the marker goes only after a tail that is still
+	// the prompt alone, and never over the cancellation itself.
+	userIdx := len(e.Messages) - 1
+	defer func() {
+		if !errors.Is(turnErr, context.Canceled) || len(e.Messages) != userIdx+1 {
+			return
+		}
+		_ = e.appendMessage(model.Message{Role: "assistant", Content: "[已取消]", LyonInterruption: "cancelled"})
+	}()
+	// The workspace notes are a record of the user's explicit facts, written for
+	// the user to read; nothing of them is built into the request.
+	if len(explicitFacts(userInput)) > 0 {
+		_ = e.workspaceNotes(userInput)
+	}
 	var turnRules, compactLedger string
 	if e.PlanOnly {
 		turnRules = "\nPlan only. Do not modify the workspace or execute shell commands."
@@ -1259,7 +1291,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			reminder = ledger.guidance(toolCallsUsed)
 		}
 		req := model.ChatRequest{
-			Messages:        e.buildTurnMessages(turnRules+guidance, notes),
+			Messages:        e.buildTurnMessages(turnRules + guidance),
 			SessionID:       e.cacheScope(),
 			ReasoningEffort: e.CurrentReasoningEffort(),
 		}

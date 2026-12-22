@@ -353,7 +353,7 @@ func TestV030AutoCompactTokenBudgetAndFallbackE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.AppendMessage(id, model.Message{Role: "user", Content: strings.Repeat("界", 148_000)}); err != nil {
+	if err := st.AppendMessage(id, model.Message{Role: "user", Content: strings.Repeat("界", 17_000)}); err != nil {
 		t.Fatal(err)
 	}
 	recent := read("recent", 13_000)
@@ -1151,7 +1151,7 @@ func TestV030AutoCompactionE2E(t *testing.T) {
 	n := len(names)
 	output := map[string]string{}
 	for _, name := range names {
-		text := name + strings.Repeat("界", 23_000)
+		text := name + strings.Repeat("界", 7_600)
 		writeConfigFile(t, filepath.Join(ws, name+".txt"), text)
 		output[name] = "1: " + text + "\n"
 	}
@@ -1378,7 +1378,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.15.0"},
+		"clientInfo": map[string]any{"name": "lyonex", "version": "0.15.1"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{

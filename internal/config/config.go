@@ -615,6 +615,27 @@ func LoadLanguage() string {
 	return i18n.NormalizeLang(string(data))
 }
 
+// LangEnvVar names the environment variable that overrides the persisted
+// language for a single run.
+const LangEnvVar = "LYONEX_LANG"
+
+// StartupLanguage is the language the process starts in: $LYONEX_LANG when it
+// is set to a non-blank value (normalized to a supported code), otherwise the
+// persisted preference from LoadLanguage. The override never touches
+// ConfigDir/language, so /language still switches and persists as usual.
+func StartupLanguage() string {
+	return envLanguage(os.Getenv(LangEnvVar), LoadLanguage())
+}
+
+// envLanguage resolves the startup language from the raw $LYONEX_LANG value
+// and the persisted `saved` code; an unset or blank value keeps `saved`.
+func envLanguage(env, saved string) string {
+	if strings.TrimSpace(env) == "" {
+		return saved
+	}
+	return i18n.NormalizeLang(env)
+}
+
 // SaveLanguage writes the normalized language code to ConfigDir/language (0600).
 func SaveLanguage(lang string) error {
 	dir, err := ConfigDir()

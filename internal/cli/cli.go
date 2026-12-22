@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.15.0"
+const Version = "0.15.1"
 
 var newModelClient = model.NewClient
 
@@ -90,47 +90,52 @@ type cliOptions struct {
 }
 
 type app struct {
-	opts               cliOptions
-	term               *ui.Terminal
-	docked             bool
-	stdout             io.Writer
-	stderr             io.Writer
-	lang               string
-	workspace          string
-	store              *store.Store
-	perms              *permissions.Manager
-	engine             *agent.Engine
-	registry           *tools.Registry
-	tasks              *tools.TaskManager
-	mcp                *mcp.Manager
-	profile            config.Profile
-	client             *model.Client
-	skills             []skills.Skill
-	hooks              *hooks.Manager
-	agents             []agents.AgentDef
-	activeAgent        string
-	preAgentEffort     string
-	hasPreAgentEffort  bool
-	boostActive        bool
-	preBoostEffort     string
-	preBoostMaxSteps   int
-	undoStack          []undoRecord
-	redoStack          []undoRecord
-	history            []string
-	signals            *turnSignalState
-	bgCtx              context.Context
-	bgWG               sync.WaitGroup
-	bgMu               sync.Mutex
-	bgInFlight         map[string]struct{}
-	updateWG           sync.WaitGroup
-	updateCtx          context.Context
-	updateCancel       context.CancelFunc
-	noticeMu           sync.Mutex
-	pendingNotices     []string
-	foregroundWake     chan struct{}
-	showThinking       atomic.Bool
-	fgLoopActive       atomic.Bool
-	engineOpMu         sync.Mutex
+	opts              cliOptions
+	term              *ui.Terminal
+	docked            bool
+	screenCols        int
+	screenRows        int
+	stdout            io.Writer
+	stderr            io.Writer
+	lang              string
+	workspace         string
+	store             *store.Store
+	perms             *permissions.Manager
+	engine            *agent.Engine
+	registry          *tools.Registry
+	tasks             *tools.TaskManager
+	mcp               *mcp.Manager
+	profile           config.Profile
+	client            *model.Client
+	skills            []skills.Skill
+	hooks             *hooks.Manager
+	agents            []agents.AgentDef
+	activeAgent       string
+	preAgentEffort    string
+	hasPreAgentEffort bool
+	boostActive       bool
+	preBoostEffort    string
+	preBoostMaxSteps  int
+	undoStack         []undoRecord
+	redoStack         []undoRecord
+	history           []string
+	signals           *turnSignalState
+	bgCtx             context.Context
+	bgWG              sync.WaitGroup
+	bgMu              sync.Mutex
+	bgInFlight        map[string]struct{}
+	updateWG          sync.WaitGroup
+	updateCtx         context.Context
+	updateCancel      context.CancelFunc
+	noticeMu          sync.Mutex
+	pendingNotices    []string
+	foregroundWake    chan struct{}
+	showThinking      atomic.Bool
+	fgLoopActive      atomic.Bool
+	// keysMu hands the terminal's input to one owner at a time while a turn
+	// runs: the busy-command reader yields it between keys, and an approval,
+	// a question or the dispatched command holds it for as long as it reads.
+	keysMu             sync.Mutex
 	mcpFingerprint     string
 	mcpLoaded          bool
 	shareHost          *sharing.Host
@@ -149,11 +154,24 @@ type app struct {
 	activeTurnSeq      uint64
 	activeTurnDone     chan struct{}
 	activeTurnCancel   context.CancelFunc
-	activeTurnSkip     atomic.Uint64
-	bgTurnsMu          sync.Mutex
-	bgTurns            map[string]context.CancelFunc
+	// activePark is closed by parkActiveTurnForSwitch so the goroutine a
+	// foreground turn blocks can return to the interactive loop at once.
+	activePark     chan struct{}
+	activeTurnSkip atomic.Uint64
+	// pendingModel, guarded by activeTurnMu, is a model selected while the
+	// foreground turn was running; it reaches the engine when that turn ends.
+	pendingModel *pendingModel
+	bgTurnsMu    sync.Mutex
+	bgTurns      map[string]context.CancelFunc
 	// cacheWarned is only touched on the foreground goroutine.
 	cacheWarned bool
+}
+
+// pendingModel is a selection made during a turn: the client only when the
+// profile changed, plus the model name.
+type pendingModel struct {
+	client *model.Client
+	model  string
 }
 
 func (a *app) beginActiveTurn(cancel context.CancelFunc) (uint64, chan struct{}) {
@@ -166,6 +184,7 @@ func (a *app) beginActiveTurn(cancel context.CancelFunc) (uint64, chan struct{})
 	done := make(chan struct{})
 	a.activeTurnDone = done
 	a.activeTurnCancel = cancel
+	a.activePark = make(chan struct{})
 	a.activeTurnMu.Unlock()
 	return seq, done
 }
@@ -193,11 +212,15 @@ func (a *app) isTurnActive() bool {
 	return active
 }
 
+// isTurnSuppressed reports whether the turn with this identity was parked or
+// cancelled for a session switch. Sequence numbers only grow, so every turn at
+// or below the last parked one has lost the foreground, even when a later
+// turn was parked after it.
 func (a *app) isTurnSuppressed(seq uint64) bool {
 	if a == nil || seq == 0 {
 		return false
 	}
-	return a.activeTurnSkip.Load() == seq
+	return seq <= a.activeTurnSkip.Load()
 }
 
 // cancelActiveTurnForSwitch cancels any in-flight turn or compact operation,
@@ -223,6 +246,10 @@ func (a *app) parkActiveTurnForSwitch() bool {
 	a.activeTurnSkip.Store(seq)
 	a.activeTurnDone = nil
 	a.activeTurnCancel = nil
+	if a.activePark != nil {
+		close(a.activePark)
+		a.activePark = nil
+	}
 	a.activeTurnMu.Unlock()
 
 	oldEng := a.engine
@@ -257,6 +284,9 @@ func (a *app) parkActiveTurnForSwitch() bool {
 		fresh.MaxReadCalls = oldEng.MaxReadCalls
 		fresh.PlanOnly = oldEng.PlanOnly
 		a.engine = fresh
+		// A model chosen during the parked turn belongs to the session that
+		// replaces it, never to the engine still finishing in the background.
+		a.applyPendingModel()
 	}
 	if oldSID != "" && cancel != nil {
 		a.bgTurnsMu.Lock()
@@ -477,7 +507,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 	if !opts.DetachedTurn {
 		telemetry.SpawnDailyPing(Version)
 	}
-	lang := config.LoadLanguage()
+	lang := config.StartupLanguage()
 	profile, apiKey, configured := config.SelectedConnection(opts.Profile, opts.BaseURL, opts.Model, opts.API)
 	if !configured && strings.TrimSpace(profile.BaseURL) != "" && strings.TrimSpace(profile.Model) != "" {
 		fmt.Fprintln(stderr, errModelCredential)
@@ -865,7 +895,7 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 }
 
 func printHelp(w io.Writer) {
-	chinese := strings.HasPrefix(config.LoadLanguage(), "zh")
+	chinese := strings.HasPrefix(config.StartupLanguage(), "zh")
 	text := func(zh, en string) string {
 		if chinese {
 			return zh
@@ -1300,7 +1330,12 @@ func (a *app) runHeadless(prompt string) int {
 	return 0
 }
 
-func (a *app) defaultAskQuestion(_ context.Context, req tools.QuestionRequest) (tools.QuestionResponse, error) {
+func (a *app) defaultAskQuestion(ctx context.Context, req tools.QuestionRequest) (tools.QuestionResponse, error) {
+	release, ok := a.turnInput(ctx)
+	if !ok {
+		return tools.QuestionResponse{}, context.Canceled
+	}
+	defer release()
 	return a.term.AskQuestion(req, a.lang)
 }
 
@@ -1384,6 +1419,10 @@ func (a *app) runInteractive() int {
 	if len(a.engine.Messages) > 0 {
 		renderSessionReplay(a.stdout, a.lang, a.engine.Messages, a.term.Color())
 	}
+	// From here the banner and replay are redrawn whenever the fullscreen grid
+	// changes; an inline terminal keeps its scrollback and is left alone.
+	a.screenCols, a.screenRows = a.term.Size()
+	a.term.SetResizeHook(a.redrawScreen)
 	a.applyShareLink(link, false)
 	a.refreshStaleModelsAtStartup()
 
@@ -1423,6 +1462,7 @@ func (a *app) runInteractive() int {
 		label := "lyonex> "
 		if a.term.FullScreen() {
 			label = "› "
+			a.redrawScreen()
 			a.term.SetStatus(a.dockStatus())
 			_, _, progress := a.taskProgress()
 			a.term.SetTaskProgress(progress)
@@ -1514,7 +1554,28 @@ func (a *app) localApproval(ctx context.Context, toolName string, cap permission
 	return a.term.SelectLocalApproval(ctx, toolName, cap, detail, a.lang, mode)
 }
 
+// turnInput takes the terminal's input for a prompt the running turn needs,
+// an approval or a question, for as long as release is pending. It reports
+// false when the turn no longer owns the local terminal because the session
+// was switched away, so a background turn never prompts in the new session.
+func (a *app) turnInput(ctx context.Context) (release func(), ok bool) {
+	if !agent.LocalTurnActive(ctx) {
+		return nil, false
+	}
+	a.keysMu.Lock()
+	if !agent.LocalTurnActive(ctx) {
+		a.keysMu.Unlock()
+		return nil, false
+	}
+	return a.keysMu.Unlock, true
+}
+
 func (a *app) approveTool(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (agent.ApprovalChoice, error) {
+	release, ok := a.turnInput(ctx)
+	if !ok {
+		return agent.ApproveDeny, nil
+	}
+	defer release()
 	choice, err := a.localApproval(ctx, toolName, cap, args)
 	if err != nil {
 		return agent.ApproveDeny, err
@@ -1563,6 +1624,48 @@ func collapsePreview(s string) string {
 	return string(runes[:maxRunes]) + "…"
 }
 
+// applyPendingModel hands a selection made during the foreground turn to the
+// engine that now holds the session, and forgets it. The caller runs when no
+// turn is active on that engine, so the live switch is picked up by the next
+// request instead of racing the current one.
+func (a *app) applyPendingModel() {
+	a.activeTurnMu.Lock()
+	pending := a.pendingModel
+	a.pendingModel = nil
+	a.activeTurnMu.Unlock()
+	if pending == nil || a.engine == nil {
+		return
+	}
+	if pending.client != nil {
+		a.engine.SetClient(pending.client)
+	}
+	a.engine.SetModel(pending.model)
+	a.recordSessionModel(pending.model)
+}
+
+// redrawScreen repaints the banner and the session replay on the fullscreen
+// grid after it changed size, with the banner cut to the new width. It runs
+// before the prompt reads again, so the dock repaints itself right after.
+func (a *app) redrawScreen() {
+	if !a.term.FullScreen() {
+		return
+	}
+	cols, rows := a.term.Size()
+	if cols == a.screenCols && rows == a.screenRows {
+		return
+	}
+	a.screenCols, a.screenRows = cols, rows
+	a.term.Repaint(func() {
+		fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))
+		if notice := a.untrustedProjectNotice(); notice != "" {
+			fmt.Fprintln(a.stdout, "Notice: "+notice)
+		}
+		if len(a.engine.Messages) > 0 {
+			renderSessionReplay(a.stdout, a.lang, a.engine.Messages, a.term.Color())
+		}
+	})
+}
+
 func (a *app) bannerInfo() ui.BannerInfo {
 	mcpCount := 0
 	if a.mcp != nil {
@@ -1578,14 +1681,18 @@ func (a *app) bannerInfo() ui.BannerInfo {
 	}
 	cols, _ := a.term.Size()
 	density, theme := a.term.Display()
+	mode, sandboxMode := "", ""
+	if a.perms != nil {
+		mode, sandboxMode = a.opts.displayMode(a.perms), string(a.perms.EffectiveSandbox())
+	}
 	return ui.BannerInfo{Width: cols, Density: density, Theme: theme,
 		Version:    Version,
 		Provider:   a.profile.Provider,
 		Model:      modelName,
 		API:        a.profile.API,
 		Workspace:  a.workspace,
-		Mode:       a.opts.displayMode(a.perms),
-		Sandbox:    string(a.perms.EffectiveSandbox()),
+		Mode:       mode,
+		Sandbox:    sandboxMode,
 		Docked:     a.docked,
 		Tools:      a.bannerTools(),
 		Lang:       a.lang,

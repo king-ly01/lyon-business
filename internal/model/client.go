@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -61,14 +62,15 @@ const (
 )
 
 type Client struct {
-	fallback       *fallbackPolicy
-	BaseURL        string
-	APIKey         string
-	API            string // "chat" (default) or "responses"
-	Lang           string
-	HTTPClient     *http.Client
-	MaxRetries     int
-	RetryBaseDelay time.Duration
+	fallback          *fallbackPolicy
+	BaseURL           string
+	APIKey            string
+	API               string // "chat" (default) or "responses"
+	Lang              string
+	HTTPClient        *http.Client
+	MaxRetries        int
+	RetryBaseDelay    time.Duration
+	StreamIdleTimeout time.Duration
 
 	// responsesUnsupported remembers a 404/405 from /responses so later calls
 	// go straight to chat completions. It must not be copied by value, which
@@ -79,14 +81,23 @@ type Client struct {
 
 func NewClient(baseURL, apiKey, api, lang string) *Client {
 	return &Client{
-		BaseURL:        NormalizeBaseURL(baseURL),
-		APIKey:         strings.TrimSpace(apiKey),
-		API:            strings.ToLower(strings.TrimSpace(api)),
-		Lang:           i18n.NormalizeLang(lang),
-		HTTPClient:     &http.Client{Transport: newTransport()},
-		MaxRetries:     DefaultMaxRetries,
-		RetryBaseDelay: 500 * time.Millisecond,
+		BaseURL:           NormalizeBaseURL(baseURL),
+		APIKey:            strings.TrimSpace(apiKey),
+		API:               strings.ToLower(strings.TrimSpace(api)),
+		Lang:              i18n.NormalizeLang(lang),
+		HTTPClient:        &http.Client{Transport: newTransport()},
+		MaxRetries:        DefaultMaxRetries,
+		RetryBaseDelay:    500 * time.Millisecond,
+		StreamIdleTimeout: parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS")),
 	}
+}
+
+func parseIdleTimeout(raw string) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil || secs < 1 || secs > 3600 {
+		return 300 * time.Second
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // newTransport builds the connection pool every client dials through: the
@@ -111,7 +122,7 @@ func newTransport() *http.Transport {
 		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: 120 * time.Second,
+		ResponseHeaderTimeout: parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS")),
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 }
@@ -125,13 +136,14 @@ func (c *Client) CloneWithMaxRetries(maxRetries int) *Client {
 		return nil
 	}
 	clone := &Client{
-		BaseURL:        c.BaseURL,
-		APIKey:         c.APIKey,
-		API:            c.API,
-		Lang:           c.Lang,
-		HTTPClient:     c.HTTPClient,
-		MaxRetries:     maxRetries,
-		RetryBaseDelay: c.RetryBaseDelay,
+		BaseURL:           c.BaseURL,
+		APIKey:            c.APIKey,
+		API:               c.API,
+		Lang:              c.Lang,
+		HTTPClient:        c.HTTPClient,
+		MaxRetries:        maxRetries,
+		RetryBaseDelay:    c.RetryBaseDelay,
+		StreamIdleTimeout: c.StreamIdleTimeout,
 	}
 	clone.discoveredV1.Store(c.discoveredV1.Load())
 	if c.responsesUnsupported.Load() {
@@ -473,6 +485,65 @@ func responsesTruncatedEventError(eventType, status, reason, code, msg string) e
 	return fmt.Errorf("%w: responses stream ended with %s", ErrTruncatedStream, detail)
 }
 
+type idleTimeoutReadCloser struct {
+	body            io.ReadCloser
+	timeout         time.Duration
+	mu              sync.Mutex
+	timer           *time.Timer
+	closed, expired bool
+}
+
+func (r *idleTimeoutReadCloser) Read(p []byte) (int, error) {
+	r.mu.Lock()
+	// The timer closes the body after it expires, so a read that lands after
+	// both must report the deadline rather than the close it caused.
+	if r.expired {
+		r.mu.Unlock()
+		return 0, os.ErrDeadlineExceeded
+	}
+	if r.closed {
+		r.mu.Unlock()
+		return 0, io.ErrClosedPipe
+	}
+	var timer *time.Timer
+	timer = time.AfterFunc(r.timeout, func() {
+		r.mu.Lock()
+		if r.timer != timer {
+			r.mu.Unlock()
+			return
+		}
+		r.expired = true
+		r.mu.Unlock()
+		_ = r.Close()
+	})
+	r.timer = timer
+	r.mu.Unlock()
+	n, err := r.body.Read(p)
+	r.mu.Lock()
+	timer.Stop()
+	r.timer = nil
+	if r.expired {
+		err = os.ErrDeadlineExceeded
+	}
+	r.mu.Unlock()
+	return n, err
+}
+
+func (r *idleTimeoutReadCloser) Close() error {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return nil
+	}
+	r.closed = true
+	if r.timer != nil {
+		r.timer.Stop()
+		r.timer = nil
+	}
+	r.mu.Unlock()
+	return r.body.Close()
+}
+
 func (c *Client) doStreamWithRetry(
 	ctx context.Context,
 	buildReq func() (*http.Request, error),
@@ -501,6 +572,11 @@ func (c *Client) doStreamWithRetry(
 				}
 			}
 		}
+		idle := c.StreamIdleTimeout
+		if idle <= 0 {
+			idle = parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS"))
+		}
+		resp.Body = &idleTimeoutReadCloser{body: resp.Body, timeout: idle}
 		res, err := parseResp(resp, emit)
 		if res != nil && res.Usage != (Usage{}) {
 			reported = res.Usage

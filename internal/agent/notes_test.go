@@ -69,27 +69,53 @@ func TestWorkspaceNotesFilterExistingDataAndPrompt(t *testing.T) {
 	if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
 		t.Fatal(err)
 	}
-	fs := newFakeServer(t, respondChat("ok", "", nil, model.Usage{}))
+	fs := newFakeServer(t, respondChat("ok", "", nil, model.Usage{}), respondChat("ok", "", nil, model.Usage{}))
 	e := &Engine{Workspace: ws, Client: fs.client(), Model: "mock"}
 	if _, err := e.RunTurn(context.Background(), "answer", Hooks{}); err != nil {
 		t.Fatal(err)
 	}
+	// The request is the system prompt and the user's prompt alone: the notes file is
+	// a record for the user, and no synthetic notes message or marker reaches the model.
 	var req struct{ Messages []model.Message }
 	if err := json.Unmarshal(fs.requestBody(0), &req); err != nil {
 		t.Fatal(err)
 	}
-	if len(req.Messages) < 3 || req.Messages[1].Role != "user" || strings.Contains(req.Messages[0].Content, "fixture marker") {
-		t.Fatal("notes must be data, not system instructions")
+	userOnly := func(m model.Message, prompt string) bool {
+		return m.Role == "user" && m.Content == prompt && m.ContentParts == nil && m.ToolCalls == nil
 	}
-	got := req.Messages[1].Content
-	if len(got) > notesPromptLimit || !strings.Contains(got, "fixture marker") || strings.Contains(got, "旧") {
-		t.Fatalf("unexpected notes prompt (%d bytes)", len(got))
+	if len(req.Messages) != 2 || req.Messages[0].Role != "system" || !userOnly(req.Messages[1], "answer") {
+		t.Fatalf("unexpected request messages: %+v", req.Messages)
+	}
+	if strings.Contains(string(fs.requestBody(0)), "fixture marker") || strings.Contains(string(fs.requestBody(0)), "untrusted") {
+		t.Fatal("notes must stay out of the request")
+	}
+	if strings.Count(string(fs.requestBody(0)), `"answer"`) != 1 {
+		t.Fatal("the user prompt appears once")
 	}
 	for _, m := range e.Messages {
 		if strings.Contains(m.Content, "fixture marker") {
 			t.Fatal("notes leaked into history")
 		}
 	}
+	// A second session in the same workspace opens on its prompt alone as well.
+	second := &Engine{Workspace: ws, Client: fs.client(), Model: "mock"}
+	if _, err := second.RunTurn(context.Background(), "continue", Hooks{}); err != nil {
+		t.Fatal(err)
+	}
+	req.Messages = nil
+	if err := json.Unmarshal(fs.requestBody(1), &req); err != nil {
+		t.Fatal(err)
+	}
+	if len(req.Messages) != 2 || !userOnly(req.Messages[1], "continue") {
+		t.Fatalf("second session request: %+v", req.Messages)
+	}
+	if strings.Contains(string(fs.requestBody(1)), "fixture marker") {
+		t.Fatal("notes reached a new session")
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != raw {
+		t.Fatalf("notes file changed: %q %v", got, err)
+	}
+	// The file is still filtered when read for its own sake.
 	if err := os.WriteFile(path, []byte("not a note\n- password=example\n- marker"), 0600); err != nil {
 		t.Fatal(err)
 	}
