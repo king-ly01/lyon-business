@@ -111,7 +111,7 @@ func RenderBanner(info BannerInfo, color bool) string {
 	mini := w < 76 || info.Density == "compact"
 	version := info.Version
 	if version == "" {
-		version = "0.14.0"
+		version = "0.15.0"
 	}
 	n := 76
 	title := "Lyonex " + version + " · Go / "
@@ -200,11 +200,7 @@ func RenderBanner(info BannerInfo, color bool) string {
 			row("", cleanText(details), false)
 		}
 		if !sigil {
-			hint := "   /model  选择模型     /resume  恢复会话"
-			if info.Lang == "en" {
-				hint = "   /model  Select model     /resume  Resume"
-			}
-			row("", hint, true)
+			row("", i18n.T(info.Lang, "banner_hint"), true)
 		}
 	}
 	b.WriteString(rail("╰" + strings.Repeat("─", n-2) + "╯\n"))

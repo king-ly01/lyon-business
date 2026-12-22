@@ -104,7 +104,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Lyonex/0.14.0")
+	req.Header.Set("User-Agent", "Lyonex/0.15.0")
 	req.Header.Set("Accept", "text/html, text/plain, application/json;q=0.9")
 
 	resp, err := client.Do(req)

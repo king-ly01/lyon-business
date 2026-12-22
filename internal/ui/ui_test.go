@@ -40,7 +40,7 @@ func assertNoForbiddenSeqs(t *testing.T, out string) {
 
 func TestRenderBanner(t *testing.T) {
 	info := BannerInfo{
-		Version:    "0.14.0",
+		Version:    "0.15.0",
 		Provider:   "demo-provider",
 		Model:      "demo-model",
 		API:        "chat",
@@ -57,7 +57,7 @@ func TestRenderBanner(t *testing.T) {
 		t.Fatalf("plain banner must not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Lyonex 0.14.0 · Go",
+		"Lyonex 0.15.0 · Go",
 		"╱╱",
 		"demo-provider",
 		"demo-model",
@@ -79,7 +79,7 @@ func TestRenderBanner(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("colored banner should contain ANSI color codes")
 	}
-	for _, want := range []string{"Lyonex 0.14.0 · Go", "EDGE", "╱", "/workspace/sample"} {
+	for _, want := range []string{"Lyonex 0.15.0 · Go", "EDGE", "╱", "/workspace/sample"} {
 		if !strings.Contains(colored, want) {
 			t.Errorf("colored banner missing %q:\n%s", want, colored)
 		}
@@ -88,11 +88,19 @@ func TestRenderBanner(t *testing.T) {
 
 	configured := BannerInfo{Lang: "en", Configured: true}
 	out := RenderBanner(configured, false)
-	if !strings.Contains(out, "Lyonex 0.14.0 · Go") {
+	if !strings.Contains(out, "Lyonex 0.15.0 · Go") {
 		t.Errorf("default version missing: %s", out)
 	}
 	if strings.Contains(out, "No model configured yet") {
 		t.Errorf("configured banner should not show no-model hint: %s", out)
+	}
+	jaBanner := RenderBanner(BannerInfo{Lang: "ja", Configured: true}, false)
+	if strings.Contains(jaBanner, "选择模型") || !strings.Contains(jaBanner, "Select model") {
+		t.Errorf("non-Chinese banner should not hardcode Chinese hint: %s", jaBanner)
+	}
+	twBanner := RenderBanner(BannerInfo{Lang: "zh-TW", Configured: true}, false)
+	if !strings.Contains(twBanner, "選擇模型") {
+		t.Errorf("zh-TW banner missing localized hint: %s", twBanner)
 	}
 }
 
