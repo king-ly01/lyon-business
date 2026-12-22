@@ -78,7 +78,10 @@ func TestResumeAndSessionsSwitchWhileTurnActive(t *testing.T) {
 				<-r.Context().Done()
 				close(serverCanceled)
 			}))
-			defer srv.Close()
+			// Cleanups, newest first: settle the parked turn, close the sharing
+			// host it broadcasts on, close the server its stream rides on, and
+			// only then does t.TempDir remove the data directory.
+			t.Cleanup(srv.Close)
 
 			var out lockedBuffer
 			client := model.NewClient(srv.URL, "test-key", "chat", "en")
@@ -101,7 +104,7 @@ func TestResumeAndSessionsSwitchWhileTurnActive(t *testing.T) {
 				},
 			}
 			a.joinSessionSharing()
-			defer a.leaveSessionSharing()
+			t.Cleanup(a.leaveSessionSharing)
 
 			turnDone := make(chan struct{})
 			go func() {
@@ -112,6 +115,13 @@ func TestResumeAndSessionsSwitchWhileTurnActive(t *testing.T) {
 					Local:  true,
 				})
 			}()
+			// Newest first: the turn (parked or not) is cancelled and has
+			// finished writing before the sharing host, the server and the
+			// TempDir go, whether the test passed or failed further down.
+			t.Cleanup(func() {
+				settleTurns(t, a)
+				<-turnDone
+			})
 
 			select {
 			case <-streamStarted:
@@ -135,10 +145,6 @@ func TestResumeAndSessionsSwitchWhileTurnActive(t *testing.T) {
 				t.Fatal("in-flight turn should continue running in background after /resume switch")
 			case <-time.After(50 * time.Millisecond):
 			}
-			defer func() {
-				a.cancelBackgroundTurns()
-				<-turnDone
-			}()
 
 			if a.isTurnActive() {
 				t.Fatal("expected isTurnActive() == false after switch")
@@ -307,6 +313,23 @@ func (a *app) backgroundTurns() int {
 	return len(a.bgTurns)
 }
 
+// settleTurns cancels every parked background turn (and the foreground turn if
+// a failed assertion left it streaming), then waits until each has finished its
+// final store writes. A parked turn keeps running on its own goroutine after
+// executeTurnOnForeground returns, and a store write recreates the data
+// directory, so t.TempDir's RemoveAll must not start before the turn is done.
+//
+// The signal is endActiveTurn, the last step of the turn's finish: it clears
+// activeTurnDone for a foreground turn, and for a parked one closes the done
+// channel that makes parkActiveTurnForSwitch drop the bgTurns entry. Register
+// it after setupEnv: LIFO cleanup runs it before the TempDir removals.
+func settleTurns(t *testing.T, a *app) {
+	t.Helper()
+	a.cancelBackgroundTurns()
+	a.signals.cancelActive()
+	waitFor(t, "turns to finish", func() bool { return a.backgroundTurns() == 0 && !a.isTurnActive() })
+}
+
 // busyApp starts a local turn that streams one chunk and then waits on
 // release; the returned function lets it finish and waits for the parked
 // turn to complete.
@@ -372,10 +395,25 @@ func busyApp(t *testing.T, out *lockedBuffer, release chan struct{}) (*app, *io.
 		},
 	}
 	a.fgLoopActive.Store(true)
-	// /new joins sharing for the fresh session; closing that host is cleanup.
+	// /new joins sharing for the fresh session; closing that host is cleanup,
+	// after the parked turn has been settled.
 	t.Cleanup(a.leaveSessionSharing)
 
 	returned := make(chan struct{})
+	wait := func(what string) {
+		select {
+		case <-returned:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("foreground %s never returned", what)
+		}
+	}
+	// Newest first, whoever ends the test: the turn (parked or not) is
+	// cancelled and has finished writing before the sharing host, the stream,
+	// the server and the TempDirs go.
+	t.Cleanup(func() {
+		settleTurns(t, a)
+		wait("turn")
+	})
 	go func() {
 		defer close(returned)
 		a.executeTurnOnForeground(context.Background(), sharing.TurnRequest{Actor: "host", Prompt: "long running prompt", Local: true})
@@ -390,18 +428,11 @@ func busyApp(t *testing.T, out *lockedBuffer, release chan struct{}) (*app, *io.
 		time.Sleep(5 * time.Millisecond)
 	}
 	firstChunk := out.String()
-	wait := func(what string) {
-		select {
-		case <-returned:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("foreground %s never returned", what)
-		}
-	}
 	// switched waits for the busy command to finish and the interactive
 	// goroutine to come back, after which the app fields are its own again.
 	switched := func() { wait("turn after the switch") }
 	finish := func() {
-		a.cancelBackgroundTurns()
+		settleTurns(t, a)
 		wait("turn")
 	}
 	if !strings.Contains(firstChunk, "streaming-before-switch") {

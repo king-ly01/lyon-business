@@ -537,9 +537,10 @@ func TestV030MCPHTTPImagesE2E(t *testing.T) {
 			t.Errorf("second request: %s result = (ok=%t, %q), want %q", id, ok, got, want)
 		}
 	}
+	// An inspected file is labelled by its path; MCP output by the tool name.
 	wantImages := []string{
-		"mcp__vision__snapshot=data:image/png;base64," + remoteData,
-		"read_file=data:image/png;base64," + localData,
+		"Image output from tool mcp__vision__snapshot=data:image/png;base64," + remoteData,
+		"Attached image(s) for visual inspection: local.png=data:image/png;base64," + localData,
 	}
 	if got := v030ImageMessages(second); !slices.Equal(got, wantImages) {
 		t.Errorf("second request image parts = %q, want %q", got, wantImages)
@@ -569,20 +570,18 @@ func v030ImageMessages(body map[string]any) []string {
 			continue
 		}
 		parts, _ := m["content"].([]any)
-		tool := ""
+		label := ""
 		for _, rawPart := range parts {
 			part, _ := rawPart.(map[string]any)
 			switch part["type"] {
 			case "text":
 				if text, ok := part["text"].(string); ok {
-					if name, ok := strings.CutPrefix(text, "Image output from tool "); ok {
-						tool = strings.TrimSuffix(name, ":")
-					}
+					label = strings.TrimSuffix(text, ":")
 				}
 			case "image_url":
 				imageURL, _ := part["image_url"].(map[string]any)
 				dataURL, _ := imageURL["url"].(string)
-				out = append(out, tool+"="+dataURL)
+				out = append(out, label+"="+dataURL)
 			}
 		}
 	}
@@ -1378,7 +1377,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.15.1"},
+		"clientInfo": map[string]any{"name": "lyonex", "version": "0.15.2"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{

@@ -176,8 +176,10 @@ func TestBusyModelSwitchAppliesToNextMessageOnly(t *testing.T) {
 	}
 	a.engine.Approve = a.approveTool
 	a.fgLoopActive.Store(true)
-	// /new joins sharing for the fresh session; closing that host is cleanup.
+	// /new joins sharing for the fresh session; closing that host is cleanup,
+	// after a turn parked by a failed assertion has finished writing.
 	t.Cleanup(a.leaveSessionSharing)
+	t.Cleanup(func() { settleTurns(t, a) })
 
 	runTurn := func(prompt string) <-chan struct{} {
 		done := make(chan struct{})

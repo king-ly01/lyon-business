@@ -577,7 +577,40 @@ func (e *Engine) appendPendingImages(pendingImages []model.Message) error {
 			return err
 		}
 	}
+	e.trimRetainedImages()
 	return nil
+}
+
+// maxRetainedImages bounds the tool pictures kept in memory with their bytes.
+const maxRetainedImages = 4
+
+// trimRetainedImages keeps only the newest maxRetainedImages tool pictures with
+// their bytes: older ones keep their label, which is all the store ever held, so
+// a turn of view_image calls does not resend every picture on every step while
+// the last few stay in view without reopening them.
+func (e *Engine) trimRetainedImages() {
+	kept := 0
+	for i := len(e.Messages) - 1; i >= 0; i-- {
+		if !hasImageParts(e.Messages[i]) {
+			continue
+		}
+		if kept < maxRetainedImages {
+			kept++
+			continue
+		}
+		e.Messages[i] = persistableMessage(e.Messages[i])
+	}
+}
+
+// hasImageParts reports whether a message still carries picture parts; user
+// prompts never do, only the messages a tool's pictures ride on.
+func hasImageParts(m model.Message) bool {
+	for _, cp := range m.ContentParts {
+		if cp.Type == "image_url" || cp.ImageURL != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // AddUsage accumulates token usage in a concurrency-safe manner.
@@ -798,8 +831,10 @@ func inlineBareWorkspaceFiles(workspace, prompt string) string {
 	return b.String()
 }
 
-// pruneStaleToolOutputs compacts large older tool outputs in the outgoing request slice
-// without mutating stored conversation history.
+// pruneStaleToolOutputsIfLarge compacts large older tool outputs in the outgoing request
+// slice without mutating stored conversation history. The compacted set only moves in whole
+// groups of 8 tool messages, so the pruned prefix stays byte-identical for up to 8 consecutive
+// tool steps and the upstream prompt cache keeps hitting instead of expiring on every step.
 func pruneStaleToolOutputsIfLarge(msgs []model.Message, minBytes int) {
 	total := 0
 	for i := 1; i < len(msgs); i++ {
@@ -808,11 +843,40 @@ func pruneStaleToolOutputsIfLarge(msgs []model.Message, minBytes int) {
 	if total < minBytes {
 		return
 	}
-	pruneStaleToolOutputs(msgs)
+	pruneStaleToolOutputsWithCutoff(msgs, quantizedStaleCutoff(msgs, len(msgs)-staleToolKeepTail))
+}
+
+// quantizedStaleCutoff snaps a raw cutoff down so the prefix before it holds a whole
+// number of 8 tool messages; 0 means nothing is compacted yet.
+func quantizedStaleCutoff(msgs []model.Message, raw int) int {
+	tools := 0
+	for i := 1; i < raw && i < len(msgs); i++ {
+		if msgs[i].Role == "tool" {
+			tools++
+		}
+	}
+	tools -= tools % 8
+	if tools == 0 {
+		return 0
+	}
+	seen := 0
+	for i := 1; i < raw && i < len(msgs); i++ {
+		if msgs[i].Role != "tool" {
+			continue
+		}
+		seen++
+		if seen == tools {
+			return i + 1
+		}
+	}
+	return 0
 }
 
 func pruneStaleToolOutputs(msgs []model.Message) {
-	cutoff := len(msgs) - staleToolKeepTail
+	pruneStaleToolOutputsWithCutoff(msgs, len(msgs)-staleToolKeepTail)
+}
+
+func pruneStaleToolOutputsWithCutoff(msgs []model.Message, cutoff int) {
 	if cutoff <= 1 {
 		return
 	}
@@ -847,11 +911,36 @@ func formatToolResult(text string, err error) string {
 	return TrimHeadTail(text, DefaultMaxToolOutputChars)
 }
 
-func imageMessage(toolName string, images []tools.ImageAttachment) model.Message {
+const (
+	toolImageLabel      = "Image output from tool "
+	inspectedImageLabel = "Attached image(s) for visual inspection: "
+)
+
+// inspectedImagePath is the file a view_image/read_file call opened, if any.
+func inspectedImagePath(toolName string, arguments string) string {
+	if toolName != "view_image" && toolName != "read_file" {
+		return ""
+	}
+	var args struct {
+		Path string `json:"path"`
+	}
+	if json.Unmarshal(normalizeToolArgs(arguments), &args) != nil {
+		return ""
+	}
+	return strings.TrimSpace(args.Path)
+}
+
+// imageMessage labels tool pictures for the model: a file opened with
+// view_image/read_file by its path, anything else by the tool name.
+func imageMessage(toolName string, images []tools.ImageAttachment, path string) model.Message {
 	parts := make([]model.ContentPart, 0, len(images)+1)
+	label := fmt.Sprintf("%s%s:", toolImageLabel, toolName)
+	if path != "" {
+		label = inspectedImageLabel + path
+	}
 	parts = append(parts, model.ContentPart{
 		Type: "text",
-		Text: fmt.Sprintf("Image output from tool %s:", toolName),
+		Text: label,
 	})
 	for _, img := range images {
 		mime := strings.TrimSpace(img.MIMEType)
@@ -2219,7 +2308,7 @@ func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hoo
 	}
 
 	if result.ok && len(result.rich.Images) > 0 {
-		*pendingImages = append(*pendingImages, imageMessage(tc.Function.Name, result.rich.Images))
+		*pendingImages = append(*pendingImages, imageMessage(tc.Function.Name, result.rich.Images, inspectedImagePath(tc.Function.Name, tc.Function.Arguments)))
 	}
 	return nil
 }

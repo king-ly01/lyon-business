@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.15.1"
+const Version = "0.15.2"
 
 var newModelClient = model.NewClient
 
@@ -306,15 +306,18 @@ func (a *app) parkActiveTurnForSwitch() bool {
 	return true
 }
 
+// cancelBackgroundTurns cancels every parked background turn. Their entries
+// stay in bgTurns until each turn has ended: parkActiveTurnForSwitch removes
+// an entry once the turn's done channel closes, after its last store write, so
+// an empty map means no parked turn is still writing.
 func (a *app) cancelBackgroundTurns() {
 	if a == nil {
 		return
 	}
 	a.bgTurnsMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(a.bgTurns))
-	for k, fn := range a.bgTurns {
+	for _, fn := range a.bgTurns {
 		cancels = append(cancels, fn)
-		delete(a.bgTurns, k)
 	}
 	a.bgTurnsMu.Unlock()
 	for _, fn := range cancels {
