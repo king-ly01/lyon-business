@@ -55,7 +55,7 @@ type filePatchOp struct {
 }
 
 type plannedChange struct {
-	absPath     string
+	name        string
 	relPath     string
 	kind        patchOpKind
 	newContent  []byte
@@ -102,6 +102,15 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		return "", errors.New("no file operations found in patch")
 	}
 
+	// Every read, write and remove below goes through the workspace root, so a
+	// path component swapped for a symlink after validation cannot move the
+	// commit or the delete outside the workspace.
+	root, err := OpenWorkspaceRoot(env.Workspace)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+
 	// Stage & validate all changes in memory first
 	planned := make([]plannedChange, 0, len(ops))
 	for _, op := range ops {
@@ -109,8 +118,12 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		if err != nil {
 			return "", fmt.Errorf("path %q: %w", op.relPath, err)
 		}
+		name, err := root.Name(abs)
+		if err != nil {
+			return "", fmt.Errorf("path %q: %w", op.relPath, err)
+		}
 		pc := plannedChange{
-			absPath:  abs,
+			name:     name,
 			relPath:  op.relPath,
 			kind:     op.kind,
 			origPerm: 0o644,
@@ -118,7 +131,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 
 		switch op.kind {
 		case opAdd:
-			if _, err := os.Lstat(abs); err == nil {
+			if _, err := root.Lstat(name); err == nil {
 				return "", fmt.Errorf("add file %q: file already exists", op.relPath)
 			}
 			content := strings.Join(op.addLines, "\n")
@@ -128,7 +141,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 			pc.newContent = []byte(content)
 
 		case opDelete:
-			orig, perm, err := readNoFollowAll(abs)
+			orig, perm, err := readNoFollowAll(root, name)
 			if err != nil {
 				return "", fmt.Errorf("delete file %q: %w", op.relPath, err)
 			}
@@ -152,7 +165,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 			pc.origPerm = perm
 
 		case opUpdate:
-			orig, perm, err := readNoFollowAll(abs)
+			orig, perm, err := readNoFollowAll(root, name)
 			if err != nil {
 				return "", fmt.Errorf("update file %q: %w", op.relPath, err)
 			}
@@ -174,9 +187,9 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		for i := applied - 1; i >= 0; i-- {
 			c := planned[i]
 			if c.hadOriginal {
-				_ = AtomicWriteFile(c.absPath, c.origContent, c.origPerm)
+				_ = root.WriteFile(c.name, c.origContent, c.origPerm)
 			} else {
-				_ = os.Remove(c.absPath)
+				_ = root.Remove(c.name)
 			}
 		}
 	}
@@ -185,19 +198,19 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	for _, c := range planned {
 		switch c.kind {
 		case opAdd:
-			if err := AtomicWriteFile(c.absPath, c.newContent, 0o644); err != nil {
+			if err := root.WriteFile(c.name, c.newContent, 0o644); err != nil {
 				rollback()
 				return "", fmt.Errorf("commit add %s: %w", c.relPath, err)
 			}
 			summary = append(summary, "A "+c.relPath)
 		case opUpdate:
-			if err := AtomicWriteFile(c.absPath, c.newContent, c.origPerm); err != nil {
+			if err := root.WriteFile(c.name, c.newContent, c.origPerm); err != nil {
 				rollback()
 				return "", fmt.Errorf("commit update %s: %w", c.relPath, err)
 			}
 			summary = append(summary, "M "+c.relPath)
 		case opDelete:
-			if err := os.Remove(c.absPath); err != nil {
+			if err := root.Remove(c.name); err != nil {
 				rollback()
 				return "", fmt.Errorf("commit delete %s: %w", c.relPath, err)
 			}
@@ -209,14 +222,20 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 	return fmt.Sprintf("applied patch to %d file(s):\n%s", len(summary), strings.Join(summary, "\n")), nil
 }
 
-func readNoFollowAll(path string) ([]byte, os.FileMode, error) {
-	f, err := OpenReadNoFollow(path)
+// readNoFollowAll reads name through the workspace root, refusing anything but
+// a plain file: a file hard-linked elsewhere would carry content from outside
+// the workspace into the patch.
+func readNoFollowAll(root *WorkspaceRoot, name string) ([]byte, os.FileMode, error) {
+	f, err := root.Open(name)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
+		return nil, 0, err
+	}
+	if err := requireRegularFile(f, name); err != nil {
 		return nil, 0, err
 	}
 	data, err := io.ReadAll(f)

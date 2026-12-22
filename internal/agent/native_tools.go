@@ -986,7 +986,7 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 	approve := e.Approve
 	if ctx.Value(worktreeApprovedKey{}) != nil && cap.Write != permissions.Ask {
 		approve = func(c context.Context, name string, k permissions.Capability, args json.RawMessage) (ApprovalChoice, error) {
-			if k == permissions.CapWrite && !MandatoryFileReview(c) {
+			if k == permissions.CapWrite && !MandatoryFileReview(c) && !MandatoryCallReview(c) {
 				return ApproveOnce, nil
 			}
 			if e.Approve == nil {

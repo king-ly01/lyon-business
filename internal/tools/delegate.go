@@ -14,7 +14,7 @@ type DelegateTool struct{}
 
 const delegateLimitsSchema = `"permissions":{"type":"object","additionalProperties":false,"properties":{"mode":{"enum":["plan","auto"]},"sandbox":{"enum":["read-only","workspace-write","off"]},"read":{"enum":["deny","ask","allow"]},"write":{"enum":["deny","ask","allow"]},"shell":{"enum":["deny","ask","allow"]}}},
  "writable":{"type":"boolean"},"timeout_secs":{"type":"integer","minimum":1,"maximum":600},"max_verify_rounds":{"type":"integer","minimum":0,"maximum":3},
- "verify":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["exit_code","non_empty","file_size","file_exists","sha256","regex","json_field"]},"path":{"type":"string"},"expected":{},"pattern":{"type":"string"},"min_bytes":{"type":"integer"},"max_bytes":{"type":"integer"},"pointer":{"type":"string"},"exists":{"type":"boolean"},"equals":{}}}},`
+ "verify":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["exit_code","non_empty","file_size","file_exists","sha256","regex","json_field","process_running","window_title"]},"path":{"type":"string"},"expected":{},"pattern":{"type":"string"},"name":{"type":"string","maxLength":128},"min_bytes":{"type":"integer"},"max_bytes":{"type":"integer"},"pointer":{"type":"string"},"exists":{"type":"boolean"},"equals":{}}}},`
 
 func (t *DelegateTool) Name() string                       { return "delegate" }
 func (t *DelegateTool) Capability() permissions.Capability { return permissions.CapRead }

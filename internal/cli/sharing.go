@@ -332,12 +332,61 @@ func (a *app) joinSessionSharing() {
 	a.applyShareLink(link, false)
 }
 
+// currentShareHost is the sharing host of the session in the foreground, taken
+// once under the lock: the host checked against nil is the host then used, open
+// or closed, never one cleared in between by the session switch that parked
+// the turn asking.
+func (a *app) currentShareHost() *sharing.Host {
+	a.shareHostMu.Lock()
+	defer a.shareHostMu.Unlock()
+	return a.shareHost
+}
+
+// setShareHost installs the sharing host of the session in the foreground, nil
+// when the session is not shared as a host.
+func (a *app) setShareHost(host *sharing.Host) {
+	a.shareHostMu.Lock()
+	defer a.shareHostMu.Unlock()
+	a.shareHost = host
+}
+
+// closeShareHost closes the sharing host of the session in the foreground, if
+// there is one, and clears it.
+func (a *app) closeShareHost() {
+	a.shareHostMu.Lock()
+	host := a.shareHost
+	a.shareHost = nil
+	a.shareHostMu.Unlock()
+	if host != nil {
+		_ = host.Close()
+	}
+}
+
+// turnShareHostKey carries the sharing host a turn asks through: the one in
+// place when the turn began, so a session switch while it runs, which closes
+// that host and installs another, never sends its approvals and questions to
+// the session that replaced it.
+type turnShareHostKey struct{}
+
+func withTurnShareHost(ctx context.Context, host *sharing.Host) context.Context {
+	return context.WithValue(ctx, turnShareHostKey{}, host)
+}
+
+// turnShareHost is the host the turn in ctx asks through: the one it began with,
+// or for a caller outside any turn of this app the current one.
+func (a *app) turnShareHost(ctx context.Context) *sharing.Host {
+	if host, ok := ctx.Value(turnShareHostKey{}).(*sharing.Host); ok {
+		return host
+	}
+	return a.currentShareHost()
+}
+
 func (a *app) applyShareLink(link *sharing.Link, isTakeover bool) {
 	if link == nil {
 		return
 	}
 	if link.Mode == sharing.ModeHost {
-		a.shareHost = link.Host
+		a.setShareHost(link.Host)
 		a.shareClient = nil
 		a.engine.ReadOnlyHistory = false
 		a.engine.Approve = a.sharedApproveTool
@@ -350,7 +399,7 @@ func (a *app) applyShareLink(link *sharing.Link, isTakeover bool) {
 		}
 		return
 	}
-	a.shareHost = nil
+	a.setShareHost(nil)
 	a.shareClient = link.Client
 	a.engine.ReadOnlyHistory = true
 	if link.Client != nil {
@@ -371,10 +420,7 @@ func (a *app) leaveSessionSharing() {
 	a.shareErrs = nil
 	a.shareRender = clientRenderState{}
 
-	if a.shareHost != nil {
-		_ = a.shareHost.Close()
-		a.shareHost = nil
-	}
+	a.closeShareHost()
 	a.shareClient = nil
 	for a.hostTurnJobs != nil {
 		select {
@@ -627,11 +673,12 @@ func (a *app) runAgentTurn(userPrompt string) {
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "no_model_hint"))
 		return
 	}
-	if a.shareHost == nil {
+	host := a.currentShareHost()
+	if host == nil {
 		a.executeTurnOnForeground(context.Background(), sharing.TurnRequest{Actor: "host", Prompt: userPrompt, Local: true})
 		return
 	}
-	if err := a.shareHost.SubmitLocalPrompt(userPrompt); err != nil {
+	if err := host.SubmitLocalPrompt(userPrompt); err != nil {
 		if errors.Is(err, sharing.ErrHostClosed) {
 			a.executeTurnOnForeground(context.Background(), sharing.TurnRequest{Actor: "host", Prompt: userPrompt, Local: true})
 			return
@@ -657,10 +704,11 @@ func (a *app) runAgentTurn(userPrompt string) {
 }
 
 func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.TurnRequest) {
+	host := a.currentShareHost()
 	if a.engine.ReadOnlyHistory {
 		fmt.Fprintln(a.stdout, agent.ErrReadOnlySession.Error())
-		if a.shareHost != nil {
-			a.shareHost.Broadcast(sharing.Event{
+		if host != nil {
+			host.Broadcast(sharing.Event{
 				Type:  sharing.EventTurnDone,
 				Actor: req.Actor,
 				Error: agent.ErrReadOnlySession.Error(),
@@ -673,8 +721,8 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			fmt.Fprintf(a.stdout, "[peer %s] %s\n", req.Actor, req.Prompt)
 		}
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "no_model_hint"))
-		if a.shareHost != nil {
-			a.shareHost.Broadcast(sharing.Event{
+		if host != nil {
+			host.Broadcast(sharing.Event{
 				Type:  sharing.EventTurnDone,
 				Actor: req.Actor,
 				Error: i18n.T(a.lang, "no_model_hint"),
@@ -690,23 +738,24 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		}
 		fmt.Fprintf(a.stdout, "[%s] %s\n", actor, req.Prompt)
 	}
-	if a.shareHost != nil {
-		a.shareHost.Broadcast(sharing.Event{
+	if host != nil {
+		host.Broadcast(sharing.Event{
 			Type:   sharing.EventUserMessage,
 			Actor:  req.Actor,
 			Prompt: req.Prompt,
 		})
-		a.shareHost.Broadcast(sharing.Event{
+		host.Broadcast(sharing.Event{
 			Type:  sharing.EventTurnStart,
 			Actor: req.Actor,
 		})
 	}
 
 	// The turn keeps its own engine, host and attachment for its whole life:
-	// a session switch while it runs replaces a.engine and a.shareHost for the
-	// next session, and this turn must finish on what it started with.
+	// a session switch while it runs replaces a.engine and the sharing host for
+	// the next session, and this turn must finish on what it started with. The
+	// engine's approval and question callbacks reach the host through the turn
+	// context for the same reason.
 	eng := a.engine
-	host := a.shareHost
 	attached := a.isAttachedClient()
 	signals := a.signals
 	beforeMsgs := cloneMessages(eng.Messages)
@@ -716,7 +765,15 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	anyText := false
 	needsTrailingNewline := false
 
-	turnCtx, cancel := context.WithCancel(parentCtx)
+	// The turn is cancelled by its own cancel and by the context that
+	// dispatched it, the sharing host's for a prompt submitted through it,
+	// only for as long as it is the foreground's: once parked it is cut from
+	// that context, so the switch that parked it can close the host without
+	// ending the turn, which goes on running in the background.
+	turnCtx, cancel := context.WithCancel(context.WithoutCancel(parentCtx))
+	stopParent := context.AfterFunc(parentCtx, cancel)
+	defer stopParent()
+	turnCtx = withTurnShareHost(turnCtx, host)
 	var cancelBroadcastOnce sync.Once
 	cancelTurn := func() {
 		cancel()
@@ -728,6 +785,9 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	}
 	turnSeq, turnDone := a.beginActiveTurn(cancelTurn)
 	a.activeTurnMu.Lock()
+	// Under the lock, before the busy reader exists: a park from here on
+	// finds the detach in place, and none can have happened before.
+	a.activeDetach = func() { stopParent() }
 	parked := a.activePark
 	a.activeTurnMu.Unlock()
 	if req.Local && req.Actor == "host" && a.term.TTY() {
@@ -1084,7 +1144,8 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 }
 
 func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (agent.ApprovalChoice, error) {
-	if a.shareHost == nil || agent.MandatoryShellReview(ctx) || agent.MandatoryFileReview(ctx) || agent.RequiresUnsandboxed(ctx) {
+	host := a.turnShareHost(ctx)
+	if host == nil || agent.MandatoryShellReview(ctx) || agent.MandatoryFileReview(ctx) || agent.MandatoryCallReview(ctx) || agent.RequiresUnsandboxed(ctx) {
 		return a.approveTool(ctx, toolName, cap, args)
 	}
 	detail := a.approvalPreview(args)
@@ -1099,7 +1160,13 @@ func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permis
 			return a.localApproval(appCtx, toolName, cap, args)
 		}
 	}
-	choice, actor, err := a.shareHost.RequestApproval(ctx, toolName, cap, detail, localPrompt)
+	choice, actor, err := host.RequestApproval(ctx, toolName, cap, detail, localPrompt)
+	if errors.Is(err, sharing.ErrHostClosed) {
+		// The host this turn asks through was closed under it, by the session
+		// switch that parked the turn: the local path then answers as it does
+		// for any turn that no longer owns the terminal.
+		return a.approveTool(ctx, toolName, cap, args)
+	}
 	if err != nil {
 		return agent.ApproveDeny, err
 	}
@@ -1131,13 +1198,20 @@ func (a *app) sharedApproveTool(ctx context.Context, toolName string, cap permis
 		return agent.ApproveOnce, nil
 	case 1:
 		return agent.ApproveSession, nil
+	case 4:
+		// Saving a global rule is a local act; only the host terminal offers it.
+		if actor == "host" && agent.CanRememberAlways(ctx) {
+			return agent.ApproveAlways, nil
+		}
+		return agent.ApproveDeny, nil
 	default:
 		return agent.ApproveDeny, nil
 	}
 }
 
 func (a *app) sharedAskQuestion(ctx context.Context, req tools.QuestionRequest) (tools.QuestionResponse, error) {
-	if a.shareHost == nil {
+	host := a.turnShareHost(ctx)
+	if host == nil {
 		return a.defaultAskQuestion(ctx, req)
 	}
 	var localPrompt func(context.Context) (tools.QuestionResponse, error)
@@ -1151,7 +1225,10 @@ func (a *app) sharedAskQuestion(ctx context.Context, req tools.QuestionRequest) 
 			return a.term.AskQuestionContext(qCtx, req, a.lang)
 		}
 	}
-	resp, _, err := a.shareHost.RequestQuestion(ctx, req, localPrompt)
+	resp, _, err := host.RequestQuestion(ctx, req, localPrompt)
+	if errors.Is(err, sharing.ErrHostClosed) {
+		return a.defaultAskQuestion(ctx, req)
+	}
 	return resp, err
 }
 
@@ -1165,7 +1242,7 @@ func (a *app) runRemoteClientTurn(prompt string) {
 	if err != nil {
 		if errors.Is(err, sharing.ErrHostClosed) {
 			a.handleClientHostLost()
-			if a.shareHost != nil || a.shareClient != nil {
+			if a.currentShareHost() != nil || a.shareClient != nil {
 				a.runAgentTurn(prompt)
 			} else {
 				fmt.Fprintln(a.stdout, agent.ErrReadOnlySession.Error())
@@ -1454,9 +1531,10 @@ func (a *app) handleClientHostLost() {
 }
 
 func (a *app) sharingStatusLine() string {
+	host := a.currentShareHost()
 	switch {
-	case a.shareHost != nil:
-		d := a.shareHost.Descriptor()
+	case host != nil:
+		d := host.Descriptor()
 		return fmt.Sprintf("host (%s, pid=%d)", d.Addr, d.PID)
 	case a.shareClient != nil:
 		d := a.shareClient.Descriptor()

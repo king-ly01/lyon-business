@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyonex/internal/sandbox"
 	"github.com/king-ly01/lyonex/internal/store"
 	"golang.org/x/sys/unix"
 )
@@ -437,17 +438,69 @@ func cancelRun(root *os.Root, id string, out io.Writer) error {
 		}
 		deadline := time.Now().Add(wait)
 		for time.Now().Before(deadline) {
-			done, err = ended(lock)
+			done, err := ended(lock)
 			if err != nil {
 				return err
 			}
 			if done {
+				// The lock goes as the run shuts down; "cancelled" means the leader is
+				// gone and nothing it left in its process group runs any more.
+				if err := confirmExit(m.PID, exitWait); err != nil {
+					return err
+				}
 				return reportCancellation(status)
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
 	}
 	return errors.New("run did not release lock")
+}
+
+// exitWait bounds how long a cancelled run's leader and group are given to go away.
+const exitWait = 2 * time.Second
+
+// leaderGone reports whether pid no longer runs: /proc holds no such process or only
+// its zombie. The leader is not this process's child, so nobody waits for it here; its
+// stat line is the only record of its exit.
+func leaderGone(pid int) bool {
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if os.IsNotExist(err) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	state := strings.Fields(string(raw[strings.LastIndexByte(string(raw), ')')+1:]))
+	return len(state) > 0 && (state[0] == "Z" || state[0] == "X")
+}
+
+// confirmExit waits for the leader to exit, then kills what it left in its process
+// group and waits for the group to run dry: a member that ignored the TERM would
+// otherwise outlive a cancellation reported as complete.
+func confirmExit(pid int, wait time.Duration) error {
+	deadline := time.Now().Add(wait)
+	for !leaderGone(pid) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("run leader %d released its lock without exiting", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && err != syscall.ESRCH {
+		return err
+	}
+	for {
+		live, err := sandbox.LiveGroupMembers(pid)
+		if err != nil {
+			return err
+		}
+		if live == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("run left %d process(es) running in group %d", live, pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 type runTail struct {

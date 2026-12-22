@@ -248,3 +248,15 @@ func BuildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 	cmd.Env = append(osport.EnvList(osport.ShellEnvironment()), cmd.Env...)
 	return cmd, nil
 }
+
+// BuildBackgroundCommand is BuildShellCommand for a command run with StartBackground:
+// on Linux it goes through the bootstrap whatever the mode, so the task's whole tree is
+// fenced into the process group the cleanup kills.
+func BuildBackgroundCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+	cmd, err := buildBackgroundCommand(mode, workspace, command)
+	if err != nil {
+		return nil, err
+	}
+	cmd.Env = append(osport.EnvList(osport.ShellEnvironment()), cmd.Env...)
+	return cmd, nil
+}

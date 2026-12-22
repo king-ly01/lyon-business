@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func assertNoForbiddenSeqs(t *testing.T, out string) {
 
 func TestRenderBanner(t *testing.T) {
 	info := BannerInfo{
-		Version:    "0.15.2",
+		Version:    "0.15.3",
 		Provider:   "demo-provider",
 		Model:      "demo-model",
 		API:        "chat",
@@ -57,7 +58,7 @@ func TestRenderBanner(t *testing.T) {
 		t.Fatalf("plain banner must not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Lyonex 0.15.2 · Go",
+		"Lyonex 0.15.3 · Go",
 		"╱╱",
 		"demo-provider",
 		"demo-model",
@@ -79,7 +80,7 @@ func TestRenderBanner(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("colored banner should contain ANSI color codes")
 	}
-	for _, want := range []string{"Lyonex 0.15.2 · Go", "EDGE", "╱", "/workspace/sample"} {
+	for _, want := range []string{"Lyonex 0.15.3 · Go", "EDGE", "╱", "/workspace/sample"} {
 		if !strings.Contains(colored, want) {
 			t.Errorf("colored banner missing %q:\n%s", want, colored)
 		}
@@ -88,7 +89,7 @@ func TestRenderBanner(t *testing.T) {
 
 	configured := BannerInfo{Lang: "en", Configured: true}
 	out := RenderBanner(configured, false)
-	if !strings.Contains(out, "Lyonex 0.15.2 · Go") {
+	if !strings.Contains(out, "Lyonex 0.15.3 · Go") {
 		t.Errorf("default version missing: %s", out)
 	}
 	if strings.Contains(out, "No model configured yet") {
@@ -326,10 +327,27 @@ func TestReadPromptSlashMenuAndEditing(t *testing.T) {
 	})
 }
 
+// The keys here arrive once the grace window is past; within it the allowing ones
+// are refused, which TestUnsandboxedApprovalGraceWindow covers.
+// clockAt is a time source whose every reading after its first, the opening of
+// the approval, stands after past that opening: the keys arrive that late.
+func clockAt(after time.Duration) func() time.Time {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	calls := 0
+	return func() time.Time {
+		calls++
+		if calls == 1 {
+			return base
+		}
+		return base.Add(after)
+	}
+}
+
 func TestRequireUnsandboxed(t *testing.T) {
 	for _, input := range []string{"1", "2", "3", "y\r", "a\r", "\r", "5", "1245", ""} {
 		var out bytes.Buffer
 		term := NewTestTerminal(strings.NewReader(input), &out, 80, 24, false)
+		term.now = clockAt(approvalGrace)
 		detail := "command: " + strings.Repeat("x", 320) + "END\njustification: write outside"
 		got, err := term.SelectLocalApproval(t.Context(), "shell", permissions.CapShell, detail, "en", RequireUnsandboxed)
 		want := 2
@@ -1615,6 +1633,158 @@ func TestWatchCancelKey(t *testing.T) {
 	// TestWatchCancelKeyPTY.
 }
 
+// An unsandboxed approval opens on Deny and for approvalGrace takes no key that
+// allows anything: Enter on every row, 1, 2, 4, 5, 6 and y, the arrow keys
+// included, leave it open, and the keys that deny answer at once. Once the
+// window is past the same keys count. An approval without the unsandboxed choice
+// is not guarded: Enter on its first row allows at once, as before.
+func TestUnsandboxedApprovalGraceWindow(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		mode  ApprovalMode
+		input string
+		after time.Duration
+		want  int
+	}{
+		{"5 within the window", RequireUnsandboxed, "5", 0, 2},
+		{"6 within the window", RequireUnsandboxedWithSession, "6", 0, 2},
+		{"Enter on 5 within the window", RequireUnsandboxed, "\x1b[A\r", 0, 2},
+		{"Enter on 6 within the window", RequireUnsandboxedWithSession, "\x1b[A\r", 0, 2},
+		{"124y and Enter within the window", RequireUnsandboxed, "124y\r", 0, 2},
+		{"the last moment of the window", RequireUnsandboxedWithSession, "6", approvalGrace - time.Millisecond, 2},
+		{"5 once the window is past", RequireUnsandboxed, "5", approvalGrace, 5},
+		{"6 once the window is past", RequireUnsandboxedWithSession, "6", approvalGrace, 6},
+		{"Enter once the window is past", RequireUnsandboxedWithSession, "\x1b[A\r", approvalGrace, 6},
+		{"Enter on Deny once the window is past", RequireUnsandboxed, "\r", approvalGrace, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			term := NewTestTerminal(strings.NewReader(tc.input), &out, 80, 24, false)
+			term.now = clockAt(tc.after)
+			got, err := term.SelectLocalApproval(t.Context(), "shell", permissions.CapShell, "echo hi", "en", tc.mode)
+			if err != nil || got != tc.want {
+				t.Fatalf("choice %d, %v; want %d", got, err, tc.want)
+			}
+		})
+	}
+
+	// With input that never ends, a key that counts ends the approval at once, so
+	// one that leaves it open is seen to have been ignored.
+	run := func(t *testing.T, mode ApprovalMode, now func() time.Time) (*io.PipeWriter, chan int) {
+		t.Helper()
+		pr, pw := io.Pipe()
+		t.Cleanup(func() { pw.Close() })
+		term := NewTestTerminal(pr, io.Discard, 80, 24, false)
+		term.now = now
+		done := make(chan int, 1)
+		go func() {
+			choice, err := term.SelectLocalApproval(context.Background(), "shell", permissions.CapShell, "echo hi", "en", mode)
+			if err != nil {
+				t.Errorf("approval: %v", err)
+			}
+			done <- choice
+		}()
+		return pw, done
+	}
+	// stillOpen gives the approval time to end on the key just written and fails
+	// if it did.
+	stillOpen := func(t *testing.T, done chan int) {
+		t.Helper()
+		select {
+		case choice := <-done:
+			t.Fatalf("the approval ended with %d while keys were still arriving", choice)
+		case <-time.After(80 * time.Millisecond):
+		}
+	}
+	t.Run("within the window nothing allows and deny answers at once", func(t *testing.T) {
+		pw, done := run(t, RequireUnsandboxedWithSession, func() time.Time { return base })
+		for _, key := range []string{"5", "6", "\r", "\x1b[A", "\r", "1", "2", "4", "y"} {
+			if _, err := io.WriteString(pw, key); err != nil {
+				t.Fatal(err)
+			}
+			stillOpen(t, done)
+		}
+		if _, err := io.WriteString(pw, "3"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case choice := <-done:
+			if choice != 2 {
+				t.Fatalf("3 within the window: %d, want deny", choice)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("3 within the window did not deny")
+		}
+	})
+	t.Run("Esc and n deny within the window", func(t *testing.T) {
+		for _, key := range []string{"\x1b", "n"} {
+			pw, done := run(t, RequireUnsandboxed, func() time.Time { return base })
+			if _, err := io.WriteString(pw, key); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case choice := <-done:
+				if choice != 2 {
+					t.Fatalf("%q within the window: %d, want deny", key, choice)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("%q within the window did not deny", key)
+			}
+			pw.Close()
+		}
+	})
+	t.Run("the window ends and the next key counts", func(t *testing.T) {
+		var clockMu sync.Mutex
+		current := base
+		pw, done := run(t, RequireUnsandboxedWithSession, func() time.Time {
+			clockMu.Lock()
+			defer clockMu.Unlock()
+			return current
+		})
+		for _, key := range []string{"6", "\r"} {
+			if _, err := io.WriteString(pw, key); err != nil {
+				t.Fatal(err)
+			}
+			stillOpen(t, done)
+		}
+		clockMu.Lock()
+		current = base.Add(approvalGrace)
+		clockMu.Unlock()
+		if _, err := io.WriteString(pw, "6"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case choice := <-done:
+			if choice != 6 {
+				t.Fatalf("6 once the window is past: %d, want 6", choice)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("6 once the window is past did not count")
+		}
+	})
+	t.Run("an approval without the unsandboxed choice is not guarded", func(t *testing.T) {
+		for _, mode := range []ApprovalMode{StandardApproval, RememberApproval, RememberUnsandboxedApproval, OptionalUnsandboxed} {
+			for _, tc := range []struct {
+				input string
+				want  int
+			}{{"\r", 0}, {"1", 0}, {"2", 1}, {"5", 5}} {
+				if mode == StandardApproval || mode == RememberApproval {
+					if tc.want == 5 {
+						continue
+					}
+				}
+				term := NewTestTerminal(strings.NewReader(tc.input), io.Discard, 80, 24, false)
+				term.now = func() time.Time { return base }
+				got, err := term.SelectLocalApproval(t.Context(), "shell", permissions.CapShell, "echo hi", "en", mode)
+				if err != nil || got != tc.want {
+					t.Fatalf("mode %d input %q: %d, %v; want %d at once", mode, tc.input, got, err, tc.want)
+				}
+			}
+		}
+	})
+}
+
 func TestUnsandboxedKeys(t *testing.T) {
 	for _, tc := range []struct {
 		mode  ApprovalMode
@@ -1626,9 +1796,72 @@ func TestUnsandboxedKeys(t *testing.T) {
 	} {
 		var buf bytes.Buffer
 		term := NewTestTerminal(strings.NewReader(tc.input), &buf, 80, 24, false)
+		term.now = clockAt(approvalGrace)
 		got, err := term.SelectLocalApproval(t.Context(), "background_run", permissions.CapShell, "echo ok", "zh-CN", tc.mode)
 		if err != nil || got != tc.want || strings.Contains(buf.String(), "6. 本会话无沙箱自动允许") != (tc.mode == RequireUnsandboxedWithSession) || !strings.Contains(buf.String(), "› 3. 拒绝") {
 			t.Fatalf("%+v: %d %v %q", tc, got, err, buf.String())
+		}
+	}
+}
+
+// "4. Always allow globally" is offered only when the engine says the command
+// can be remembered; it answers the key, the arrow keys and Enter, and leaves
+// the other choices as they were. A one-time review of any tool offers once or
+// deny only.
+func TestRememberAlwaysAndOnceOnlyKeys(t *testing.T) {
+	run := func(mode ApprovalMode, tool string, cap permissions.Capability, input string) (int, string) {
+		t.Helper()
+		var out bytes.Buffer
+		term := NewTestTerminal(strings.NewReader(input), &out, 80, 24, false)
+		got, err := term.SelectLocalApproval(t.Context(), tool, cap, "make build", "en", mode)
+		if err != nil {
+			t.Fatalf("%v %q: %v", mode, input, err)
+		}
+		return got, out.String()
+	}
+	for _, tc := range []struct {
+		mode  ApprovalMode
+		input string
+		want  int
+	}{
+		{RememberApproval, "4", 4}, {RememberApproval, "\x1b[B\x1b[B\x1b[B\r", 4},
+		{RememberApproval, "\x1b[A\r", 4}, {RememberApproval, "2", 1}, {RememberApproval, "\r", 0}, {RememberApproval, "5\r", 0},
+		{RememberUnsandboxedApproval, "4", 4}, {RememberUnsandboxedApproval, "5", 5},
+		// The unsandboxed choice is a key alone; the cursor wraps over the four rows.
+		{RememberUnsandboxedApproval, "\x1b[B\x1b[B\x1b[B\x1b[B\r", 0}, {RememberUnsandboxedApproval, "\x1b[A\r", 4},
+	} {
+		tool, cap := "shell", permissions.CapShell
+		if tc.mode == RememberUnsandboxedApproval {
+			tool = "background_run"
+		}
+		got, text := run(tc.mode, tool, cap, tc.input)
+		// Every frame stays in the capture; only the closing summary tells
+		// which row the keys finally picked.
+		if got != tc.want || !strings.Contains(text, "4. Always allow this exact command globally (4)") || !strings.Contains(text, approvalSummary(tc.want, tool)) {
+			t.Fatalf("%+v: got %d, output %q", tc, got, text)
+		}
+	}
+	for _, mode := range []ApprovalMode{StandardApproval, OptionalUnsandboxed, OnceOnly, OnceOrUnsandboxed} {
+		got, text := run(mode, "shell", permissions.CapShell, "4\r")
+		// Without the row the key is nothing; Enter then takes the cursor, which
+		// a one-time review parks on Deny.
+		want := 0
+		if mode == OnceOnly || mode == OnceOrUnsandboxed {
+			want = 2
+		}
+		if got != want || strings.Contains(text, "Always allow") {
+			t.Fatalf("mode %v offered the save: got %d, output %q", mode, got, text)
+		}
+	}
+	// The cursor is parked on Deny; the session key is swallowed and Enter takes
+	// the cursor, while either arrow moves to the single other row.
+	for _, tc := range []struct {
+		input string
+		want  int
+	}{{"2\r", 2}, {"a\r", 2}, {"\r", 2}, {"\x1b[A\r", 0}, {"\x1b[B\r", 0}, {"4", 2}, {"\x1b[B2\r", 0}} {
+		got, text := run(OnceOnly, "read_file", permissions.CapRead, tc.input)
+		if got != tc.want || strings.Contains(text, "Allow for this session") || strings.Contains(text, "Always allow") || strings.Contains(text, "› Allow once") != (tc.want == 0) {
+			t.Fatalf("once-only %q: got %d, output %q", tc.input, got, text)
 		}
 	}
 }

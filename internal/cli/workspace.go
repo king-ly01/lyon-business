@@ -122,9 +122,8 @@ func (a *app) cmdFork(title string) error {
 	if err != nil {
 		return err
 	}
-	parked := false
 	if busy {
-		parked = a.parkActiveTurnForSwitch()
+		a.parkActiveTurnForSwitch()
 	}
 	a.leaveSessionSharing()
 	a.engine.SessionID = meta.ID
@@ -143,13 +142,12 @@ func (a *app) cmdFork(title string) error {
 	if a.tasks != nil {
 		a.tasks.SetSession(meta.ID)
 	}
-	if parked {
-		a.clearScreen()
-	}
+	// The fork is another session: its history replaces the page and the replay
+	// shows what it holds, whether the source turn was parked or sat idle.
+	a.clearScreen()
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_forked", meta.ID))
-	if parked {
-		renderSessionReplay(a.stdout, a.lang, msgs, a.term.Color())
-	}
+	color := a.term != nil && a.term.Color()
+	renderSessionReplay(a.stdout, a.lang, msgs, color)
 	a.joinSessionSharing()
 	return nil
 }

@@ -1561,12 +1561,13 @@ func TestCloneForDelegateWorktreeChildStaysUnderParent(t *testing.T) {
 		}
 	}
 
-	// A global deny also beats a looser parent session rule.
+	// A global deny beats a looser parent session rule, for the parent itself
+	// and for the clone alike.
 	if err := m.SetRule(ScopeSession, CapShell, Allow); err != nil {
 		t.Fatal(err)
 	}
-	if got := m.EffectiveRule(CapShell); got != Allow {
-		t.Fatalf("parent session shell = %s, want allow", got)
+	if got := m.EffectiveRule(CapShell); got != Deny {
+		t.Fatalf("parent session shell = %s, want deny from the global policy", got)
 	}
 	if got := m.CloneForDelegate(wt, false, true).EffectiveRule(CapShell); got != Deny {
 		t.Errorf("clone shell under a parent session allow = %s, want deny from the global policy", got)
@@ -2157,4 +2158,68 @@ func TestSubprocessSetRuleNoLostUpdates(t *testing.T) {
 		}
 		requirePrivateFile(t, filepath.Join(projDir, "permissions.json"))
 	})
+}
+
+// A global Deny is the floor under every later allowance: a session rule, a
+// session grant or a command-line allowance, in either order, with or without a
+// preset, never lifts it. Only the global scope itself can.
+func TestGlobalDenyBeatsSessionAndCLIAllow(t *testing.T) {
+	isolateConfig(t)
+	writeGlobalPolicy(t, `{"rules":{"web":"deny"}}`)
+	ws := t.TempDir()
+	writeProjectPolicy(t, ws, `{"rules":{"web":"allow"}}`)
+
+	m, err := NewManager(ws, CLIOverrides{AllowWeb: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.EffectiveRule(CapWeb); got != Deny {
+		t.Fatalf("CLI allow lifted the global deny: %s", got)
+	}
+	if err := m.SetRule(ScopeSession, CapWeb, Allow); err != nil {
+		t.Fatal(err)
+	}
+	m.GrantSession(CapWeb, "web_fetch")
+	if got, blocked := m.Evaluate(CapWeb); got != Deny || blocked {
+		t.Fatalf("session allow lifted the global deny: %s blocked=%v", got, blocked)
+	}
+	if got, _ := m.EvaluateTool(CapWeb, "web_fetch"); got != Deny {
+		t.Fatalf("session grant lifted the global deny: %s", got)
+	}
+	for _, preset := range []Preset{PresetAuto, PresetFullAccess} {
+		if err := m.SetPreset(preset, true); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.EffectiveRule(CapWeb); got != Deny {
+			t.Fatalf("preset %s lifted the global deny: %s", preset, got)
+		}
+	}
+	if got := m.EffectiveRule(CapRead); got != Allow {
+		t.Fatalf("the deny leaked to another capability: %s", got)
+	}
+
+	// The other order: a session allowance already in place when the global
+	// deny arrives is overridden the same way.
+	m2, err := NewManager(ws, CLIOverrides{AllowShell: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m2.SetRule(ScopeSession, CapShell, Allow); err != nil {
+		t.Fatal(err)
+	}
+	if got := m2.EffectiveRule(CapShell); got != Allow {
+		t.Fatalf("session allow before the deny: %s", got)
+	}
+	if err := m2.SetRule(ScopeGlobal, CapShell, Deny); err != nil {
+		t.Fatal(err)
+	}
+	if got := m2.EffectiveRule(CapShell); got != Deny {
+		t.Fatalf("session allow kept after the global deny: %s", got)
+	}
+	if err := m2.SetRule(ScopeGlobal, CapShell, Ask); err != nil {
+		t.Fatal(err)
+	}
+	if got := m2.EffectiveRule(CapShell); got != Allow {
+		t.Fatalf("session allow must return once the deny is lifted: %s", got)
+	}
 }

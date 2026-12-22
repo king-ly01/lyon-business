@@ -139,7 +139,7 @@ func TestBackendsWithOldLandlockABI(t *testing.T) {
 		if ActiveBackend() != "unavailable" {
 			t.Fatalf("ABI %d without bwrap: ActiveBackend() = %q", abi, ActiveBackend())
 		}
-		err := ApplyLandlock(ModeReadOnly, ws)
+		err := ApplyLandlock(ModeReadOnly, ws, "")
 		assertRefused(t, "ApplyLandlock(read-only)", err, gap, "truncate")
 		probe := filepath.Join(t.TempDir(), "still-writable")
 		if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {

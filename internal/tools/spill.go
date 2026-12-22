@@ -15,7 +15,13 @@ const spillDefaultLimit = 80
 const maxSpillBytes = store.MaxToolOutputBytes
 
 var anchorWord = regexp.MustCompile(`(?i)\b(error|fail(?:ed|ure)?|panic|traceback|assertion|exception|fatal)\b`)
-var credentials = regexp.MustCompile(`(?i)(\b(?:bearer|basic)[ \t]+|(?:token|api[-_ ]?key|secret(?:_access_key)?|password|passwd|authorization)["']?[ \t]*[:=][ \t]*(?:(?:bearer|basic)[ \t]+)?)(?:"[^"\n]*"?|'[^'\n]*'?|[^\s,;}&]+)`)
+
+// credentials blanks the value of a named credential. A quoted value goes whole, spaces
+// and all, up to its closing quote or the end of the line; a bare one up to its first
+// space or delimiter. After a name comes a scheme whole: `Authorization: Bearer x`,
+// `Token x` and `Basic x` are the credential's prefix, not a word to leave behind while
+// only the token after it is blanked.
+var credentials = regexp.MustCompile(`(?i)(\b(?:bearer|basic)[ \t]+|(?:token|api[-_ ]?key|secret(?:_access_key)?|password|passwd|authorization)["']?[ \t]*[:=][ \t]*(?:(?:bearer|basic|token)[ \t]+)?)(?:"[^"\n]*"?|'[^'\n]*'?|[^\s,;}&]+)`)
 var urlCredentials = regexp.MustCompile(`(://)[^/\s@]+@`)
 var privateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|$)`)
 var vendorKey = regexp.MustCompile(`\b(?:(?:sk-|gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[a-zA-Z0-9_-]{8,}|` +

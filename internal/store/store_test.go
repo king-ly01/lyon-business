@@ -1427,7 +1427,7 @@ func TestRecoverWALTrailingOnly(t *testing.T) {
 		assertWALRemoved(t, st, id)
 	})
 
-	t.Run("only the current turn is repaired", func(t *testing.T) {
+	t.Run("a call abandoned by an earlier turn is repaired where it was issued", func(t *testing.T) {
 		st := newTestStore(t)
 		id := newTestSession(t, st)
 		mustAppend(t, st, id, model.Message{Role: "user", Content: "go"})
@@ -1437,18 +1437,24 @@ func TestRecoverWALTrailingOnly(t *testing.T) {
 		mustRecord(t, st, id, WALEntry{ToolCallID: "c", ToolName: "shell", Status: WALStatusRunning})
 
 		msgs, entries, err := st.RecoverWAL(id)
-		if err != nil || len(entries) != 1 || len(msgs) != 5 {
+		if err != nil || len(entries) != 1 || len(msgs) != 6 {
 			t.Fatalf("RecoverWAL: %d entries, %d messages, %v", len(entries), len(msgs), err)
 		}
-		if msgs[4].Role != "system" || !strings.Contains(msgs[4].Content, "shell (c) running") {
-			t.Fatalf("expected only a summary for an abandoned call: %+v", msgs)
+		// The placeholder follows its assistant message, before the later user turn.
+		if msgs[2].Role != "tool" || msgs[2].ToolCallID != "c" || msgs[2].Content != runningResult || !msgs[2].ToolFailed {
+			t.Fatalf("orphaned call not repaired in place: %+v", msgs[2])
 		}
-		for _, m := range msgs {
-			if m.Role == "tool" {
-				t.Fatalf("abandoned call got a tool result: %+v", msgs)
-			}
+		if msgs[3].Role != "user" || msgs[3].Content != "never mind, just answer" || msgs[4].Role != "assistant" || msgs[4].Content != "sure" {
+			t.Fatalf("later turn changed: %+v", msgs[3:5])
+		}
+		if msgs[5].Role != "system" || !strings.Contains(msgs[5].Content, "shell (c) running") {
+			t.Fatalf("expected the summary last: %+v", msgs[5])
 		}
 		assertWALRemoved(t, st, id)
+		persisted, err := st.LoadMessages(id)
+		if err != nil || !sameMessages(persisted, msgs) {
+			t.Fatalf("repaired transcript not persisted: %+v, %v", persisted, err)
+		}
 	})
 
 	t.Run("fully answered turn still records a summary", func(t *testing.T) {

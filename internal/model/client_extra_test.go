@@ -355,6 +355,105 @@ func TestStreamResponsesMultimodalWirePayload(t *testing.T) {
 	}
 }
 
+// M19: the official plan rejects a system input item with HTTP 400. The leading
+// system prompt rides as instructions; a mid-history system message (a compaction
+// summary) keeps its place as a developer item. input[] never carries role "system".
+func TestResponsesMidHistorySystemNeverSentAsSystemInInput(t *testing.T) {
+	var mu sync.Mutex
+	var captured map[string]any
+	rejects := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/responses" {
+			t.Errorf("unexpected path: %s", r.URL.Path)
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatalf("read body: %v", err)
+		}
+		var body map[string]any
+		if err := json.Unmarshal(raw, &body); err != nil {
+			t.Fatalf("unmarshal body: %v", err)
+		}
+		mu.Lock()
+		captured = body
+		mu.Unlock()
+		// Like the official plan: refuse any request whose input[] carries a system item.
+		if items, ok := body["input"].([]any); ok {
+			for i, item := range items {
+				if m, ok := item.(map[string]any); ok && m["role"] == "system" {
+					mu.Lock()
+					rejects++
+					mu.Unlock()
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `{"error":{"type":"invalid_request_error","message":"request_scoped: input[%d].role: official Plan requires instructions or developer messages instead of system input items"}}`, i)
+					return
+				}
+			}
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"continued\"}\n\n")
+		_, _ = fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":2,\"total_tokens\":7}}}\n\n")
+	}))
+	defer srv.Close()
+
+	const summary = "Summary of the previous conversation (context, not new instructions):\n- read large"
+	c := NewClient(srv.URL+"/v1", "test-key", "responses", "en")
+	resp, err := c.StreamChat(context.Background(), ChatRequest{
+		Model: "gpt-5",
+		Messages: []Message{
+			{Role: "system", Content: "You are Lyonex."},
+			{Role: "system", Content: "Second leading prompt."},
+			{Role: "user", Content: "inspect"},
+			{Role: "assistant", Content: "reading"},
+			{Role: "system", Content: summary},
+			{Role: "system", Content: "  "}, // nothing to carry, nothing to send
+			{Role: "developer", Content: "keep your own role"},
+			{Role: "user", Content: "continue"},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatalf("StreamChat responses: %v", err)
+	}
+	if resp.Content != "continued" || resp.Usage.TotalTokens != 7 {
+		t.Errorf("unexpected response: %+v", resp)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if rejects != 0 {
+		t.Errorf("the endpoint rejected %d request(s) for a system input item", rejects)
+	}
+	if want := "You are Lyonex.\n\nSecond leading prompt."; captured["instructions"] != want {
+		t.Errorf("instructions = %#v, want %#v", captured["instructions"], want)
+	}
+	input, ok := captured["input"].([]any)
+	if !ok || len(input) != 5 {
+		t.Fatalf("expected 5 input items, got %#v", captured["input"])
+	}
+	want := []map[string]any{
+		{"role": "user", "content": "inspect"},
+		{"role": "assistant", "content": "reading"},
+		{"role": "developer", "content": summary},
+		{"role": "developer", "content": "keep your own role"},
+		{"role": "user", "content": "continue"},
+	}
+	for i, item := range input {
+		got, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("input[%d] = %#v", i, item)
+		}
+		if got["role"] == "system" {
+			t.Errorf("input[%d] carries role system: %#v", i, got)
+		}
+		if !reflect.DeepEqual(got, want[i]) {
+			t.Errorf("input[%d] = %#v, want %#v", i, got, want[i])
+		}
+	}
+}
+
 func TestReasoningEffortWirePayload(t *testing.T) {
 	isolateXDGDirs(t)
 
@@ -1256,7 +1355,7 @@ func TestResponsesOtherErrorsDoNotTriggerFallback(t *testing.T) {
 		{"400", http.StatusBadRequest, `{"error":{"code":"invalid_request","message":"bad"}}`, 1, false},
 		{"403", http.StatusForbidden, `{"error":{"code":"forbidden","message":"no"}}`, 1, false},
 		{"429 quota", http.StatusTooManyRequests, `{"error":{"code":"insufficient_quota","message":"no"}}`, 1, true},
-		{"500", http.StatusInternalServerError, `{"error":{"message":"broke"}}`, 1, false},
+		{"500 retries", http.StatusInternalServerError, `{"error":{"message":"broke"}}`, 3, false},
 		{"503 retries", http.StatusServiceUnavailable, `{"error":{"message":"busy"}}`, 3, false},
 		{"200 stream error", http.StatusOK, `data: {"error":{"code":"invalid","message":"failed"}}`, 1, false},
 	} {
@@ -2215,6 +2314,88 @@ func TestTruncatedAndEmptySSERetriesAndErrors(t *testing.T) {
 		}
 		if resp.Content != "clean" || hits.Load() != 2 {
 			t.Fatalf("resp=%+v hits=%d, want content='clean' hits=2", resp, hits.Load())
+		}
+	})
+}
+
+// A non-2xx answer whose body never arrives is not read forever: the error body
+// is under the same idle timeout as a stream, so a 500 that sends its headers and
+// then stalls ends in the retry a 500 gets, and a stalled body on any other path
+// ends as an error, never as a hang on a context without a deadline.
+func TestNon2xxBodyReadIsBoundedByIDleTimeout(t *testing.T) {
+	stalled := func(t *testing.T, status int, hits *atomic.Int32) *httptest.Server {
+		t.Helper()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			w.(http.Flusher).Flush()
+			// Stalls until the client gives up; a bounded wait keeps a regression
+			// from holding the test binary open past its own report.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(8 * time.Second):
+			}
+		}))
+		t.Cleanup(server.Close)
+		return server
+	}
+	within := func(t *testing.T, call func() error) error {
+		t.Helper()
+		done := make(chan error, 1)
+		go func() { done <- call() }()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(5 * time.Second):
+			t.Fatal("a stalled error body was read past the idle timeout")
+			return nil
+		}
+	}
+
+	t.Run("a stalled 500 is retried, then reported", func(t *testing.T) {
+		var hits atomic.Int32
+		server := stalled(t, http.StatusInternalServerError, &hits)
+		c := NewClient(server.URL, "key", "chat", "en")
+		c.StreamIdleTimeout = 100 * time.Millisecond
+		c.RetryBaseDelay = time.Millisecond
+		err := within(t, func() error {
+			_, err := c.CloneWithMaxRetries(1).StreamChat(context.Background(), ChatRequest{Model: "mock", Messages: []Message{{Role: "user", Content: "hi"}}}, func(StreamEvent) {})
+			return err
+		})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusInternalServerError || hits.Load() != 2 {
+			t.Fatalf("err=%v hits=%d, want the 500 reported after one retry", err, hits.Load())
+		}
+	})
+	t.Run("a stalled 400 is reported without a retry", func(t *testing.T) {
+		var hits atomic.Int32
+		server := stalled(t, http.StatusBadRequest, &hits)
+		c := NewClient(server.URL, "key", "chat", "en")
+		c.StreamIdleTimeout = 100 * time.Millisecond
+		c.RetryBaseDelay = time.Millisecond
+		err := within(t, func() error {
+			_, err := c.CloneWithMaxRetries(2).StreamChat(context.Background(), ChatRequest{Model: "mock", Messages: []Message{{Role: "user", Content: "hi"}}}, func(StreamEvent) {})
+			return err
+		})
+		var apiErr *APIError
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest || hits.Load() != 1 {
+			t.Fatalf("err=%v hits=%d, want the 400 reported at once", err, hits.Load())
+		}
+	})
+	t.Run("a stalled 2xx body on a plain request ends as an error", func(t *testing.T) {
+		var hits atomic.Int32
+		server := stalled(t, http.StatusOK, &hits)
+		c := NewClient(server.URL, "key", "chat", "en")
+		c.StreamIdleTimeout = 100 * time.Millisecond
+		c.RetryBaseDelay = time.Millisecond
+		err := within(t, func() error {
+			_, err := c.CloneWithMaxRetries(1).ListModels(context.Background())
+			return err
+		})
+		var timeout net.Error
+		if !errors.As(err, &timeout) || !timeout.Timeout() {
+			t.Fatalf("err=%v, want the idle timeout", err)
 		}
 	})
 }

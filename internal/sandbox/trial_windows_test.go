@@ -244,3 +244,152 @@ func TestTrialWorkerHandshakeAndDiscard(t *testing.T) {
 		t.Fatalf("trial cleanup: entries=%v err=%v", entries, err)
 	}
 }
+
+// TestLongPathRefusesWhatItCannotResolve: the long form of a short path is the
+// resolved directory, and anything that cannot be resolved to one is an error, never
+// the path as given.
+func TestLongPathRefusesWhatItCannotResolve(t *testing.T) {
+	long, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, err := shortPath(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := longPath(short); err != nil || !strings.EqualFold(got, long) {
+		t.Fatalf("longPath(%q) = %q, %v; want %q", short, got, err, long)
+	}
+	file := filepath.Join(long, "file")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(long, "missing"), file, long + string(filepath.Separator) + ".." + string(filepath.Separator) + "missing"} {
+		if got, err := longPath(path); err == nil || got != "" {
+			t.Fatalf("longPath(%q) = %q, %v; want it refused", path, got, err)
+		}
+	}
+}
+
+// TestTrialRootStaysPinnedAcrossApproval: between "snapshot ready" and the approval,
+// the snapshot root and its work directory cannot be renamed, removed or replaced,
+// so what the grant later descends into is the directory the worker copied. They
+// are released for the cleanup once the worker ends.
+func TestTrialRootStaysPinnedAcrossApproval(t *testing.T) {
+	temp, ws := t.TempDir(), t.TempDir()
+	t.Setenv("TEMP", temp)
+	t.Setenv("TMP", temp)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, workerFlag, "echo unexpected")
+	cmd.Dir = ws
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer in.Close()
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var diag bytes.Buffer
+	cmd.Stderr = &diag
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var ready [len("snapshot ready v2\n")]byte
+	if _, err := io.ReadFull(out, ready[:]); err != nil || string(ready[:]) != "snapshot ready v2\n" {
+		in.Close()
+		cmd.Wait()
+		t.Fatalf("handshake: %v %q %s", err, ready, diag.String())
+	}
+	entries, err := os.ReadDir(temp)
+	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "lyonex-trial-") {
+		in.Close()
+		cmd.Wait()
+		t.Fatalf("trial root: %v %v", entries, err)
+	}
+	root := filepath.Join(temp, entries[0].Name())
+	work := filepath.Join(root, "work")
+	for _, attempt := range []struct {
+		name string
+		do   func() error
+	}{
+		{"rename the root", func() error { return os.Rename(root, root+"-moved") }},
+		{"rename work", func() error { return os.Rename(work, filepath.Join(root, "moved")) }},
+		{"remove work", func() error { return os.Remove(work) }},
+		{"remove the root", func() error { return os.RemoveAll(root) }},
+	} {
+		if err := attempt.do(); err == nil {
+			in.Close()
+			cmd.Wait()
+			t.Fatalf("%s succeeded while the worker waited for approval", attempt.name)
+		}
+	}
+	if info, err := os.Stat(work); err != nil || !info.IsDir() {
+		in.Close()
+		cmd.Wait()
+		t.Fatalf("snapshot root no longer holds work: %v", err)
+	}
+	if _, err := in.Write([]byte{0}); err != nil {
+		t.Fatal(err)
+	}
+	in.Close()
+	wire, _ := io.ReadAll(out)
+	if err := cmd.Wait(); err != nil || cmd.ProcessState.ExitCode() != 126 || len(wire) != 0 || !strings.Contains(diag.String(), "cancelled before launch") {
+		t.Fatalf("declined worker: %x %v %s", wire, err, diag.String())
+	}
+	if entries, err := os.ReadDir(temp); err != nil || len(entries) != 0 {
+		t.Fatalf("snapshot residue: %v %v", entries, err)
+	}
+}
+
+// shortPath renders path with 8.3 short names, the way the GitHub Actions runner
+// exposes TEMP (C:\Users\RUNNER~1\...). Without short names on the volume it is the
+// path itself.
+func shortPath(path string) (string, error) {
+	from, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return "", err
+	}
+	buf := make([]uint16, windows.MAX_PATH)
+	n, err := windows.GetShortPathName(from, &buf[0], uint32(len(buf)))
+	if err != nil {
+		return "", err
+	}
+	return windows.UTF16ToString(buf[:n]), nil
+}
+
+func TestTrialWorkerStartsInTheLongPathOfAShortTemp(t *testing.T) {
+	long, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	short, err := shortPath(long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEMP", short)
+	t.Setenv("TMP", short)
+	t.Setenv(NetworkEnv, "deny")
+	ws := filepath.Join(short, "work")
+	if err := os.Mkdir(ws, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Inside the AppContainer a short working directory is denied file deletes.
+	code, output, err := RunTrial(ws, `echo %CD%`, func() error { return nil })
+	if err != nil || code != 0 {
+		t.Fatalf("trial: exit=%d output=%q err=%v", code, output, err)
+	}
+	cwd := strings.TrimSpace(output)
+	if !strings.HasPrefix(strings.ToLower(cwd), strings.ToLower(long)+`\`) || !strings.HasSuffix(cwd, `\work`) {
+		t.Fatalf("working directory %q is not below the long path %q (short %q)", cwd, long, short)
+	}
+	if entries, err := os.ReadDir(short); err != nil || len(entries) != 1 || entries[0].Name() != "work" {
+		t.Fatalf("trial cleanup: entries=%v err=%v", entries, err)
+	}
+}

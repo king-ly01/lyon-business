@@ -139,6 +139,7 @@ The optional [visual MCP server](../extras/visual-mcp/README.md) can help you in
 ### Environment Variables (Optional)
 
 - `LYONEX_BASE_URL`, `LYONEX_MODEL`, `LYONEX_API` (`chat` or `responses`), `LYONEX_API_KEY`
+- Installers only: `LYONEX_RELEASE_BASE` (release repository root, default GitHub), `LYONEX_VERSION`, `LYONEX_INSTALL_DIR`. The installer never reads `LYONEX_BASE_URL`.
 - Standard provider fallbacks: `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`
 - Optional search backends: `TAVILY_API_KEY`, `BRAVE_API_KEY`, `SEARXNG_URL`
 

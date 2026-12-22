@@ -19,7 +19,7 @@
 **Windows · PowerShell 5.1+ / pwsh**
 
 ```powershell
-irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
 ```
 
 **Linux · macOS**
@@ -29,6 +29,8 @@ curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | 
 ```
 
 The installers check downloads from [GitHub Releases](https://github.com/king-ly01/lyonex/releases) against `SHA256SUMS`. Windows installs to `%USERPROFILE%\.local\bin` and updates your user PATH. On Linux and macOS, add `~/.local/bin` to PATH if prompted.
+
+**HarmonyOS PC · Linux musl (Alpine and similar)**: `lyonex-linux-amd64` and `lyonex-linux-arm64` are pure-static builds (`CGO_ENABLED=0`) with zero glibc dependency, so they run unchanged on Alpine, Nix and HarmonyOS PC. The installer accepts `HarmonyOS` / `OpenHarmony` / `OHOS` from `uname -s` and selects the Linux asset automatically; no extra flags needed.
 
 <details>
 <summary>Mirrors, proxies, pinned versions and source builds</summary>
@@ -41,10 +43,10 @@ curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | 
 
 ```powershell
 $env:LYONEX_VERSION = 'v0.14.0'
-irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
 ```
 
-The installer fetches a raw `lyonex-OS-ARCH` executable (`.exe` on Windows). Set `LYONEX_BASE_URL` or, at lower priority, `LYONEX_MIRROR` to a trusted HTTPS repository root. The installer appends `/releases/...`. Local tests may use `http://localhost` or `http://127.0.0.1`. Checksums from the same source verify integrity, not publisher identity. The bootstrap script still comes from GitHub; configure proxies in the download client. **Scope mirror settings to the installer**: at runtime, `LYONEX_BASE_URL` selects the model endpoint.
+The installer fetches a raw `lyonex-OS-ARCH` executable (`.exe` on Windows). Set `LYONEX_RELEASE_BASE` to a trusted HTTPS repository root. The installer appends `/releases/...` and reads no other source variable: `LYONEX_BASE_URL` selects the CLI's model endpoint and plays no part in downloads. Local tests may use `http://localhost` or `http://127.0.0.1`. Checksums from the same source verify integrity, not publisher identity. The bootstrap script still comes from GitHub; configure proxies in the download client.
 
 Build from source with Go 1.24+:
 

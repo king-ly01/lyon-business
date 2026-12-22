@@ -168,7 +168,7 @@ func (t *BrowserTool) Execute(ctx context.Context, raw json.RawMessage, env *Env
 			.filter(r => r.responseStatus >= 200 && r.responseStatus < 300 && r.decodedBodySize > 0 && /^https?:/.test(r.name))
 			.map(r => new URL(r.name).pathname).slice(-200)`)
 	case "screenshot":
-		return t.execScreenshotLocked(ctx, screenshotPath)
+		return t.execScreenshotLocked(ctx, env, screenshotPath)
 	default:
 		return "", fmt.Errorf("unsupported browser action %q", args.Action)
 	}
@@ -698,7 +698,7 @@ func (t *BrowserTool) evalValueLocked(ctx context.Context, expr string) (json.Ra
 	return evalResp.Result.Value, nil
 }
 
-func (t *BrowserTool) execScreenshotLocked(ctx context.Context, safePath string) (string, error) {
+func (t *BrowserTool) execScreenshotLocked(ctx context.Context, env *Env, safePath string) (string, error) {
 	raw, err := t.cdpCall(ctx, "Page.captureScreenshot", map[string]any{
 		"format": "png",
 	})
@@ -718,7 +718,18 @@ func (t *BrowserTool) execScreenshotLocked(ctx context.Context, safePath string)
 	if err != nil {
 		return "", fmt.Errorf("decode screenshot base64: %w", err)
 	}
-	if err := AtomicWriteFile(safePath, pngBytes, 0o644); err != nil {
+	// The screenshot lands through the workspace root, so the validated path
+	// cannot be swapped for a symlink that redirects the write outside it.
+	root, err := OpenWorkspaceRoot(env.Workspace)
+	if err != nil {
+		return "", fmt.Errorf("write screenshot: %w", err)
+	}
+	defer root.Close()
+	name, err := root.Name(safePath)
+	if err != nil {
+		return "", fmt.Errorf("write screenshot: %w", err)
+	}
+	if err := root.WriteFile(name, pngBytes, 0o644); err != nil {
 		return "", fmt.Errorf("write screenshot: %w", err)
 	}
 	return fmt.Sprintf("Saved screenshot to %s (%d bytes) sha256=%x", safePath, len(pngBytes), sha256.Sum256([]byte(resp.Data))), nil

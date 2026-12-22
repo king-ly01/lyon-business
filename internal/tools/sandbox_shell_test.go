@@ -183,10 +183,11 @@ func TestShellToolsRefuseUnsupportedLandlockNeverFallsBack(t *testing.T) {
 	})
 }
 
-// TestShellToolsReportSandboxStartupFailure covers a kernel that passes the parent
-// probe while ApplyLandlock still fails in the child: exit 126 with a "sandbox:" line.
-// chdir resolves a symlink physically while BuildShellCommand hands the child the
-// lexically cleaned path, so link/b/../c is enterable but link/c cannot become a rule.
+// TestShellToolsReportSandboxStartupFailure covers the two ways a sandboxed shell
+// fails to start. A workspace the parent cannot resolve is refused before anything is
+// spawned. A workspace the parent resolves, but whose working directory is not the
+// directory the parent verified, makes the bootstrap exit 126 with a "sandbox:" line,
+// which the tools report together with the way out.
 func TestShellToolsReportSandboxStartupFailure(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	if !sandbox.Supported() {
@@ -196,7 +197,9 @@ func TestShellToolsReportSandboxStartupFailure(t *testing.T) {
 	base := t.TempDir()
 	realDir := filepath.Join(base, "real")
 	linkDir := filepath.Join(base, "link")
-	for _, d := range []string{filepath.Join(realDir, "dir"), filepath.Join(realDir, "c"), linkDir} {
+	// link/b -> real/dir, so link/b/../c is entered physically as real/c while the
+	// lexically cleaned path link/c is a different directory that exists as well.
+	for _, d := range []string{filepath.Join(realDir, "dir"), filepath.Join(realDir, "c"), filepath.Join(linkDir, "c")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatalf("MkdirAll %s: %v", d, err)
 		}
@@ -204,15 +207,23 @@ func TestShellToolsReportSandboxStartupFailure(t *testing.T) {
 	if err := os.Symlink(filepath.Join(realDir, "dir"), filepath.Join(linkDir, "b")); err != nil {
 		t.Fatalf("Symlink: %v", err)
 	}
-	ws := linkDir + "/b/../c" // filepath.Join would clean it; the kernel must see the raw form
-	if abs, _ := filepath.Abs(ws); fileExists(abs) {
-		t.Fatalf("precondition: cleaned path %s must not exist", abs)
-	}
+	ws := linkDir + "/b/../c" // filepath.Join would clean it; the parent and the child must see the raw form
 	marker := filepath.Join(realDir, "c", "never.txt")
 	const command = "echo ran > never.txt"
 
+	// Refused in the parent: a workspace that cannot be resolved names nothing the
+	// rule could be bound to, so no shell is spawned at all.
 	sh := &ShellTool{}
-	env := &Env{Workspace: ws, Sandbox: sandbox.ModeWorkspaceWrite}
+	env := &Env{Workspace: filepath.Join(linkDir, "missing"), Sandbox: sandbox.ModeWorkspaceWrite}
+	if _, err := sh.Execute(ctx, mustJSON(t, map[string]any{"command": command}), env); err == nil || !strings.Contains(err.Error(), "build sandbox shell:") {
+		t.Fatalf("unresolvable workspace error = %v, want the parent's refusal", err)
+	}
+	assertNoFile(t, marker)
+
+	// Refused in the child: the parent verified link/c, the shell's working
+	// directory is real/c, and the bootstrap binds nothing to a directory other than
+	// the one the parent verified.
+	env = &Env{Workspace: ws, Sandbox: sandbox.ModeWorkspaceWrite}
 	out, err := sh.Execute(ctx, mustJSON(t, map[string]any{"command": command}), env)
 	if err == nil {
 		t.Fatalf("shell returned nil error on sandbox start failure, out=%q", out)

@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -304,6 +306,112 @@ func TestDetachedWorker(t *testing.T) {
 			t.Fatalf("audit leaked %q: %s", leak, raw)
 		}
 	}
+}
+
+// TestDetachedCancelKillsWhatTheLeaderLeft: the lock is released when the leader
+// exits, but a member of its group that ignores SIGTERM must not outlive the
+// cancellation. "cancelled" is reported only once that member is gone too, and a
+// leader that merely drops its lock while it keeps running is not "cancelled" at all.
+func TestDetachedCancelKillsWhatTheLeaderLeft(t *testing.T) {
+	switch os.Getenv("R47_LEFTOVER") {
+	case "leader":
+		lock, err := adoptDetachedLock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		child := exec.Command(os.Args[0], "-test.run=^TestDetachedCancelKillsWhatTheLeaderLeft$")
+		child.Env = replaceEnv(os.Environ(), "R47_LEFTOVER=stubborn")
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprintf(os.Stdout, "ready %d\n", child.Process.Pid)
+		time.Sleep(10 * time.Second)
+		return
+	case "stubborn":
+		signal.Ignore(syscall.SIGTERM)
+		// Armed: from here on the TERM that stops the run does not stop this one.
+		fmt.Fprintln(os.Stdout, "armed")
+		time.Sleep(10 * time.Second)
+		return
+	}
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	root, err := runsRoot(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	id := strings.Repeat("c", 32)
+	f, err := root.OpenFile(id+".lock", os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestDetachedCancelKillsWhatTheLeaderLeft$")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.ExtraFiles = []*os.File{f}
+	cmd.Env = replaceEnv(os.Environ(), "R47_LEFTOVER=leader", "LYON_DETACHED_LOCK_FD=3", "LYON_DETACHED_RUN_ID="+id)
+	cmd.Stderr = os.Stderr
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { cmd.Process.Kill(); cmd.Wait() }()
+	var ready string
+	var stubborn int
+	lines := bufio.NewReader(pipe)
+	if _, err := fmt.Fscan(lines, &ready, &stubborn); err != nil || ready != "ready" || stubborn <= 0 {
+		t.Fatal(ready, stubborn, err)
+	}
+	if _, err := lines.ReadString('\n'); err != nil { // the rest of the "ready" line
+		t.Fatal(err)
+	}
+	if armed, err := lines.ReadString('\n'); err != nil || armed != "armed\n" {
+		t.Fatalf("the leader's child did not arm itself: %q %v", armed, err)
+	}
+	if group, err := syscall.Getpgid(stubborn); err != nil || group != cmd.Process.Pid {
+		t.Fatalf("the leader's child %d is in group %d, not the leader's %d: %v", stubborn, group, cmd.Process.Pid, err)
+	}
+	f.Close()
+	var out bytes.Buffer
+	if err = cancelRun(root, id, &out); err != nil || !strings.Contains(out.String(), "cancelled") {
+		t.Fatal(err, out.String())
+	}
+	if !leaderGone(stubborn) {
+		t.Fatalf("the leader's child %d outlived the cancellation", stubborn)
+	}
+	if err := syscall.Kill(stubborn, syscall.SIGTERM); !errors.Is(err, syscall.ESRCH) {
+		t.Fatalf("the leader's child %d still takes signals: %v", stubborn, err)
+	}
+	if auditCount(t) != 1 {
+		t.Fatal("the confirmed cancellation was not audited once")
+	}
+}
+
+// replaceEnv sets each NAME=value entry in env, replacing an earlier entry of the same
+// name, so a helper process sees the role the test chose and not the one it inherited.
+func replaceEnv(env []string, set ...string) []string {
+	name := func(kv string) string { k, _, _ := strings.Cut(kv, "="); return k }
+	out := env[:0:0]
+	for _, kv := range env {
+		keep := true
+		for _, s := range set {
+			if name(s) == name(kv) {
+				keep = false
+			}
+		}
+		if keep {
+			out = append(out, kv)
+		}
+	}
+	return append(out, set...)
 }
 
 func TestDetachedCancelSelf(t *testing.T) {

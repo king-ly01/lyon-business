@@ -150,6 +150,12 @@ func applyNetworkDeny() error {
 	if err != nil {
 		return err
 	}
+	return installSeccomp(program)
+}
+
+// installSeccomp stacks program on the calling thread under PR_SET_NO_NEW_PRIVS, which
+// is what lets an unprivileged process install it and what every descendant inherits.
+func installSeccomp(program []unix.SockFilter) error {
 	if _, _, errno := unix.Syscall(unix.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0); errno != 0 {
 		return os.NewSyscallError("prctl(PR_SET_NO_NEW_PRIVS)", errno)
 	}

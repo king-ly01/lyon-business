@@ -4,8 +4,10 @@ set -eu
 
 die() { printf 'lyonex: %s\n' "$*" >&2; exit 1; }
 
+# HTTPS only, TLS 1.2 at least, and every redirect back to HTTPS; plain HTTP is
+# for an explicit localhost or 127.0.0.1 base only, set in proto below.
 download() {
-    curl -q -gfsSL --proto "$proto" --max-redirs 5 --proto-redir '=https' -o "$tmp/$1" "$url/$1"
+    curl -q -gfsSL --proto "$proto" --tlsv1.2 --max-redirs 5 --proto-redir '=https' -o "$tmp/$1" "$url/$1"
 }
 
 cleanup() {
@@ -15,7 +17,9 @@ cleanup() {
 
 install_lyonex() {
     case $(uname -s) in
-        Linux) os=linux ;;
+        # HarmonyOS PC shares the Linux kernel and ABI; lyonex is pure-static
+        # (CGO_ENABLED=0), so the same linux asset runs on glibc and musl alike.
+        Linux|HarmonyOS|OpenHarmony|OHOS) os=linux ;;
         Darwin) os=darwin ;;
         *) die 'Unsupported OS' ;;
     esac
@@ -26,7 +30,10 @@ install_lyonex() {
     esac
     asset=lyonex-$os-$arch
     version=${LYONEX_VERSION:-latest}
-    base=${LYONEX_BASE_URL:-${LYONEX_MIRROR:-https://github.com/king-ly01/lyonex}}
+    # The release source has a variable of its own: LYONEX_BASE_URL names the
+    # model endpoint the CLI talks to and must never decide where a program
+    # comes from.
+    base=${LYONEX_RELEASE_BASE:-https://github.com/king-ly01/lyonex}
     dir=${LYONEX_INSTALL_DIR:-$HOME/.local/bin}
     case $dir in /*) ;; *) dir=$PWD/$dir ;; esac
     case $base in

@@ -522,7 +522,9 @@ func milliseconds(d time.Duration) uint32 {
 }
 
 // containerWorkspace resolves the workspace and refuses anything but a plain
-// directory: a link or junction could point the one writable grant elsewhere.
+// directory: a link or junction could point the one writable grant elsewhere. The
+// grant itself then descends with every ancestor held, which is what keeps the
+// directories on the way from being swapped for links between this check and it.
 func containerWorkspace(workspace string) (string, error) {
 	ws, err := filepath.Abs(workspace)
 	if err != nil {
@@ -650,64 +652,137 @@ func newKillOnCloseJob() (windows.Handle, error) {
 	return job, nil
 }
 
+// setWorkspaceAccess grants or revokes the SID's access to path and everything below
+// it, each entry through the handle it was inspected by, never a link target named
+// from outside. The ancestors of path are held open without delete sharing for the
+// whole walk and each entry the same way for as long as its own subtree is worked on:
+// nothing on the way can be renamed, removed or replaced meanwhile, and a link or
+// junction anywhere on the way is refused rather than followed, so the grant lands
+// on the directory the caller named and nowhere else.
 func setWorkspaceAccess(path string, sid *windows.SID, mode windows.ACCESS_MODE) error {
+	release, err := pinAncestors(path)
+	if err != nil {
+		return err
+	}
+	defer release()
+	const flags = windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+	var walk func(path string) error
+	walk = func(path string) error {
+		h, info, err := openPinned(path, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES)
+		if err != nil {
+			return fmt.Errorf("open workspace entry %s: %w", path, err)
+		}
+		// Held until the subtree below is done: the children are opened by name
+		// through this very directory.
+		defer windows.CloseHandle(h)
+		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return fmt.Errorf("%s: %w", path, errSnapshotSpecial)
+		}
+		dir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
+		if !dir && info.NumberOfLinks != 1 {
+			return fmt.Errorf("%s: %w", path, errSnapshotHardlink)
+		}
+		entry := windows.EXPLICIT_ACCESS{
+			AccessPermissions: containerWorkspaceAccess,
+			AccessMode:        mode,
+			Trustee: windows.TRUSTEE{
+				TrusteeForm:  windows.TRUSTEE_IS_SID,
+				TrusteeType:  windows.TRUSTEE_IS_USER,
+				TrusteeValue: windows.TrusteeValueFromSID(sid),
+			},
+		}
+		if dir {
+			entry.Inheritance = windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT
+		}
+		if err := mergeDACL(h, path, entry, flags); err != nil {
+			return err
+		}
+		if !dir {
+			return nil
+		}
+		children, err := os.ReadDir(path)
+		if err != nil {
+			return err
+		}
+		var errs []error
+		for _, child := range children {
+			if err := walk(filepath.Join(path, child.Name())); err != nil {
+				if mode == windows.GRANT_ACCESS {
+					return err
+				}
+				errs = append(errs, err)
+			}
+		}
+		return errors.Join(errs...)
+	}
+	return walk(path)
+}
+
+// openPinned opens path as it is, a link as the link itself rather than its target,
+// without delete sharing: while the handle is open the entry cannot be renamed,
+// removed or replaced, so whatever is done through the handle or opened below it by
+// name is what was inspected here. The caller closes the handle.
+func openPinned(path string, access uint32) (windows.Handle, windows.ByHandleFileInformation, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
-		return err
+		return 0, windows.ByHandleFileInformation{}, err
 	}
-	// Keep ancestors open without delete sharing while descending. Apply the ACL
-	// to the inspected handle, never by resolving a link target by name.
-	h, err := windows.CreateFile(name, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
+	h, err := windows.CreateFile(name, access, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE, nil, windows.OPEN_EXISTING,
 		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
 	if err != nil {
-		return fmt.Errorf("open workspace entry %s: %w", path, err)
+		return 0, windows.ByHandleFileInformation{}, err
 	}
-	defer windows.CloseHandle(h)
 	var info windows.ByHandleFileInformation
 	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
-		return err
+		windows.CloseHandle(h)
+		return 0, windows.ByHandleFileInformation{}, err
 	}
-	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-		return fmt.Errorf("%s: %w", path, errSnapshotSpecial)
-	}
-	dir := info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY != 0
-	if !dir && info.NumberOfLinks != 1 {
-		return fmt.Errorf("%s: %w", path, errSnapshotHardlink)
-	}
-	entry := windows.EXPLICIT_ACCESS{
-		AccessPermissions: containerWorkspaceAccess,
-		AccessMode:        mode,
-		Trustee: windows.TRUSTEE{
-			TrusteeForm:  windows.TRUSTEE_IS_SID,
-			TrusteeType:  windows.TRUSTEE_IS_USER,
-			TrusteeValue: windows.TrusteeValueFromSID(sid),
-		},
-	}
-	if dir {
-		entry.Inheritance = windows.SUB_CONTAINERS_AND_OBJECTS_INHERIT
-	}
-	const flags = windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION
-	if err := mergeDACL(h, path, entry, flags); err != nil {
-		return err
-	}
-	if !dir {
-		return nil
-	}
-	children, err := os.ReadDir(path)
+	return h, info, nil
+}
+
+// pinAncestors opens every directory from the volume root down to the parent of
+// path, each without delete sharing and as a plain directory or not at all, and
+// returns what closes them all. Until then no ancestor of path can be renamed,
+// removed or replaced, so a later open of path by name descends through the
+// directories that were inspected.
+func pinAncestors(path string) (release func(), err error) {
+	path, err = filepath.Abs(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var errs []error
-	for _, child := range children {
-		if err := setWorkspaceAccess(filepath.Join(path, child.Name()), sid, mode); err != nil {
-			if mode == windows.GRANT_ACCESS {
-				return err
-			}
-			errs = append(errs, err)
+	var handles []windows.Handle
+	release = func() {
+		for _, h := range handles {
+			windows.CloseHandle(h)
 		}
 	}
-	return errors.Join(errs...)
+	for dir := filepath.Dir(path); ; dir = filepath.Dir(dir) {
+		h, err := pinDirectory(dir)
+		if err != nil {
+			release()
+			return nil, err
+		}
+		handles = append(handles, h)
+		if parent := filepath.Dir(dir); parent == dir {
+			return release, nil
+		}
+	}
+}
+
+// pinDirectory opens path, which must be a plain directory, as it is and without
+// delete sharing: while the handle is open nothing can rename, remove or replace
+// the entry, so every later open of the path is this directory. The caller closes
+// the handle.
+func pinDirectory(path string) (windows.Handle, error) {
+	h, info, err := openPinned(path, windows.FILE_READ_ATTRIBUTES)
+	if err != nil {
+		return 0, fmt.Errorf("open %s: %w", path, err)
+	}
+	if info.FileAttributes&(windows.FILE_ATTRIBUTE_REPARSE_POINT|windows.FILE_ATTRIBUTE_DIRECTORY) != windows.FILE_ATTRIBUTE_DIRECTORY {
+		windows.CloseHandle(h)
+		return 0, fmt.Errorf("%s: %w", path, errSnapshotSpecial)
+	}
+	return h, nil
 }
 
 func mergeDACL(h windows.Handle, path string, entry windows.EXPLICIT_ACCESS, flags windows.SECURITY_INFORMATION) error {

@@ -7,6 +7,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/king-ly01/lyonex/internal/i18n"
@@ -354,6 +355,8 @@ func approvalSummary(choice int, toolName string) string {
 		return "✓ allow once: " + toolName
 	case 1:
 		return "✓ allow session: " + toolName
+	case 4:
+		return "✓ allow always: " + toolName + " (saving global rule)"
 	case 6:
 		return "✓ unsandboxed session: " + toolName
 	case 5:
@@ -372,6 +375,15 @@ func (t *Terminal) SelectApprovalContext(ctx context.Context, toolName string, c
 	return t.SelectLocalApproval(ctx, toolName, cap, detail, lang, StandardApproval)
 }
 
+// approvalGrace is how long after an approval that can run a command without the
+// sandbox opens before a key that allows anything counts. Such an approval opens
+// on Deny, and a key left over from before it opened, the second Enter of a
+// double press or a digit typed into what a moment ago was the prompt cannot be
+// the consent: for this long Enter, 1, 2, 4, 5, 6 and y do nothing, while the
+// keys that deny, Esc, 3 and n, answer at once. The arrow keys move the
+// selection and never end the window early.
+const approvalGrace = 400 * time.Millisecond
+
 type ApprovalMode int
 
 const (
@@ -381,11 +393,17 @@ const (
 	RequireUnsandboxedWithSession
 	OnceOnly
 	OnceOrUnsandboxed
+	// RememberApproval adds "4. Always allow globally", which saves an allow
+	// rule for the exact command in the user's rule file; the unsandboxed
+	// variant also offers running once without the sandbox.
+	RememberApproval
+	RememberUnsandboxedApproval
 )
 
 func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap permissions.Capability, detail string, lang string, mode ApprovalMode) (choice int, err error) {
 	onceOnly := mode == OnceOnly || mode == OnceOrUnsandboxed
-	unsandboxed := mode != StandardApproval && mode != OnceOnly && cap == permissions.CapShell && (toolName == "shell" || toolName == "background_run")
+	remember := mode == RememberApproval || mode == RememberUnsandboxedApproval
+	unsandboxed := mode != StandardApproval && mode != OnceOnly && mode != RememberApproval && cap == permissions.CapShell && (toolName == "shell" || toolName == "background_run")
 	if onceOnly && !t.isInteractive() {
 		return 2, nil
 	}
@@ -451,6 +469,10 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 		}
 	}
 	choices := []int{0, 1, 2}
+	if remember {
+		options = append(options, i18n.T(lang, "approval_always"))
+		choices = append(choices, 4)
+	}
 	cursor := 0
 	if required {
 		options = []string{i18n.T(lang, "unsandboxed_once"), i18n.T(lang, "unsandboxed_deny")}
@@ -464,6 +486,12 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 	if onceOnly {
 		cursor = 2
 	}
+	// The window starts as the popup first renders; only an unsandboxed approval,
+	// the one a stray key could talk into running a command outside the sandbox,
+	// is guarded.
+	now := t.clock()
+	openedAt := now()
+	inGrace := func() bool { return required && now().Sub(openedAt) < approvalGrace }
 	for {
 		var lines []string
 		lines = append(lines, wrapText(i18n.T(lang, "approval_title", toolName), maxCols)...)
@@ -537,6 +565,9 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 		case KeyDown:
 			cursor = (cursor + 1) % len(options)
 		case KeyEnter:
+			if inGrace() {
+				continue
+			}
 			_ = rs.Clear()
 			return finish(choices[cursor])
 		case KeyRune:
@@ -546,6 +577,9 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 					_ = rs.Clear()
 					return finish(2)
 				case '5', '6':
+					if inGrace() {
+						continue
+					}
 					if ke.Rune == '5' || mode == RequireUnsandboxedWithSession {
 						_ = rs.Clear()
 						return finish(int(ke.Rune - '0'))
@@ -569,6 +603,11 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 			case '3':
 				_ = rs.Clear()
 				return finish(2)
+			case '4':
+				if remember {
+					_ = rs.Clear()
+					return finish(4)
+				}
 			case '5':
 				if unsandboxed {
 					_ = rs.Clear()

@@ -1,8 +1,10 @@
-# irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+# [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
 & {
     $ErrorActionPreference = 'Stop'
     $version = if ($env:LYONEX_VERSION) { $env:LYONEX_VERSION } else { 'latest' }
-    $base = if ($env:LYONEX_BASE_URL) { $env:LYONEX_BASE_URL } elseif ($env:LYONEX_MIRROR) { $env:LYONEX_MIRROR } else { 'https://github.com/king-ly01/lyonex' }
+    # The release source has a variable of its own: LYONEX_BASE_URL names the model
+    # endpoint the CLI talks to and must never decide where a program comes from.
+    $base = if ($env:LYONEX_RELEASE_BASE) { $env:LYONEX_RELEASE_BASE } else { 'https://github.com/king-ly01/lyonex' }
     $installDir = if ($env:LYONEX_INSTALL_DIR) { $env:LYONEX_INSTALL_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
     $installDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installDir)
     if ($installDir.Contains(';')) { throw 'Install directory cannot contain a semicolon' }
@@ -16,9 +18,13 @@
         default { throw "Unsupported architecture: $cpu" }
     }
     $asset = "lyonex-windows-$arch.exe"
+    # HTTPS anywhere, or plain HTTP to this machine only; a host, and nothing before it.
+    function Test-SafeUri([uri]$candidate) {
+        $candidate.IsAbsoluteUri -and $candidate.Host -and !$candidate.UserInfo -and
+            ($candidate.Scheme -eq 'https' -or ($candidate.Scheme -eq 'http' -and $candidate.Host -in 'localhost', '127.0.0.1'))
+    }
     $uri = [uri]$base
-    if ($base -match '[@?#]' -or !$uri.IsAbsoluteUri -or !$uri.Host -or $uri.UserInfo -or $uri.Query -or $uri.Fragment -or
-        ($uri.Scheme -ne 'https' -and !($uri.Scheme -eq 'http' -and $uri.Host -in 'localhost','127.0.0.1'))) {
+    if ($base -match '[@?#]' -or !(Test-SafeUri $uri) -or $uri.Query -or $uri.Fragment) {
         throw 'Use HTTPS or a local HTTP server on localhost or 127.0.0.1.'
     }
     if ($version -notmatch '\A[a-zA-Z0-9._+-]+\z' -or $version -in '.', '..') { throw 'Invalid release tag' }
@@ -44,7 +50,10 @@
                     if ([int]$response.StatusCode -in 301,302,303,307,308) {
                         if ($null -eq $response.Headers.Location) { throw 'Invalid download redirect' }
                         $source = [uri]::new($source, $response.Headers.Location)
-                        if ($i -ge 5 -or $source.Scheme -ne 'https') { throw 'Invalid download redirect' }
+                        # Every hop meets the same rule as the base: HTTPS to a host, or
+                        # HTTP to this machine, and no user information; a CDN's signed
+                        # query string is fine.
+                        if ($i -ge 5 -or !(Test-SafeUri $source)) { throw 'Invalid download redirect' }
                         continue
                     }
                     $response.EnsureSuccessStatusCode() | Out-Null

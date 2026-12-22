@@ -407,7 +407,7 @@ func (tm *TaskManager) start(workDir, sessionID, command string, mode sandbox.Mo
 	if err != nil {
 		return nil, err
 	}
-	cmd, err := sandbox.BuildShellCommand(mode, workDir, command)
+	cmd, err := sandbox.BuildBackgroundCommand(mode, workDir, command)
 	if err != nil {
 		return nil, err
 	}
@@ -680,7 +680,7 @@ type ManageTaskTool struct{}
 func (t *ManageTaskTool) Name() string                       { return "manage_task" }
 func (t *ManageTaskTool) Capability() permissions.Capability { return permissions.CapShell }
 func (t *ManageTaskTool) Description() string {
-	return "List, inspect, wait for, kill or clear background tasks. Verify stopped tasks with file checks. Exit code alone is not business verification."
+	return "List, inspect, wait for, kill or clear background tasks. Verify stopped tasks with file checks. Exit code, process_running or window_title alone are not business verification."
 }
 func (t *ManageTaskTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
@@ -689,7 +689,7 @@ func (t *ManageTaskTool) Parameters() json.RawMessage {
 			"action": {"type": "string", "enum": ["list", "status", "kill","clear","wait","verify","subagents"]},
    "timeout_secs":{"type":"integer","default":10,"maximum":60},
    "path":{"type":"string"},"sha256":{"type":"string"},
-   "checks":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["exit_code","non_empty","file_size","file_exists","sha256","regex","json_field"]},"path":{"type":"string"},"expected":{},"pattern":{"type":"string"},"min_bytes":{"type":"integer"},"max_bytes":{"type":"integer"},"pointer":{"type":"string"},"exists":{"type":"boolean"},"equals":{}}}},
+   "checks":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","required":["kind"],"properties":{"kind":{"enum":["exit_code","non_empty","file_size","file_exists","sha256","regex","json_field","process_running","window_title"]},"path":{"type":"string"},"expected":{},"pattern":{"type":"string","description":"Regex over the file, or over visible top-level window titles for window_title; a window_title check fails where titles cannot be read."},"name":{"type":"string","minLength":1,"maxLength":128,"description":"Executable name only, without paths or control characters."},"min_bytes":{"type":"integer"},"max_bytes":{"type":"integer"},"pointer":{"type":"string"},"exists":{"type":"boolean"},"equals":{}}}},
 			"task_id": {"type": "string"}
 		},
 		"required": ["action"]

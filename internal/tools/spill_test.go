@@ -171,6 +171,39 @@ func TestSpillRedactsCredentials(t *testing.T) {
 	}
 }
 
+// TestRedactOutputAuthorizationSchemes: the credential after an Authorization header
+// goes whole, whatever the scheme; `Token` used to be left as a word with the secret
+// after it in place. A quoted password goes whole too, spaces and all.
+func TestRedactOutputAuthorizationSchemes(t *testing.T) {
+	for _, tc := range []struct{ in, want string }{
+		{"Authorization: Token abc123secret", "Authorization: Token [REDACTED]"},
+		{"Authorization: TOKEN abc123secret", "Authorization: TOKEN [REDACTED]"},
+		{"Authorization:Token abc123secret", "Authorization:Token [REDACTED]"},
+		{"Authorization: Bearer abc123secret", "Authorization: Bearer [REDACTED]"},
+		{"Authorization: Basic abc123secret", "Authorization: Basic [REDACTED]"},
+		{`curl -H "Authorization: Token abc123secret" https://api.github.com`, `curl -H "Authorization: Token [REDACTED] https://api.github.com`}, // the closing quote goes with the value
+		{`proxy-authorization = token abc123secret`, `proxy-authorization = token [REDACTED]`},
+		{`token: Token abc123secret`, `token: Token [REDACTED]`},
+		{`password="my secret words"`, `password=[REDACTED]`},
+		{`password='my secret words'`, `password=[REDACTED]`},
+		{`{"password": "my secret words", "next": "value"}`, `{"password": [REDACTED], "next": "value"}`},
+		{`password="never closed on this line`, `password=[REDACTED]`},
+		{`password="my secret words" next=value`, `password=[REDACTED] next=value`},
+		{`the token is here`, `the token is here`},
+	} {
+		if got := RedactOutput(tc.in); got != tc.want {
+			t.Errorf("RedactOutput(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+	for _, secret := range []string{"abc123secret", "my secret words", " beta", "gamma"} {
+		for _, in := range []string{"Authorization: Token abc123secret", `password="my secret words"`} {
+			if got := RedactOutput(in); strings.Contains(got, secret) {
+				t.Errorf("RedactOutput(%q) = %q keeps %q", in, got, secret)
+			}
+		}
+	}
+}
+
 func TestReadToolOutputSecurity(t *testing.T) {
 	env := spillTestEnv(t)
 	var b spillBuffer

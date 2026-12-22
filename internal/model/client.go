@@ -50,6 +50,20 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Message)
 }
 
+// errStyle is what an upstream error is reported with: the interface language
+// for advice, and the key that must never appear in anything the error says.
+type errStyle struct {
+	lang   string
+	apiKey string
+}
+
+func (c *Client) errStyle() errStyle {
+	if c == nil {
+		return errStyle{}
+	}
+	return errStyle{lang: c.Lang, apiKey: c.APIKey}
+}
+
 // ErrTruncatedStream indicates an upstream SSE stream ended prematurely without
 // a terminal completion marker or completed status.
 var ErrTruncatedStream = errors.New("upstream SSE stream truncated before completion")
@@ -230,7 +244,9 @@ func WithRateLimitObserver(ctx context.Context, notify func()) context.Context {
 func (c *Client) doAttemptWithRetry(
 	ctx context.Context,
 	buildReq func() (*http.Request, error),
-	consume func(resp *http.Response) (retry bool, err error),
+	// consume reports the usage the attempt produced, if any, which settles
+	// the hold the attempt has on the token budget.
+	consume func(resp *http.Response) (retry bool, usage Usage, err error),
 ) error {
 	switching, _ := ctx.Value(fallbackKey{}).(bool)
 	waitForRetry := func(delay time.Duration) error {
@@ -252,11 +268,16 @@ func (c *Client) doAttemptWithRetry(
 		if err != nil {
 			return err
 		}
-		if err := turnBudget(ctx).beforeAttempt(); err != nil {
+		// The attempt holds an estimate against the token cap until it is
+		// answered, so requests running side by side cannot each spend what
+		// the others have only reserved.
+		held, err := turnBudget(ctx).admit(EstimateTokens(req.ContentLength))
+		if err != nil {
 			return err
 		}
 		resp, err := c.HTTPClient.Do(req)
 		if err != nil {
+			held.release()
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -282,6 +303,12 @@ func (c *Client) doAttemptWithRetry(
 			}
 			return lastErr
 		}
+		// From here every read of the body, the error body of a non-2xx answer
+		// included, waits no longer than the idle timeout for its next bytes: a
+		// server that sends the headers and then stalls is answered with the
+		// status's own retry or error, not held here for as long as it keeps the
+		// connection open.
+		resp.Body = &idleTimeoutReadCloser{body: resp.Body, timeout: c.idleTimeout()}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			if resp.StatusCode == http.StatusTooManyRequests {
@@ -291,6 +318,7 @@ func (c *Client) doAttemptWithRetry(
 			}
 			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
 			_ = resp.Body.Close()
+			held.release()
 
 			parsedErr := c.parseHTTPError(resp.StatusCode, bodyBytes)
 			var qErr *QuotaError
@@ -309,8 +337,9 @@ func (c *Client) doAttemptWithRetry(
 			return parsedErr
 		}
 
-		retry, err := consume(resp)
+		retry, usage, err := consume(resp)
 		_ = resp.Body.Close()
+		held.settle(usage)
 		if err == nil {
 			return nil
 		}
@@ -464,16 +493,19 @@ func (r *responsesEventResponse) nonTerminalDetails() (status, reason string, fa
 	return status, reason, failed
 }
 
-func responsesTruncatedEventError(eventType, status, reason, code, msg string) error {
+func responsesTruncatedEventError(style errStyle, eventType, status, reason, code, msg string) error {
 	detail := eventType
 	if status != "" && !strings.Contains(detail, status) {
 		detail += " (" + status + ")"
 	}
+	// The reason is upstream text like code and message: a provider that
+	// echoes the request would otherwise put the key into the error.
+	reason = redactSecrets(strings.TrimSpace(reason), style.apiKey)
 	if reason != "" {
 		detail += ": " + reason
 	}
-	code = strings.TrimSpace(code)
-	msg = strings.TrimSpace(msg)
+	code = redactSecrets(strings.TrimSpace(code), style.apiKey)
+	msg = redactSecrets(strings.TrimSpace(msg), style.apiKey)
 	switch {
 	case code != "" && msg != "":
 		detail += " (" + code + ": " + msg + ")"
@@ -544,6 +576,16 @@ func (r *idleTimeoutReadCloser) Close() error {
 	return r.body.Close()
 }
 
+// idleTimeout is how long a read of a response body may wait for its next bytes:
+// the stream setting, or for a client built without one the environment, whose
+// default is five minutes.
+func (c *Client) idleTimeout() time.Duration {
+	if c.StreamIdleTimeout > 0 {
+		return c.StreamIdleTimeout
+	}
+	return parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS"))
+}
+
 func (c *Client) doStreamWithRetry(
 	ctx context.Context,
 	buildReq func() (*http.Request, error),
@@ -552,7 +594,7 @@ func (c *Client) doStreamWithRetry(
 	source string,
 ) (*ChatResponse, error) {
 	var result *ChatResponse
-	err := c.doAttemptWithRetry(ctx, buildReq, func(resp *http.Response) (bool, error) {
+	err := c.doAttemptWithRetry(ctx, buildReq, func(resp *http.Response) (bool, Usage, error) {
 		var gate *streamEventGate
 		var emit func(StreamEvent)
 		if onEvent != nil {
@@ -572,19 +614,13 @@ func (c *Client) doStreamWithRetry(
 				}
 			}
 		}
-		idle := c.StreamIdleTimeout
-		if idle <= 0 {
-			idle = parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS"))
-		}
-		resp.Body = &idleTimeoutReadCloser{body: resp.Body, timeout: idle}
 		res, err := parseResp(resp, emit)
 		if res != nil && res.Usage != (Usage{}) {
 			reported = res.Usage
 		}
-		budget.charge(reported)
 		if err != nil {
 			retry := isRetryableStreamErr(err) && (gate == nil || !gate.flushed)
-			return retry, err
+			return retry, reported, err
 		}
 		if gate != nil {
 			gate.flush()
@@ -593,7 +629,7 @@ func (c *Client) doStreamWithRetry(
 			res.ReasoningSource = source
 		}
 		result = res
-		return false, nil
+		return false, reported, nil
 	})
 	if err != nil {
 		return nil, err
@@ -635,9 +671,11 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// isTransientStatus reports the statuses a provider fails with and recovers
+// from by itself, so the same request is worth sending again.
 func isTransientStatus(code int) bool {
 	switch code {
-	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusInternalServerError, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
 		return true
 	default:
 		return false
@@ -654,7 +692,7 @@ func (c *Client) parseHTTPError(status int, body []byte) error {
 	if payload.Message == "" {
 		payload.Message = strings.TrimSpace(string(body))
 	}
-	return classifyError(status, payload.Error, errorCode(payload.Code), payload.Message, c.Lang)
+	return classifyError(status, payload.Error, errorCode(payload.Code), payload.Message, c.errStyle())
 }
 
 func errorCode(raw json.RawMessage) string {
@@ -666,15 +704,19 @@ func errorCode(raw json.RawMessage) string {
 	return code
 }
 
-func parseStreamError(raw json.RawMessage, lang string) error {
+func parseStreamError(raw json.RawMessage, style errStyle) error {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
 		return nil
 	}
-	return classifyError(http.StatusOK, raw, "", string(raw), lang)
+	return classifyError(http.StatusOK, raw, "", string(raw), style)
 }
 
-func classifyError(status int, raw json.RawMessage, code, msg, lang string) error {
+// classifyError turns an upstream error payload into an APIError or, when it
+// names a quota problem, a QuotaError with localized advice. Whatever it says
+// about the request comes back without the key or any other credential: an
+// upstream that echoes the request must not put them into the error.
+func classifyError(status int, raw json.RawMessage, code, msg string, style errStyle) error {
 	var detail struct {
 		Message string          `json:"message"`
 		Type    string          `json:"type"`
@@ -693,6 +735,8 @@ func classifyError(status int, raw json.RawMessage, code, msg, lang string) erro
 			msg = detail.Message
 		}
 	}
+	code = redactSecrets(code, style.apiKey)
+	msg = redactSecrets(msg, style.apiKey)
 
 	lowerAll := strings.ToLower(code + " " + detail.Type + " " + msg)
 	quotaTokens := []string{
@@ -709,7 +753,7 @@ func classifyError(status int, raw json.RawMessage, code, msg, lang string) erro
 			if reason == "" {
 				reason = tok
 			}
-			return &QuotaError{Code: reason, Message: msg, Advice: i18n.T(lang, "quota_error_advice", reason)}
+			return &QuotaError{Code: reason, Message: msg, Advice: i18n.T(style.lang, "quota_error_advice", reason)}
 		}
 	}
 
@@ -783,18 +827,18 @@ func (c *Client) fetchModelsURL(ctx context.Context, endpoint string) ([]ModelIn
 		}
 		c.setHeaders(req)
 		return req, nil
-	}, func(resp *http.Response) (bool, error) {
+	}, func(resp *http.Response) (bool, Usage, error) {
 		var out struct {
 			Data []ModelInfo `json:"data"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 4*1024*1024)).Decode(&out); err != nil {
-			return false, fmt.Errorf("decode models response: %w", err)
+			return false, Usage{}, fmt.Errorf("decode models response: %w", err)
 		}
 		sort.Slice(out.Data, func(i, j int) bool {
 			return out.Data[i].ID < out.Data[j].ID
 		})
 		models = out.Data
-		return false, nil
+		return false, Usage{}, nil
 	})
 	if err != nil {
 		return nil, err
@@ -907,17 +951,17 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 		// Handle non-streaming JSON fallback if server returned application/json
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
 		if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
-			return parseNonStreamingChatWithLang(resp.Body, emit, c.Lang)
+			return parseNonStreamingChatWith(resp.Body, emit, c.errStyle())
 		}
-		return parseChatStream(resp.Body, emit, c.Lang, &streamProgress{notify: progress})
+		return parseChatStream(resp.Body, emit, c.errStyle(), &streamProgress{notify: progress})
 	}, onEvent, curSource)
 }
 
 func parseNonStreamingChat(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error) {
-	return parseNonStreamingChatWithLang(r, onEvent, "")
+	return parseNonStreamingChatWith(r, onEvent, errStyle{})
 }
 
-func parseNonStreamingChatWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (*ChatResponse, error) {
+func parseNonStreamingChatWith(r io.Reader, onEvent func(StreamEvent), style errStyle) (*ChatResponse, error) {
 	var raw struct {
 		Error   json.RawMessage `json:"error"`
 		Choices []struct {
@@ -932,7 +976,7 @@ func parseNonStreamingChatWithLang(r io.Reader, onEvent func(StreamEvent), lang 
 	if err := json.NewDecoder(br).Decode(&raw); err != nil {
 		return nil, err
 	}
-	if err := parseStreamError(raw.Error, lang); err != nil {
+	if err := parseStreamError(raw.Error, style); err != nil {
 		return nil, err
 	}
 	res := &ChatResponse{Usage: raw.Usage}
@@ -991,10 +1035,10 @@ func parseChatSSE(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error)
 }
 
 func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (*ChatResponse, error) {
-	return parseChatStream(r, onEvent, lang, nil)
+	return parseChatStream(r, onEvent, errStyle{lang: lang}, nil)
 }
 
-func parseChatStream(r io.Reader, onEvent func(StreamEvent), lang string, progress *streamProgress) (*ChatResponse, error) {
+func parseChatStream(r io.Reader, onEvent func(StreamEvent), style errStyle, progress *streamProgress) (*ChatResponse, error) {
 	defer progress.advance(ProgressEnd)
 	scanner := bufio.NewScanner(r)
 	scanner.Split(scanSSELines)
@@ -1042,7 +1086,7 @@ func parseChatStream(r io.Reader, onEvent func(StreamEvent), lang string, progre
 		if err := decodeSSEJSON(data, &chunk); err != nil {
 			return nil, err
 		}
-		if err := parseStreamError(chunk.Error, lang); err != nil {
+		if err := parseStreamError(chunk.Error, style); err != nil {
 			return nil, err
 		}
 		if chunk.Usage != nil {
@@ -1141,10 +1185,20 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 	for _, m := range req.Messages {
 		switch m.Role {
 		case "system":
-			if instructions.Len() > 0 {
-				instructions.WriteString("\n\n")
+			// The official plan rejects a system input item with HTTP 400. The leading
+			// prompts ride as instructions; a mid-history system message (a compaction
+			// summary) keeps its place as a developer item instead of being hoisted.
+			if len(inputItems) == 0 {
+				if instructions.Len() > 0 {
+					instructions.WriteString("\n\n")
+				}
+				instructions.WriteString(m.Content)
+			} else if strings.TrimSpace(m.Content) != "" {
+				inputItems = append(inputItems, map[string]any{
+					"role":    "developer",
+					"content": m.Content,
+				})
 			}
-			instructions.WriteString(m.Content)
 		case "tool":
 			inputItems = append(inputItems, map[string]any{
 				"type":    "function_call_output",
@@ -1245,7 +1299,7 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 		c.setHeaders(httpReq)
 		return httpReq, nil
 	}, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
-		return parseResponsesStream(resp.Body, emit, c.Lang, &streamProgress{notify: progress})
+		return parseResponsesStream(resp.Body, emit, c.errStyle(), &streamProgress{notify: progress})
 	}, onEvent, c.ReasoningSource(req.Model))
 }
 
@@ -1254,10 +1308,10 @@ func parseResponsesSSE(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, e
 }
 
 func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (*ChatResponse, error) {
-	return parseResponsesStream(r, onEvent, lang, nil)
+	return parseResponsesStream(r, onEvent, errStyle{lang: lang}, nil)
 }
 
-func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), lang string, progress *streamProgress) (*ChatResponse, error) {
+func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), style errStyle, progress *streamProgress) (*ChatResponse, error) {
 	defer progress.advance(ProgressEnd)
 	scanner := bufio.NewScanner(r)
 	scanner.Split(scanSSELines)
@@ -1303,11 +1357,11 @@ func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), lang string, p
 		if err := decodeSSEJSON(data, &ev); err != nil {
 			return nil, err
 		}
-		if err := parseStreamError(ev.Error, lang); err != nil {
+		if err := parseStreamError(ev.Error, style); err != nil {
 			return nil, err
 		}
 		if ev.Response != nil {
-			if err := parseStreamError(ev.Response.Error, lang); err != nil {
+			if err := parseStreamError(ev.Response.Error, style); err != nil {
 				return nil, err
 			}
 		}
@@ -1388,10 +1442,10 @@ func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), lang string, p
 			}
 		case "response.incomplete", "response.failed", "response.canceled", "response.cancelled", "error":
 			status, reason, _ := ev.Response.nonTerminalDetails()
-			return nil, responsesTruncatedEventError(ev.Type, status, reason, ev.Code, ev.Message)
+			return nil, responsesTruncatedEventError(style, ev.Type, status, reason, ev.Code, ev.Message)
 		case "response.completed", "response.done":
 			if status, reason, failed := ev.Response.nonTerminalDetails(); failed {
-				return nil, responsesTruncatedEventError(ev.Type, status, reason, ev.Code, ev.Message)
+				return nil, responsesTruncatedEventError(style, ev.Type, status, reason, ev.Code, ev.Message)
 			}
 			sawCompleted = true
 			if ev.Response != nil && ev.Response.Usage != nil {

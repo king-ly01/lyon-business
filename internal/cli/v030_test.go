@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -369,13 +370,18 @@ func TestV030AutoCompactTokenBudgetAndFallbackE2E(t *testing.T) {
 			}
 			recent(w, r)
 		},
+		// A 500 is transient: the summarizer is retried once before the engine
+		// falls back to pruning.
+		func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "summary unavailable", http.StatusInternalServerError)
+		},
 		func(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "summary unavailable", http.StatusInternalServerError)
 		},
 		sseHandler("completed after fallback", "", nil))
 	configureProfile(t, srv.URL(), "mock-model")
 	code, out, stderr := runHeadlessCLI(t, []string{"-C", ws, "--resume", id, "-p", "read three files"})
-	if code != 0 || out != "completed after fallback\n" || len(srv.requestModels()) != 5 {
+	if code != 0 || out != "completed after fallback\n" || len(srv.requestModels()) != 6 {
 		t.Fatalf("code=%d out=%q stderr=%q calls=%v", code, out, stderr, srv.requestModels())
 	}
 	before := v030RequestBody(t, srv, 2)
@@ -397,7 +403,7 @@ func TestV030AutoCompactTokenBudgetAndFallbackE2E(t *testing.T) {
 	if _, ok := v030FindMessage(v030RequestBody(t, srv, 3), "user", "Summarize", "old-head", "old-tail"); !ok {
 		t.Fatal("HTTP 500 did not target the summarizer request")
 	}
-	after := v030RequestBody(t, srv, 4)
+	after := v030RequestBody(t, srv, 5)
 	old, ok := findToolMessage(after, "old")
 	if !ok || !strings.HasPrefix(old, "[pruned earlier tool output ") ||
 		!v030InOrder(old, "old-head", "...[trimmed ", "old-tail") || utf8.RuneCountInString(old) > 300 {
@@ -1164,7 +1170,10 @@ func TestV030AutoCompactionE2E(t *testing.T) {
 	const summary = "SUMMARY: the user asked to read all files; earlier ones were read."
 	handlers := append(steps(), sseHandler(summary, "", nil), sseHandler("done with summary", "", nil), sseHandler("resumed after compaction", "", nil))
 	handlers = append(handlers, steps()...)
+	// The 500 is transient, so the summarizer is retried once before pruning.
 	handlers = append(handlers, func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "summarizer unavailable", http.StatusInternalServerError)
+	}, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "summarizer unavailable", http.StatusInternalServerError)
 	}, sseHandler("done with pruning", "", nil))
 	srv := newCLIChatServer(t, handlers...)
@@ -1182,7 +1191,7 @@ func TestV030AutoCompactionE2E(t *testing.T) {
 			t.Fatalf("run %d (%s): code=%d out=%q stderr=%q", i+1, leg.prompt, code, out, stderr)
 		}
 	}
-	if calls := len(srv.requestPaths()); calls != 2*n+5 {
+	if calls := len(srv.requestPaths()); calls != 2*n+6 {
 		t.Fatalf("model calls = %d, want %d: %v", calls, 2*n+5, srv.requestPaths())
 	}
 
@@ -1245,7 +1254,7 @@ func TestV030AutoCompactionE2E(t *testing.T) {
 	if smsgs := v030Messages(t, v030RequestBody(t, srv, 2*n+3)); len(smsgs) != 2 || !strings.HasPrefix(smsgs[1].Content, "Summarize this conversation history:") {
 		t.Errorf("request %d must be the summarizer request that received HTTP 500: %+v", 2*n+4, smsgs)
 	}
-	pruned := v030RequestBody(t, srv, 2*n+4)
+	pruned := v030RequestBody(t, srv, 2*n+5)
 	msgs = v030Messages(t, pruned)
 	if len(msgs) != 2+2*n {
 		t.Errorf("pruning changed the message count: %d messages including the system prompt", len(msgs))
@@ -1377,7 +1386,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.15.2"},
+		"clientInfo": map[string]any{"name": "lyonex", "version": "0.15.3"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{
@@ -1557,9 +1566,41 @@ func TestLocalUnavailableSessionApproval(t *testing.T) {
 		toolCall("second", "shell", `{"command":"echo second >> approved.txt"}`),
 	}), sseHandler("done", "", nil))
 	configureProfile(t, srv.URL(), "mock-model")
-	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "run both\r\x1b[A\r/exit\r")
+
+	// The review of a required unsandboxed run opens with a grace window that
+	// ignores a decision key: a key still held from the prompt before approves
+	// nothing. The choice is typed once the review has been on screen past it.
+	pr, pw := io.Pipe()
+	var out lockedBuffer
+	var stderr bytes.Buffer
+	term := ui.NewTestTerminal(pr, &out, 100, 30, false)
+	done := make(chan int, 1)
+	go func() { done <- Run([]string{"-C", ws}, term, &out, &stderr) }()
+	if _, err := io.WriteString(pw, "run both\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the unsandboxed review", func() bool {
+		return strings.Contains(out.String(), "6. Allow unsandboxed this session")
+	})
+	time.Sleep(600 * time.Millisecond)
+	if _, err := io.WriteString(pw, "\x1b[A\r"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the turn to finish", func() bool {
+		return strings.Count(out.String(), "lyonex> ") >= 2 && strings.Contains(out.String(), "done")
+	})
+	if _, err := io.WriteString(pw, "/exit\r"); err != nil {
+		t.Fatal(err)
+	}
+	_ = pw.Close()
+	var code int
+	select {
+	case code = <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("REPL did not exit")
+	}
 	b, err := os.ReadFile(filepath.Join(ws, "approved.txt"))
-	if code != 0 || err != nil || strings.Join(strings.Fields(string(b)), " ") != "first second" || !strings.Contains(out, "6. Allow unsandboxed this session") {
-		t.Fatalf("exit %d: %v %q %s %s", code, err, b, out, stderr)
+	if code != 0 || err != nil || strings.Join(strings.Fields(string(b)), " ") != "first second" || !strings.Contains(out.String(), "6. Allow unsandboxed this session") {
+		t.Fatalf("exit %d: %v %q %s %s", code, err, b, out.String(), stderr.String())
 	}
 }

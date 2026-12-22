@@ -15,6 +15,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/king-ly01/lyonex/internal/store"
 )
@@ -31,6 +33,7 @@ type ManageArgs struct {
 type Assertion struct {
 	Kind     string          `json:"kind"`
 	Path     string          `json:"path"`
+	Name     string          `json:"name"`
 	Expected json.RawMessage `json:"expected"`
 	Min      *uint64         `json:"min_bytes"`
 	Max      *uint64         `json:"max_bytes"`
@@ -48,7 +51,21 @@ var fields = map[string][]string{
 	"exit_code": {"expected"}, "non_empty": {"path"}, "file_exists": {"path", "expected"},
 	"file_size": {"path", "min_bytes", "max_bytes"}, "regex": {"path", "pattern", "expected"},
 	"sha256": {"path", "expected"}, "json_field": {"path", "pointer", "exists", "equals"},
+	"process_running": {"name", "expected"}, "window_title": {"pattern", "expected"},
 }
+
+// artifactKind reports whether a check reads a file the task produced. Only such a
+// check establishes that the task did its business: an exit code, a process being
+// alive or a window title says nothing about the artifacts, and a verification made
+// of those alone is never business_verified, however well it passes.
+func artifactKind(kind string) bool {
+	switch kind {
+	case "file_exists", "file_size", "non_empty", "sha256", "regex", "json_field":
+		return true
+	}
+	return false
+}
+
 var invalidCheck = errors.New("invalid verification check")
 var deniedPath = errors.New("verification path denied")
 
@@ -67,12 +84,21 @@ func (c *Assertion) UnmarshalJSON(data []byte) error {
 }
 
 func (c *Assertion) validate() error {
-	if c.Kind != "exit_code" && strings.TrimSpace(c.Path) == "" {
+	if !artifactKind(c.Kind) && c.Kind != "exit_code" && c.Kind != "process_running" && c.Kind != "window_title" && strings.TrimSpace(c.Path) == "" {
 		return invalidCheck
 	}
 	switch c.Kind {
 	case "exit_code":
 		if json.Unmarshal(c.Expected, &c.code) != nil {
+			return invalidCheck
+		}
+	case "process_running":
+		// An executable name, never a path or a pattern: the lookup is exact.
+		if c.Name == "" || utf8.RuneCountInString(c.Name) > 128 || strings.ContainsAny(c.Name, "/\\") || strings.ContainsFunc(c.Name, unicode.IsControl) {
+			return invalidCheck
+		}
+		c.want = true
+		if c.Expected != nil && json.Unmarshal(c.Expected, &c.want) != nil {
 			return invalidCheck
 		}
 	case "non_empty":
@@ -87,12 +113,12 @@ func (c *Assertion) validate() error {
 		if _, err := hex.DecodeString(c.digest); err != nil {
 			return invalidCheck
 		}
-	case "regex", "file_exists":
+	case "regex", "file_exists", "window_title":
 		c.want = true
 		if c.Expected != nil && json.Unmarshal(c.Expected, &c.want) != nil {
 			return invalidCheck
 		}
-		if c.Kind == "regex" {
+		if c.Kind != "file_exists" {
 			if c.Pattern == "" || len(c.Pattern) > 65536 {
 				return invalidCheck
 			}
@@ -223,25 +249,52 @@ func (a ManageArgs) verify(env *Env) (string, error) {
 		files[path] = f
 	}
 	code := s.processCode()
-	business, artifactsOK, all := false, true, true
+	business, checksOK, all := false, true, true
 	results := make([]map[string]any, 0, len(a.Checks))
 	for _, c := range a.Checks {
-		pass := code != nil && *code == c.code
+		pass, detail := c.evaluate(files[c.Path], code)
+		business = business || artifactKind(c.Kind)
 		if c.Kind != "exit_code" {
-			business = true
-			pass = c.inspect(files[c.Path])
-			artifactsOK = artifactsOK && pass
+			checksOK = checksOK && pass
 		}
 		all = all && pass
-		results = append(results, map[string]any{"kind": c.Kind, "passed": pass})
+		result := map[string]any{"kind": c.Kind, "passed": pass}
+		if detail != "" {
+			result["detail"] = detail
+		}
+		results = append(results, result)
 	}
-	verified := business && artifactsOK
+	verified := business && checksOK
 	out, err := json.Marshal(map[string]any{
 		"task_id": s.ID, "status": "verified",
 		"process":           map[string]any{"status": s.Status, "exit_code": code, "exited_ok": s.Status == TaskDone && s.ExitCode == 0},
 		"business_verified": verified, "passed": verified && all, "provenance_verified": false, "results": results,
 	})
 	return string(out), err
+}
+
+// evaluate runs one check: f is the artifact opened for its path, nil when the file is
+// missing, and code the task's exit code when it has one. The platform inspections
+// fail closed: when the host cannot look, the check does not pass, whatever is expected,
+// and detail says so.
+func (c *Assertion) evaluate(f *os.File, code *int) (pass bool, detail string) {
+	switch c.Kind {
+	case "exit_code":
+		return code != nil && *code == c.code, ""
+	case "process_running":
+		running, ok := processRunning(c.Name)
+		if !ok {
+			return false, "process inspection unavailable"
+		}
+		return running == c.want, ""
+	case "window_title":
+		found, ok := windowTitle(c.pattern)
+		if !ok {
+			return false, "window inspection unavailable"
+		}
+		return found == c.want, ""
+	}
+	return c.inspect(f), ""
 }
 
 func (c Assertion) inspect(f *os.File) bool {
@@ -334,13 +387,22 @@ func VerifyDelegate(workspace string, checks []Assertion) ([]string, error) {
 		files[path] = f
 	}
 	var failures []string
+	hasArtifact := false
 	for i, c := range checks {
 		if c.validate() != nil {
 			return nil, invalidCheck
 		}
-		if c.Kind == "exit_code" || !c.inspect(files[c.Path]) {
+		pass, _ := c.evaluate(files[c.Path], nil)
+		hasArtifact = hasArtifact || artifactKind(c.Kind)
+		if c.Kind == "exit_code" || !pass {
 			failures = append(failures, fmt.Sprintf("#%d %s", i+1, c.Kind))
 		}
+	}
+	// A delegate is verified by what it produced. Signals alone (a process
+	// alive, a window title) say nothing about the artifacts, so however well
+	// they pass they never amount to business_verified.
+	if !hasArtifact {
+		failures = append(failures, "delegate verification requires at least one artifact assertion")
 	}
 	return failures, nil
 }

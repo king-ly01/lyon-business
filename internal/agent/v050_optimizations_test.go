@@ -38,15 +38,21 @@ func TestPruneStaleToolOutputs(t *testing.T) {
 		{Role: "user", Content: "hi"},
 		{Role: "tool", Content: big},
 	}
-	for i := 0; i < staleToolKeepTail; i++ {
+	// The window holds eight tool results, not sixteen messages of any role:
+	// the assistant messages in between keep none of the results out of it.
+	for i := 0; i < 2*staleToolKeepRecent; i++ {
 		msgs = append(msgs, model.Message{Role: "assistant", Content: "step"})
 	}
-	msgs = append(msgs, model.Message{Role: "tool", Content: big})
+	for i := 0; i < staleToolKeepRecent; i++ {
+		msgs = append(msgs, model.Message{Role: "tool", Content: big})
+	}
 	pruneStaleToolOutputs(msgs)
 	if !strings.Contains(msgs[2].Content, "pruned") || len(msgs[2].Content) >= len(big) {
 		t.Fatalf("expected earlier tool output to be pruned, got len=%d", len(msgs[2].Content))
 	}
-	if msgs[len(msgs)-1].Content != big {
-		t.Fatalf("expected recent tool output to remain intact")
+	for i, m := range msgs[3:] {
+		if m.Role == "tool" && m.Content != big {
+			t.Fatalf("tool message %d: the eight newest results must stay intact", i+3)
+		}
 	}
 }

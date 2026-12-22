@@ -275,7 +275,7 @@ func TestUnsandboxedSessionPolicy(t *testing.T) {
 			t.Fatal(out)
 		}
 	}
-	e.Perms.PromptNextShell()
+	e.Perms.PromptNextCall()
 	blocked()
 	e.PlanOnly = true
 	blocked()

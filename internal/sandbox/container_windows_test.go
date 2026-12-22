@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -348,6 +349,107 @@ func TestSetWorkspaceAccessGrantsAndRevokes(t *testing.T) {
 	}
 	if err := setWorkspaceAccess(ws, sid, windows.REVOKE_ACCESS); err != nil {
 		t.Fatalf("revoke without a grant: %v", err)
+	}
+}
+
+// linkDirectory makes link a directory link to target: a symbolic link where the
+// process may create one, a junction otherwise.
+func linkDirectory(t *testing.T, link, target string) {
+	t.Helper()
+	if err := os.Symlink(target, link); err == nil {
+		return
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput(); err != nil {
+		t.Skipf("cannot create a directory link here: %v %s", err, out)
+	}
+}
+
+// TestSetWorkspaceAccessRefusesALinkOnTheWay: a grant descends only through plain
+// directories. A workspace reached through a link or junction above it is refused
+// before anything is granted, the directory behind the link stays as it was, and
+// while the walk's ancestors are held none of them can be renamed out from under it.
+func TestSetWorkspaceAccessRefusesALinkOnTheWay(t *testing.T) {
+	sid := deriveAppContainerSid(t, "lyonex.sandbox.test")
+	defer windows.FreeSid(sid)
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	ws := filepath.Join(real, "ws")
+	for _, dir := range []string{real, ws} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "link")
+	linkDirectory(t, link, ws)
+	t.Cleanup(func() { _ = os.Remove(link) })
+	before := workspaceAces(t, ws)
+	if _, exists := before[sid.String()]; exists {
+		t.Fatalf("fresh directory already carries an ACE for %s", sid)
+	}
+	for _, mode := range []windows.ACCESS_MODE{windows.GRANT_ACCESS, windows.REVOKE_ACCESS} {
+		if err := setWorkspaceAccess(link, sid, mode); !errors.Is(err, errSnapshotSpecial) {
+			t.Fatalf("setWorkspaceAccess through %s (mode %d) = %v, want a refused link", link, mode, err)
+		}
+		if aces := workspaceAces(t, ws); len(aces) != len(before) {
+			t.Fatalf("the directory behind the link changed: %v", aces)
+		}
+	}
+
+	release, err := pinAncestors(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{real, root} {
+		if err := os.Rename(dir, dir+"-moved"); err == nil {
+			_ = os.Rename(dir+"-moved", dir)
+			t.Fatalf("%s was renamed while it was held open", dir)
+		}
+	}
+	release()
+	if err := os.Rename(real, real+"-moved"); err != nil {
+		t.Fatalf("ancestor still pinned after release: %v", err)
+	}
+	if err := os.Rename(real+"-moved", real); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := setWorkspaceAccess(ws, sid, windows.GRANT_ACCESS); err != nil {
+		t.Fatalf("grant to the directory itself: %v", err)
+	}
+	if err := setWorkspaceAccess(ws, sid, windows.REVOKE_ACCESS); err != nil {
+		t.Fatalf("revoke: %v", err)
+	}
+}
+
+func TestPinDirectoryRefusesALink(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "dir")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	h, err := pinDirectory(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(dir); err == nil {
+		t.Fatal("a pinned directory was removed")
+	}
+	windows.CloseHandle(h)
+	if err := os.Remove(dir); err != nil {
+		t.Fatalf("directory still pinned after the handle closed: %v", err)
+	}
+	link := filepath.Join(root, "link")
+	linkDirectory(t, link, root)
+	t.Cleanup(func() { _ = os.Remove(link) })
+	if h, err := pinDirectory(link); !errors.Is(err, errSnapshotSpecial) || h != 0 {
+		t.Fatalf("pinDirectory(link) = %d, %v; want it refused", h, err)
+	}
+	file := filepath.Join(root, "file")
+	if err := os.WriteFile(file, []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := pinDirectory(file); err == nil || h != 0 {
+		t.Fatalf("pinDirectory(file) = %d, %v; want it refused", h, err)
 	}
 }
 

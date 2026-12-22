@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"syscall"
 	"unsafe"
 )
@@ -45,6 +44,22 @@ func Supported() bool {
 	return EnsureSupported(ModeReadOnly) == nil
 }
 
+// addRuleFD adds a rule for the object open on fd, which the caller has already
+// verified; nothing is reopened by name.
+func addRuleFD(ruleset uintptr, fd int, access uint64, path string) error {
+	// The kernel packs landlock_path_beneath_attr without trailing padding.
+	var buf [12]byte
+	binary.LittleEndian.PutUint64(buf[:8], access)
+	binary.LittleEndian.PutUint32(buf[8:], uint32(int32(fd)))
+	_, _, errno := syscall.Syscall6(sysLandlockAddRule, ruleset, landlockRulePathBeneath, uintptr(unsafe.Pointer(&buf[0])), 0, 0, 0)
+	if errno != 0 {
+		return &os.PathError{Op: "landlock_add_rule", Path: path, Err: errno}
+	}
+	return nil
+}
+
+// addPathRule adds a rule for the object at path: a directory gets the whole access
+// mask, anything else file access only.
 func addPathRule(ruleset uintptr, path string, access uint64) error {
 	fd, err := syscall.Open(path, linuxOPath|syscall.O_CLOEXEC, 0)
 	if err != nil {
@@ -58,29 +73,75 @@ func addPathRule(ruleset uintptr, path string, access uint64) error {
 	if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
 		access &= fsFile
 	}
+	return addRuleFD(ruleset, fd, access, path)
+}
 
-	// The kernel packs landlock_path_beneath_attr without trailing padding.
-	var buf [12]byte
-	binary.LittleEndian.PutUint64(buf[:8], access)
-	binary.LittleEndian.PutUint32(buf[8:], uint32(int32(fd)))
-	_, _, errno := syscall.Syscall6(sysLandlockAddRule, ruleset, landlockRulePathBeneath, uintptr(unsafe.Pointer(&buf[0])), 0, 0, 0)
-	if errno != 0 {
-		return &os.PathError{Op: "landlock_add_rule", Path: path, Err: errno}
+// openDir opens the directory at path for a rule: O_PATH, so the descriptor grants
+// nothing by itself, with O_DIRECTORY so a file put in a directory's place is refused
+// instead of granted file access.
+func openDir(path string) (int, syscall.Stat_t, error) {
+	fd, err := syscall.Open(path, linuxOPath|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, syscall.Stat_t{}, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	return nil
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(fd, &stat); err != nil {
+		syscall.Close(fd)
+		return -1, syscall.Stat_t{}, &os.PathError{Op: "fstat", Path: path, Err: err}
+	}
+	return fd, stat, nil
+}
+
+// directoryID identifies the directory at path by device and inode, opened as a
+// directory, in the form the bootstrap argv carries.
+func directoryID(path string) (string, error) {
+	fd, stat, err := openDir(path)
+	if err != nil {
+		return "", err
+	}
+	syscall.Close(fd)
+	return fdID(stat), nil
+}
+
+func fdID(stat syscall.Stat_t) string {
+	return fmt.Sprintf("%d:%d", stat.Dev, stat.Ino)
+}
+
+// openVerifiedDir opens the directory at path and proves, on the descriptor it
+// opened, that this is the directory the parent identified as expected
+// ("<dev>:<inode>"). The rule is then added through that same descriptor, so a path
+// swapped in between the parent's check and this open grants nothing: it is either
+// refused here or never reaches the ruleset.
+func openVerifiedDir(path, expected string) (int, error) {
+	fd, stat, err := openDir(path)
+	if err != nil {
+		return -1, err
+	}
+	if fdID(stat) != expected {
+		syscall.Close(fd)
+		return -1, fmt.Errorf("workspace changed before sandbox startup")
+	}
+	return fd, nil
 }
 
 // ApplyLandlock permanently restricts the calling OS thread. Call runtime.LockOSThread
 // first and keep the goroutine pinned until it exits or replaces the process. An ABI
 // below MinLandlockABI is refused, not partially applied: a policy that leaves
 // truncate or rename unconfined would be reported as enforced while it is not.
-func ApplyLandlock(mode Mode, workspace string) error {
+//
+// In ModeWorkspaceWrite the write grant is bound to the workspace directory the
+// parent identified, expectedID being its "<dev>:<inode>": the directory is opened
+// once, its identity verified on that descriptor, and the rule added through it.
+func ApplyLandlock(mode Mode, workspace, expectedID string) error {
 	mode, err := ParseMode(string(mode))
 	if err != nil || mode == ModeOff {
 		return err
 	}
 	if mode == ModeWorkspaceWrite && workspace == "" {
 		return errors.New("sandbox: workspace cannot be empty")
+	}
+	if mode == ModeWorkspaceWrite && expectedID == "" {
+		return errors.New("sandbox: workspace identity missing")
 	}
 	abi, err := detectABI()
 	if err != nil {
@@ -109,20 +170,18 @@ func ApplyLandlock(mode Mode, workspace string) error {
 		return err
 	}
 	if mode == ModeWorkspaceWrite {
-		for _, rawPath := range []string{"/tmp", workspace} {
-			path := filepath.Clean(rawPath)
-			if err := addPathRule(ruleset, path, fsAll); err != nil {
-				return err
-			}
-			resolved, err := filepath.EvalSymlinks(path)
-			if err != nil {
-				return err
-			}
-			if resolved != path {
-				if err := addPathRule(ruleset, resolved, fsAll); err != nil {
-					return err
-				}
-			}
+		if err := addPathRule(ruleset, "/tmp", fsAll); err != nil {
+			return err
+		}
+		// The workspace is the directory the parent verified, never whatever its
+		// path leads to now; the rule goes in through the verified descriptor.
+		workspaceFD, err := openVerifiedDir(workspace, expectedID)
+		if err != nil {
+			return err
+		}
+		defer syscall.Close(workspaceFD)
+		if err := addRuleFD(ruleset, workspaceFD, fsAll, workspace); err != nil {
+			return err
 		}
 	}
 	if _, _, errno := syscall.Syscall6(syscall.SYS_PRCTL, prSetNoNewPrivs, 1, 0, 0, 0, 0); errno != 0 {

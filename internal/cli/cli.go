@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyonex/internal/ui"
 )
 
-const Version = "0.15.2"
+const Version = "0.15.3"
 
 var newModelClient = model.NewClient
 
@@ -135,9 +135,15 @@ type app struct {
 	// keysMu hands the terminal's input to one owner at a time while a turn
 	// runs: the busy-command reader yields it between keys, and an approval,
 	// a question or the dispatched command holds it for as long as it reads.
-	keysMu             sync.Mutex
-	mcpFingerprint     string
-	mcpLoaded          bool
+	keysMu         sync.Mutex
+	mcpFingerprint string
+	mcpLoaded      bool
+	// shareHost is the sharing host of the session in the foreground, read and
+	// replaced under shareHostMu: a turn parked into the background keeps asking
+	// it for approvals and answers from its own goroutine while /new, /resume and
+	// /fork install the next session's. Every access goes through
+	// currentShareHost, setShareHost or closeShareHost.
+	shareHostMu        sync.Mutex
 	shareHost          *sharing.Host
 	shareClient        *sharing.AttachClient
 	shareSubCancel     context.CancelFunc
@@ -156,13 +162,26 @@ type app struct {
 	activeTurnCancel   context.CancelFunc
 	// activePark is closed by parkActiveTurnForSwitch so the goroutine a
 	// foreground turn blocks can return to the interactive loop at once.
-	activePark     chan struct{}
+	activePark chan struct{}
+	// activeDetach, guarded by activeTurnMu, cuts the active turn's context
+	// from the context that dispatched it. parkActiveTurnForSwitch calls it
+	// before the switch goes on: the turn then goes on running in the
+	// background whatever happens to its dispatcher, the sharing host of the
+	// session left behind included.
+	activeDetach   func()
 	activeTurnSkip atomic.Uint64
 	// pendingModel, guarded by activeTurnMu, is a model selected while the
 	// foreground turn was running; it reaches the engine when that turn ends.
 	pendingModel *pendingModel
 	bgTurnsMu    sync.Mutex
-	bgTurns      map[string]context.CancelFunc
+	// bgTurns holds every turn parked by a busy /new, /resume or /fork until
+	// it has ended after its last store write. Entries are keyed by a
+	// monotonic ID, never by session: one session can be parked twice before
+	// its first turn ends (a fork of a fork), and the second entry must not
+	// overwrite the first nor be deleted by the first turn's cleanup.
+	bgTurns map[uint64]parkedTurn
+	// nextBgTurnID, guarded by bgTurnsMu, numbers each parked turn.
+	nextBgTurnID uint64
 	// cacheWarned is only touched on the foreground goroutine.
 	cacheWarned bool
 }
@@ -184,6 +203,7 @@ func (a *app) beginActiveTurn(cancel context.CancelFunc) (uint64, chan struct{})
 	done := make(chan struct{})
 	a.activeTurnDone = done
 	a.activeTurnCancel = cancel
+	a.activeDetach = nil
 	a.activePark = make(chan struct{})
 	a.activeTurnMu.Unlock()
 	return seq, done
@@ -197,6 +217,7 @@ func (a *app) endActiveTurn(seq uint64, done chan struct{}) {
 	if a.activeTurnSeq == seq {
 		a.activeTurnDone = nil
 		a.activeTurnCancel = nil
+		a.activeDetach = nil
 	}
 	a.activeTurnMu.Unlock()
 	close(done)
@@ -239,6 +260,7 @@ func (a *app) parkActiveTurnForSwitch() bool {
 	seq := a.activeTurnSeq
 	done := a.activeTurnDone
 	cancel := a.activeTurnCancel
+	detach := a.activeDetach
 	if done == nil {
 		a.activeTurnMu.Unlock()
 		return false
@@ -246,6 +268,13 @@ func (a *app) parkActiveTurnForSwitch() bool {
 	a.activeTurnSkip.Store(seq)
 	a.activeTurnDone = nil
 	a.activeTurnCancel = nil
+	a.activeDetach = nil
+	// First, under the lock and before the switch does anything else: the
+	// caller closes the sharing host that dispatched the turn right after
+	// this returns, and the turn must not hear of it.
+	if detach != nil {
+		detach()
+	}
 	if a.activePark != nil {
 		close(a.activePark)
 		a.activePark = nil
@@ -258,7 +287,6 @@ func (a *app) parkActiveTurnForSwitch() bool {
 		oldSID = oldEng.SessionID
 		fresh := &agent.Engine{
 			Scheduler:        oldEng.DelegateScheduler(),
-			Client:           oldEng.CurrentClient(),
 			HooksManager:     oldEng.HooksManager,
 			Agents:           oldEng.Agents,
 			Perms:            oldEng.Perms,
@@ -283,6 +311,12 @@ func (a *app) parkActiveTurnForSwitch() bool {
 		fresh.MaxToolCallsOverride = oldEng.MaxToolCallsOverride
 		fresh.MaxReadCalls = oldEng.MaxReadCalls
 		fresh.PlanOnly = oldEng.PlanOnly
+		// The foreground engine gets a clone, never the parked engine's own
+		// client: a /language on the foreground writes c.Lang while the
+		// parked turn is still streaming through the original.
+		if old := oldEng.CurrentClient(); old != nil {
+			fresh.Client = old.CloneWithMaxRetries(old.MaxRetries)
+		}
 		a.engine = fresh
 		// A model chosen during the parked turn belongs to the session that
 		// replaces it, never to the engine still finishing in the background.
@@ -290,20 +324,30 @@ func (a *app) parkActiveTurnForSwitch() bool {
 	}
 	if oldSID != "" && cancel != nil {
 		a.bgTurnsMu.Lock()
+		a.nextBgTurnID++
+		id := a.nextBgTurnID
 		if a.bgTurns == nil {
-			a.bgTurns = make(map[string]context.CancelFunc)
+			a.bgTurns = make(map[uint64]parkedTurn)
 		}
-		a.bgTurns[oldSID] = cancel
+		a.bgTurns[id] = parkedTurn{sid: oldSID, cancel: cancel, done: done}
 		a.bgTurnsMu.Unlock()
-		go func(sid string, ch <-chan struct{}) {
+		go func(id uint64, sid string, ch <-chan struct{}) {
 			<-ch
 			a.bgTurnsMu.Lock()
-			delete(a.bgTurns, sid)
+			delete(a.bgTurns, id)
 			a.bgTurnsMu.Unlock()
 			a.enqueueNotice(fmt.Sprintf("后台会话已结束 · /resume %s", sid))
-		}(oldSID, done)
+		}(id, oldSID, done)
 	}
 	return true
+}
+
+// parkedTurn is a turn parked by a busy /new, /resume or /fork: cancel stops
+// it, and done is closed once it has ended after its last store write.
+type parkedTurn struct {
+	sid    string
+	cancel context.CancelFunc
+	done   <-chan struct{}
 }
 
 // cancelBackgroundTurns cancels every parked background turn. Their entries
@@ -316,13 +360,56 @@ func (a *app) cancelBackgroundTurns() {
 	}
 	a.bgTurnsMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(a.bgTurns))
-	for _, fn := range a.bgTurns {
-		cancels = append(cancels, fn)
+	for _, turn := range a.bgTurns {
+		cancels = append(cancels, turn.cancel)
 	}
 	a.bgTurnsMu.Unlock()
 	for _, fn := range cancels {
 		fn()
 	}
+}
+
+// backgroundTurnExitWait bounds the exit barrier: a parked turn that answers
+// its cancellation is waited for to its last write; one stuck in a tool that
+// ignores its context does not hold the exit forever.
+const backgroundTurnExitWait = 10 * time.Second
+
+// waitForBackgroundTurns blocks until every turn parked at the time of the
+// call has ended, each after its last store write, or until the wait runs out.
+// It reports whether all of them had ended by then.
+func (a *app) waitForBackgroundTurns(wait time.Duration) bool {
+	if a == nil {
+		return true
+	}
+	a.bgTurnsMu.Lock()
+	parked := make([]<-chan struct{}, 0, len(a.bgTurns))
+	for _, turn := range a.bgTurns {
+		parked = append(parked, turn.done)
+	}
+	a.bgTurnsMu.Unlock()
+	deadline := time.Now().Add(wait)
+	for _, done := range parked {
+		select {
+		case <-done:
+		case <-time.After(time.Until(deadline)):
+			return false
+		}
+	}
+	return true
+}
+
+// settleBackgroundTurns is the exit barrier. A turn parked by a busy /new,
+// /resume or /fork runs on a context of its own, so the session's cancellation
+// never reaches it: on exit every parked turn is cancelled and waited for, and
+// Run returns only once each has written its last message, a cancelled turn's
+// marker included, instead of the process exiting over a write still pending.
+func (a *app) settleBackgroundTurns() bool {
+	return a.settleBackgroundTurnsWith(backgroundTurnExitWait)
+}
+
+func (a *app) settleBackgroundTurnsWith(wait time.Duration) bool {
+	a.cancelBackgroundTurns()
+	return a.waitForBackgroundTurns(wait)
 }
 
 func (a *app) cancelActiveTurnForSwitch() bool {
@@ -1229,6 +1316,15 @@ func (a *app) runHeadless(prompt string) int {
 				emitJSON(map[string]any{"type": "tasks_updated", "tasks": tasks, "done": done, "total": len(tasks)})
 			}
 		},
+		OnNotice: func(line string) {
+			if outFmt == "stream-json" {
+				emitJSON(map[string]any{"type": "notice", "text": line})
+				return
+			}
+			if !isJSON {
+				a.enqueueNotice(line)
+			}
+		},
 		OnUsage: func(u model.Usage) {
 
 			if outFmt == "stream-json" {
@@ -1389,6 +1485,7 @@ func (a *app) runInteractive() int {
 		}
 		a.updateWG.Wait()
 		a.flushNotices()
+		a.settleBackgroundTurns()
 		sessionCancel()
 		a.bgWG.Wait()
 	}()
@@ -1553,6 +1650,19 @@ func (a *app) localApproval(ctx context.Context, toolName string, cap permission
 		} else {
 			mode = ui.OnceOnly
 		}
+	} else if agent.MandatoryCallReview(ctx) {
+		// /permissions once: a one-time local review with once or deny only.
+		if a.term == nil || !a.term.TTY() {
+			return 2, nil
+		}
+		mode = ui.OnceOnly
+	} else if agent.CanRememberAlways(ctx) && a.toolDisplay(request.Command) != "[redacted]" {
+		detail = fmt.Sprintf("%q", request.Command)
+		if mode == ui.OptionalUnsandboxed {
+			mode = ui.RememberUnsandboxedApproval
+		} else {
+			mode = ui.RememberApproval
+		}
 	}
 	return a.term.SelectLocalApproval(ctx, toolName, cap, detail, a.lang, mode)
 }
@@ -1592,6 +1702,8 @@ func (a *app) approveTool(ctx context.Context, toolName string, cap permissions.
 		return agent.ApproveUnsandboxedSession, nil
 	case 5:
 		return agent.ApproveUnsandboxedOnce, nil
+	case 4:
+		return agent.ApproveAlways, nil
 	default:
 		return agent.ApproveDeny, nil
 	}

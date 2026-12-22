@@ -828,7 +828,7 @@ func (a *app) executeWorkflow(dir, runID string, st workflow.RunState, approveNo
 			return fmt.Errorf("workflow node %q denied by command policy", node.ID)
 		}
 	}
-	force := len(pending) > 0 && a.localWorkflowTerminal() && a.perms.TakeShellPrompt()
+	force := len(pending) > 0 && a.localWorkflowTerminal() && a.perms.TakeCallPrompt()
 	approved := make(map[string]bool)
 	for i, node := range pending {
 		d, required, err := a.perms.EvaluateCommand("shell", node.Command)

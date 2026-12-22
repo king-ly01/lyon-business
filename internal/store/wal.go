@@ -193,8 +193,8 @@ func (s *Store) recoverWALLocked(id, wp string) ([]model.Message, []WALEntry, in
 
 	if len(entries) == 0 {
 		entries = make([]WALEntry, len(unanswered))
-		for i, tc := range unanswered {
-			entries[i] = WALEntry{ToolCallID: tc.ID, ToolName: tc.Function.Name, Status: WALStatusInterrupted}
+		for i, u := range unanswered {
+			entries[i] = WALEntry{ToolCallID: u.call.ID, ToolName: u.call.Function.Name, Status: WALStatusInterrupted}
 		}
 		msgs = repairMessages(msgs, entries, unansweredSummary(entries))
 		rev, err := s.replaceMessagesLocked(id, msgs, curRev)
@@ -300,10 +300,10 @@ func removeWAL(path string) error {
 	return nil
 }
 
-// repairMessages returns msgs extended with a tool result for each unanswered
-// tool call in the trailing turn (everything after the last user message) and
-// the given summary as a system message. Calls that already have a tool result
-// and an identical summary already present are skipped.
+// repairMessages returns msgs with a tool result inserted for each unanswered
+// tool call, right after the results of the assistant message that issued it,
+// followed by the given summary as a system message. Calls that already have
+// a tool result and an identical summary already present are skipped.
 func repairMessages(msgs []model.Message, entries []WALEntry, summary string) []model.Message {
 	byID := make(map[string]WALEntry, len(entries))
 	for _, e := range entries {
@@ -312,21 +312,24 @@ func repairMessages(msgs []model.Message, entries []WALEntry, summary string) []
 	unanswered := findUnansweredCalls(msgs)
 
 	out := make([]model.Message, 0, len(msgs)+len(unanswered)+1)
-	out = append(out, msgs...)
-	for _, tc := range unanswered {
-		entry, recorded := byID[tc.ID]
-		name := tc.Function.Name
+	from := 0
+	for _, u := range unanswered {
+		out = append(out, msgs[from:u.at]...)
+		entry, recorded := byID[u.call.ID]
+		name := u.call.Function.Name
 		if recorded && entry.ToolName != "" {
 			name = entry.ToolName
 		}
 		out = append(out, model.Message{
 			Role:       "tool",
-			ToolCallID: tc.ID,
+			ToolCallID: u.call.ID,
 			Name:       name,
 			Content:    repairContent(name, entry, recorded),
 			ToolFailed: !recorded || entry.Status != WALStatusOK,
 		})
+		from = u.at
 	}
+	out = append(out, msgs[from:]...)
 
 	if len(out) > 0 {
 		if m := out[len(out)-1]; m.Role == "system" && m.Content == summary {
@@ -336,34 +339,38 @@ func repairMessages(msgs []model.Message, entries []WALEntry, summary string) []
 	return append(out, model.Message{Role: "system", Content: summary})
 }
 
-// findUnansweredCalls returns the tool calls of the trailing turn (everything
-// after the last user message) that have no tool result yet, each ID once in
-// message order.
-func findUnansweredCalls(msgs []model.Message) []model.ToolCall {
-	start := 0
-	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role == "user" {
-			start = i + 1
-			break
-		}
-	}
-	answered := make(map[string]bool)
-	for _, m := range msgs[start:] {
-		if m.Role == "tool" && m.ToolCallID != "" {
-			answered[m.ToolCallID] = true
-		}
-	}
-	var calls []model.ToolCall
-	for _, m := range msgs[start:] {
-		if m.Role != "assistant" {
+// unansweredCall is a tool call without a result; at is the index its result
+// belongs at in the history it was found in.
+type unansweredCall struct {
+	at   int
+	call model.ToolCall
+}
+
+// findUnansweredCalls returns every tool call in the history that has no tool
+// result, each ID once in message order. Only the tool messages directly after
+// an assistant message are that message's results, so a result's place is
+// right after them: a call left behind by an earlier turn, before a later
+// user message, is repaired where it was issued, not at the end.
+func findUnansweredCalls(msgs []model.Message) []unansweredCall {
+	var calls []unansweredCall
+	for i, m := range msgs {
+		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
 			continue
 		}
+		end := i + 1
+		for end < len(msgs) && msgs[end].Role == "tool" {
+			end++
+		}
+		answered := make(map[string]bool, len(m.ToolCalls))
+		for _, t := range msgs[i+1 : end] {
+			answered[t.ToolCallID] = true
+		}
 		for _, tc := range m.ToolCalls {
-			if tc.ID == "" || answered[tc.ID] {
+			if strings.TrimSpace(tc.ID) == "" || answered[tc.ID] {
 				continue
 			}
 			answered[tc.ID] = true
-			calls = append(calls, tc)
+			calls = append(calls, unansweredCall{at: end, call: tc})
 		}
 	}
 	return calls

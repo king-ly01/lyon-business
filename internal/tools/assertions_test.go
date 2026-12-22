@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -85,6 +87,91 @@ func TestVerifyRejectWholeBatch(t *testing.T) {
 		out, err := (&ManageTaskTool{}).Execute(context.Background(), json.RawMessage(raw), &Env{Workspace: ws, Tasks: tm})
 		if err != deniedPath || out != "" {
 			t.Fatalf("%s: %s %v", name, out, err)
+		}
+	}
+}
+
+// TestVerifyKindsSchemaAndValidation: manage_task and delegate accept nine check kinds,
+// the two host inspections included, and refuse the shapes the kinds do not allow.
+func TestVerifyKindsSchemaAndValidation(t *testing.T) {
+	want := []string{"exit_code", "non_empty", "file_size", "file_exists", "sha256", "regex", "json_field", "process_running", "window_title"}
+	// checkLists collects the kind enum of every checks/verify list in a schema, as
+	// schema paths; each must carry the two new kinds and the fields they read.
+	checkLists := func(t *testing.T, raw json.RawMessage) [][]string {
+		t.Helper()
+		var doc any
+		if json.Unmarshal(raw, &doc) != nil {
+			t.Fatalf("tool schema is not JSON: %s", raw)
+		}
+		var enums [][]string
+		var walk func(node any)
+		walk = func(node any) {
+			switch n := node.(type) {
+			case map[string]any:
+				for _, key := range []string{"checks", "verify"} {
+					if list, ok := n[key].(map[string]any); ok {
+						props, _ := list["items"].(map[string]any)["properties"].(map[string]any)
+						var enum []string
+						if json.Unmarshal([]byte(mustJSON(t, props["kind"].(map[string]any)["enum"])), &enum) != nil {
+							t.Fatalf("%s kind enum is not a list: %v", key, props["kind"])
+						}
+						if _, ok := props["name"]; !ok {
+							t.Fatalf("%s items lack the name field: %v", key, props)
+						}
+						enums = append(enums, enum)
+					}
+				}
+				for _, v := range n {
+					walk(v)
+				}
+			case []any:
+				for _, v := range n {
+					walk(v)
+				}
+			}
+		}
+		walk(doc)
+		if len(enums) == 0 {
+			t.Fatalf("no check list in schema: %s", raw)
+		}
+		return enums
+	}
+	for _, tool := range []Tool{&ManageTaskTool{}, &DelegateTool{}} {
+		for _, enum := range checkLists(t, tool.Parameters()) {
+			if !slices.Equal(enum, want) {
+				t.Fatalf("%s kinds = %v, want %v", tool.Name(), enum, want)
+			}
+		}
+	}
+	if len(checkLists(t, (&DelegateTool{}).Parameters())) < 2 {
+		t.Fatal("delegate lost its batch verify list")
+	}
+
+	tm := NewTaskManager()
+	tm.tasks["task-1"] = &BackgroundTask{ID: "task-1", Status: TaskDone}
+	tool := &ManageTaskTool{}
+	for _, check := range []string{
+		`{"kind":"process_running"}`,
+		`{"kind":"process_running","name":""}`,
+		`{"kind":"process_running","name":"a/b"}`,
+		`{"kind":"process_running","name":"a\\b"}`,
+		`{"kind":"process_running","name":"a\nb"}`,
+		`{"kind":"process_running","name":"` + strings.Repeat("n", 129) + `"}`,
+		`{"kind":"process_running","name":"x","path":"a"}`,
+		`{"kind":"process_running","name":"x","expected":"yes"}`,
+		`{"kind":"window_title"}`,
+		`{"kind":"window_title","pattern":"["}`,
+		`{"kind":"window_title","pattern":"x","path":"a"}`,
+		`{"kind":"window_title","pattern":"x","expected":1}`,
+		`{"kind":"window_title","pattern":"x","name":"y"}`,
+	} {
+		if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"verify","task_id":"task-1","checks":[`+check+`]}`), &Env{Workspace: t.TempDir(), Tasks: tm}); !errors.Is(err, invalidCheck) {
+			t.Fatalf("%s accepted: %v", check, err)
+		}
+	}
+	for _, check := range []string{`{"kind":"process_running","name":"x","expected":false}`, `{"kind":"window_title","pattern":"x","expected":false}`, `{"kind":"window_title","pattern":"x"}`} {
+		if _, err := tool.Execute(context.Background(), json.RawMessage(`{"action":"verify","task_id":"task-1","checks":[`+check+`]}`), &Env{Workspace: t.TempDir(), Tasks: tm}); err != nil {
+			t.Fatalf("%s rejected: %v", check, err)
 		}
 	}
 }

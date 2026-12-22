@@ -67,26 +67,39 @@ func TestSchedulerChildNoImplicitFile(t *testing.T) {
 
 func TestSchedulerSharedHTTPBudget(t *testing.T) {
 	isolateAgentTest(t)
-	for _, tc := range []struct {
-		name             string
-		requests, tokens int
-		stop             string
-	}{{"attempts", 2, 0, "request_limit"}, {"usage", 8, 5, "token_limit"}, {"exact", 3, 6, ""}} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.DefaultSchedule()
-			cfg.Requests = tc.requests
-			cfg.Tokens = tc.tokens
-			fs := newFakeServer(t, respondChat("", "", []model.ToolCall{makeToolCall("d", "delegate", `{"prompt":"child"}`)}, model.Usage{TotalTokens: 2}), respondChat("child done", "", nil, model.Usage{PromptTokens: 2, CompletionTokens: 1}), respondChat("parent done", "", nil, model.Usage{TotalTokens: 1}))
-			e := &Engine{Client: fs.client(), Model: "mock", Workspace: t.TempDir(), Registry: tools.NewDefaultRegistry(), Scheduler: NewScheduler(cfg)}
-			res, err := e.RunTurn(t.Context(), "parent", Hooks{})
-			want := 2
-			if tc.stop == "" {
-				want = 3
-			}
-			if err != nil || res.StopReason != tc.stop || fs.callCount() != want {
-				t.Fatalf("%+v %v calls=%d", res, err, fs.callCount())
-			}
-		})
+	const child, parent = 500_000, 1000
+	responses := func() []fakeResponseFunc {
+		return []fakeResponseFunc{
+			respondChat("", "", []model.ToolCall{makeToolCall("d", "delegate", `{"prompt":"child"}`)}, model.Usage{TotalTokens: child}),
+			respondChat("child done", "", nil, model.Usage{PromptTokens: child}),
+			respondChat("parent done", "", nil, model.Usage{TotalTokens: parent}),
+		}
+	}
+	run := func(requests, tokens int) (*TurnResult, int, []byte) {
+		t.Helper()
+		cfg := config.DefaultSchedule()
+		cfg.Requests, cfg.Tokens = requests, tokens
+		fs := newFakeServer(t, responses()...)
+		e := &Engine{Client: fs.client(), Model: "mock", Workspace: t.TempDir(), Registry: tools.NewDefaultRegistry(), Scheduler: NewScheduler(cfg)}
+		res, err := e.RunTurn(t.Context(), "parent", Hooks{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, fs.callCount(), fs.requestBody(2)
+	}
+	if res, calls, _ := run(2, 0); res.StopReason != "request_limit" || calls != 2 {
+		t.Fatalf("attempts: %+v calls=%d", res, calls)
+	}
+	// The token cap has to leave room for what an admitted request reserves while in
+	// flight: the usage of the first two requests plus the reserve of the third admits
+	// exactly that one, and one token less refuses it.
+	_, _, body := run(8, 1<<30)
+	exact := 2*child + model.EstimateTokens(int64(len(body)))
+	if res, calls, _ := run(8, exact); res.StopReason != "" || calls != 3 {
+		t.Fatalf("exact: %+v calls=%d", res, calls)
+	}
+	if res, calls, _ := run(8, exact-1); res.StopReason != "token_limit" || calls != 2 {
+		t.Fatalf("one short: %+v calls=%d", res, calls)
 	}
 }
 

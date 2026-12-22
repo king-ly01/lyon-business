@@ -103,13 +103,59 @@ func (env *Env) openRead(target string) (*os.File, error) {
 		if err != nil || !file.Mode().IsRegular() {
 			return nil, errors.New("expected a regular file in attached directory")
 		}
-		return root.Open(name)
+		f, err := root.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		if err := RejectHardLink(f, target); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
+		return f, nil
 	}
 	p, err := resolveReadPath(env.Workspace, target)
 	if err != nil {
 		return nil, err
 	}
-	return OpenReadNoFollow(p)
+	f, err := OpenReadNoFollow(p)
+	if err != nil {
+		return nil, err
+	}
+	if err := RejectHardLink(f, target); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// RejectHardLink refuses a regular file with more than one directory entry. A
+// hard link placed inside the workspace exposes a file from outside it, which
+// no symlink check can catch. Other file kinds are left to the caller.
+func RejectHardLink(f *os.File, path string) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode().IsRegular() && !singleLink(f, info) {
+		return fmt.Errorf("%q is a hard-linked file; hint: the file is linked to one outside the workspace, ask the user to copy it into the workspace", path)
+	}
+	return nil
+}
+
+// requireRegularFile refuses everything but a regular file, then applies
+// RejectHardLink. Files about to be rewritten or removed must be plain files.
+func requireRegularFile(f *os.File, path string) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%q is a directory", path)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("%q is not a regular file", path)
+	}
+	return RejectHardLink(f, path)
 }
 
 var _ RichTool = (*ReadFileTool)(nil)
@@ -399,14 +445,23 @@ func (t *WriteFileTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 	if err != nil {
 		return "", err
 	}
+	root, err := OpenWorkspaceRoot(env.Workspace)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	name, err := root.Name(p)
+	if err != nil {
+		return "", err
+	}
 	perm := os.FileMode(0o644)
-	if info, err := os.Lstat(p); err == nil {
+	if info, err := root.Lstat(name); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "", errors.New("refusing to write through symlink")
 		}
 		perm = info.Mode().Perm()
 	}
-	if err := AtomicWriteFile(p, []byte(args.Content), perm); err != nil {
+	if err := root.WriteFile(name, []byte(args.Content), perm); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("wrote %d bytes to %s", len(args.Content), args.Path), nil
@@ -480,11 +535,23 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	if err != nil {
 		return "", err
 	}
-	f, err := OpenReadNoFollow(p)
+	root, err := OpenWorkspaceRoot(env.Workspace)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	name, err := root.Name(p)
+	if err != nil {
+		return "", err
+	}
+	f, err := root.Open(name)
 	if err != nil {
 		return "", err
 	}
 	info, err := f.Stat()
+	if err == nil {
+		err = requireRegularFile(f, args.Path)
+	}
 	if err != nil {
 		_ = f.Close()
 		return "", err
@@ -526,7 +593,7 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 		}
 		content = content[:pos] + replacement + content[pos+len(target):]
 	}
-	if err := AtomicWriteFile(p, []byte(content), info.Mode().Perm()); err != nil {
+	if err := root.WriteFile(name, []byte(content), info.Mode().Perm()); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("applied %d edit(s) (%d replacement(s)) to %s", count, count, args.Path) + note, nil
@@ -739,7 +806,7 @@ func (t *GrepSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		}
 		defer f.Close()
 		info, err := f.Stat()
-		if err != nil || info.IsDir() || info.Size() > 2*1024*1024 {
+		if err != nil || info.IsDir() || info.Size() > 2*1024*1024 || !singleLink(f, info) {
 			return
 		}
 		rel, _ := filepath.Rel(env.Workspace, fullPath)

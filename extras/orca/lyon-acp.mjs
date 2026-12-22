@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 
 const binary = process.argv[2]
 if (!binary || !isAbsolute(binary)) throw Error('Expected an absolute Lyon or Lyonex executable path')
@@ -85,18 +86,110 @@ function reason(event) {
     .find(value => typeof value === 'string' && value.trim())
 }
 
+const GRACE_MS = 1500 // what the backend gets between SIGTERM and SIGKILL
+const DRAIN_MS = 250 // what its pipes get once the backend has exited
+
 function stop(child) {
   if (!child.pid || child.stopping) return
   child.stopping = true
+  clearInterval(child.watch)
   if (windows) {
     if (child.exitCode !== null || child.signalCode !== null) return
     const kill = spawn(join(process.env.SystemRoot, 'System32', 'taskkill.exe'), ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 })
     kill.on('error', () => child.kill())
     kill.on('close', code => { if (code !== 0) child.kill() })
-  } else {
-    try { process.kill(-child.pid, 'SIGKILL') }
-    catch (err) { if (err.code !== 'ESRCH') child.kill('SIGKILL') }
+    return
   }
+  // Asked first, so the backend runs its own handlers; then made sure of, down to the
+  // processes that left its group or outlived it.
+  const group = -child.pid
+  const targets = tree(child)
+  signal(group, 'SIGTERM')
+  for (const pid of targets) signal(pid, 'SIGTERM')
+  const deadline = Date.now() + GRACE_MS
+  const timer = setInterval(() => {
+    const left = [group, ...targets].filter(alive)
+    if (left.length && Date.now() < deadline) return
+    clearInterval(timer)
+    for (const pid of left) signal(pid, 'SIGKILL')
+  }, 50)
+}
+
+function alive(pid) {
+  try { process.kill(pid, 0); return true }
+  catch (err) { return err.code === 'EPERM' }
+}
+
+function signal(pid, name) {
+  try { process.kill(pid, name) }
+  catch (err) { if (err.code !== 'ESRCH') throw err }
+}
+
+// Every process below `pid` right now, whatever process group it is in.
+function descendants(pid) {
+  const parents = new Map()
+  try {
+    for (const name of readdirSync('/proc')) {
+      if (!/^\d+$/.test(name)) continue
+      try {
+        const stat = readFileSync(`/proc/${name}/stat`, 'utf8')
+        parents.set(Number(name), Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]))
+      } catch { /* gone meanwhile */ }
+    }
+  } catch { return new Set() } // no /proc: the process group is all there is
+  const found = new Set()
+  for (let grew = true; grew;) {
+    grew = false
+    for (const [child, parent] of parents) {
+      if (child !== pid && !found.has(child) && (parent === pid || found.has(parent))) {
+        found.add(child)
+        grew = true
+      }
+    }
+  }
+  return found
+}
+
+// Remembered while the backend runs, so a daemon that closed its pipes is still found;
+// the backend's own ends of its stdio sockets are read at once, while it is certain to
+// exist: whoever holds one is a descendant, whatever group or session it moved to.
+function watch(child) {
+  child.descendants = new Set()
+  child.sockets = new Set()
+  try {
+    for (const fd of readdirSync(`/proc/${child.pid}/fd`)) {
+      const link = readlinkSync(`/proc/${child.pid}/fd/${fd}`)
+      if (/^(?:socket|pipe):\[\d+\]$/.test(link)) child.sockets.add(link)
+    }
+  } catch { /* no /proc, or gone already */ }
+  if (windows) return
+  child.watch = setInterval(() => {
+    if (child.exitCode !== null || child.signalCode !== null) return clearInterval(child.watch)
+    child.descendants = descendants(child.pid)
+  }, 250)
+  child.watch.unref()
+}
+
+// What a stop has to reach: the descendants seen so far, and every process still
+// holding one of the backend's stdio sockets, the ones able to outlive it unseen.
+function tree(child) {
+  const found = new Set(child.descendants)
+  if (!child.sockets.size) return found
+  try {
+    for (const name of readdirSync('/proc')) {
+      const pid = Number(name)
+      if (!(pid > 0) || pid === process.pid || pid === child.pid) continue
+      try {
+        for (const fd of readdirSync(`/proc/${name}/fd`)) {
+          if (child.sockets.has(readlinkSync(`/proc/${name}/fd/${fd}`))) {
+            found.add(pid)
+            break
+          }
+        }
+      } catch { /* not ours, or gone */ }
+    }
+  } catch { /* no /proc */ }
+  return found
 }
 
 async function turn(session, { sessionId, prompt }) {
@@ -121,7 +214,8 @@ async function turn(session, { sessionId, prompt }) {
   child.stderr.on('data', chunk => { used += chunk.copy(stderr, used) })
   session.child = child
   session.cancelled = false
-  const exit = new Promise(resolve => {
+  watch(child)
+  const closed = new Promise(resolve => {
     child.on('error', err => {
       used += stderr.write(err.message, used)
       resolve(-1)
@@ -136,7 +230,21 @@ async function turn(session, { sessionId, prompt }) {
   const anonymous = new Map()
   const pending = new Set()
   try {
-    for await (const line of boundedLines(child.stdout, 'CLI')) {
+    // Once the backend has exited, whatever still holds its pipes has nothing left to
+    // say: the stream gets a moment to drain and is then given up on.
+    const drained = new Promise(resolve => child.once('exit', resolve)).then(() => delay(DRAIN_MS))
+    const lines = boundedLines(child.stdout, 'CLI')[Symbol.asyncIterator]()
+    let reading = lines.next()
+    for (;;) {
+      const next = await Promise.race([reading, drained])
+      if (next === undefined) {
+        child.stdout.destroy()
+        await reading.catch(() => {})
+        break
+      }
+      if (next.done) break
+      reading = lines.next()
+      const line = next.value
       if (session.cancelled || !line.trim()) continue
       const event = JSON.parse(line)
       switch (event.type) {
@@ -194,7 +302,9 @@ async function turn(session, { sessionId, prompt }) {
         case 'result': result = event; break
       }
     }
-    const code = await exit
+    // The exit status comes from `close` normally, and from `exit` when something the
+    // backend left behind keeps the pipes open; stopping that is the finally's job.
+    const code = await Promise.race([closed, drained.then(() => child.exitCode)])
     if (session.cancelled) return { stopReason: 'cancelled' }
     if (lastError === 'model requested an unadvertised tool') throw Error('Lyon refused a tool unavailable in this session')
     const success = result?.ok === true || (flags.has('--legacy-argv') && result?.ok === undefined && typeof result?.text === 'string' && !result.stop_reason)
@@ -212,8 +322,15 @@ async function turn(session, { sessionId, prompt }) {
     if (!streamed && result.text) message(result.text)
     return { stopReason: 'end_turn' }
   } finally {
-    if (child.exitCode === null && child.signalCode === null) stop(child)
-    await exit
+    // An exited backend can still leave processes behind, so they are stopped either
+    // way, and a `close` the survivors keep from firing is not awaited forever.
+    stop(child)
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, GRACE_MS + DRAIN_MS)
+      timer.unref()
+      closed.then(() => { clearTimeout(timer); resolve() })
+    })
+    for (const stream of [child.stdout, child.stderr]) stream?.destroy()
     for (const toolCallId of pending) update({ sessionUpdate: 'tool_call_update', toolCallId, status: 'failed' })
     session.child = null
   }

@@ -221,7 +221,7 @@ func TestNetworkArgvCarriesTheDecision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cmd.Args) != 6 || cmd.Args[1] != InternalExecFlag || cmd.Args[2] != string(ModeWorkspaceWrite) || cmd.Args[3] != "deny" {
+	if len(cmd.Args) != 8 || cmd.Args[1] != InternalExecFlag || cmd.Args[2] != string(ModeWorkspaceWrite) || cmd.Args[3] != "deny" || cmd.Args[6] != "landlock" {
 		t.Fatalf("deny must reach the bootstrap by argv: %v", cmd.Args)
 	}
 	for _, entry := range cmd.Env {
@@ -362,9 +362,17 @@ func startEchoServers(t *testing.T, dir string) *echoServers {
 			serve(conn, s.hits[2])
 		}
 	}()
-	// Every server is up: a direct probe, outside any sandbox, must get through.
+	// Every server is up: a direct probe, outside any sandbox, must get through and
+	// be counted. The hit is recorded by the server goroutine after it replies, so
+	// it is awaited rather than drained: a late hit would otherwise be blamed on
+	// the first sandboxed probe.
 	if got := probe("tcp", s.tcp); !strings.HasPrefix(got, "OK") {
 		t.Fatalf("the test process itself cannot reach its loopback server: %s", got)
+	}
+	select {
+	case <-s.hits[0]:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the loopback server did not count the direct probe")
 	}
 	s.drain()
 	return s

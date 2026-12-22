@@ -489,7 +489,7 @@ func TestInteractiveHelpAndExit(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
 	for _, want := range []string{
-		"Lyonex 0.15.2 · Go",
+		"Lyonex 0.15.3 · Go",
 		"Lyonex Commands",
 		"/help",
 		"/language",
@@ -599,7 +599,9 @@ func TestLyonexLangEnvStartsInJapaneseAndLanguageStillOverrides(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("override exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
-	for _, want := range []string{"Language: ja (日本語)", "Language switched to: en (English)", "Goodbye!"} {
+	// /language still switches in-session and persists as usual. The notice speaks
+	// Japanese, the language the session started in via the environment override.
+	for _, want := range []string{"Language: ja (日本語)", "言語を切り替えました: en (English)。Lyonex を再起動すると全画面に適用されます。", "Goodbye!"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("override output missing %q:\n%s", want, out)
 		}
@@ -992,7 +994,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 		if !strings.Contains(out, "\x1b[H\x1b[2J") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
-		if count := strings.Count(out, "Lyonex 0.15.2 · Go"); count < 2 {
+		if count := strings.Count(out, "Lyonex 0.15.3 · Go"); count < 2 {
 			t.Errorf("banner count = %d, want at least 2 after clear", count)
 		}
 		assertNoForbiddenCLI(t, out)
@@ -1047,17 +1049,61 @@ func TestInteractiveOnceUnderAuto(t *testing.T) {
 				toolCall("c2", "shell", `{"command":"echo next >> marker"}`),
 			}), sseHandler("done", "", nil))
 			configureProfile(t, srv.URL(), "mock-model")
-			input := "/permissions once\rrun\r53/exit\r"
-			if cancel {
-				input = "/permissions once\r/permissions once cancel\rrun\r33/exit\r"
+
+			// The review of a required unsandboxed run opens on Deny and, for a
+			// grace window, ignores a key that allows: a digit typed into what a
+			// moment ago was the prompt is no consent. The key that runs c1
+			// unsandboxed is typed once the review has been on screen past that
+			// window; each key that denies answers at once.
+			pr, pw := io.Pipe()
+			var out lockedBuffer
+			var stderr bytes.Buffer
+			term := ui.NewTestTerminal(pr, &out, 100, 30, false)
+			done := make(chan int, 1)
+			go func() { done <- Run([]string{"-C", ws, "--auto"}, term, &out, &stderr) }()
+			typeLine := func(line string) {
+				t.Helper()
+				if _, err := io.WriteString(pw, line+"\r"); err != nil {
+					t.Fatal(err)
+				}
 			}
-			code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--auto"}, input)
-			if code != 0 || strings.Count(out, "5. Run once unsandboxed") != 2 || (strings.Count(out, "6. Allow unsandboxed this session") == 2) != cancel {
-				t.Fatalf("code=%d stderr=%s output=%s", code, stderr, out)
+			typeLine("/permissions once")
+			if cancel {
+				typeLine("/permissions once cancel")
+			}
+			typeLine("run")
+			reviews := func() int { return strings.Count(out.String(), "Tool approval required") }
+			waitFor(t, "the first review", func() bool { return reviews() == 1 })
+			if cancel {
+				typeLine("3")
+			} else {
+				time.Sleep(600 * time.Millisecond)
+				typeLine("5")
+			}
+			waitFor(t, "the second review", func() bool { return reviews() == 2 })
+			typeLine("3")
+			// The turn is over once the prompt follows the deny of c2.
+			prompted := func() bool {
+				got := out.String()
+				i := strings.LastIndex(got, "✗ deny: shell")
+				return i >= 0 && strings.Contains(got[i:], "lyonex>")
+			}
+			waitFor(t, "the turn to end", prompted)
+			typeLine("/exit")
+			_ = pw.Close()
+			var code int
+			select {
+			case code = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("REPL did not exit")
+			}
+			got := out.String()
+			if code != 0 || strings.Count(got, "5. Run once unsandboxed") != 2 || (strings.Count(got, "6. Allow unsandboxed this session") == 2) != cancel {
+				t.Fatalf("code=%d stderr=%s output=%s", code, stderr.String(), got)
 			}
 			data, err := os.ReadFile(filepath.Join(ws, "marker"))
 			if cancel && !os.IsNotExist(err) || !cancel && (err != nil || strings.TrimSpace(string(data)) != "test") {
-				t.Fatalf("marker=%q err=%v output=%s", data, err, out)
+				t.Fatalf("marker=%q err=%v output=%s", data, err, got)
 			}
 		})
 	}
@@ -1184,7 +1230,7 @@ func TestUpdateRejectsInvalidOrOlderTags(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 	executablePath = func() (string, error) { return filepath.Join(ws, "missing"), nil }
-	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.14.0": "newer than release", "v0.15.2": "up to date", "v0.4.invalid": "invalid release version", "v0.15.3": "has no lyonex-"} {
+	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.14.0": "newer than release", "v0.15.3": "up to date", "v0.4.invalid": "invalid release version", "v0.15.4": "has no lyonex-"} {
 		t.Run(tag, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"tag_name":%q}`, tag)

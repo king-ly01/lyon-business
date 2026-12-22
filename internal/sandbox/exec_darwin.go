@@ -12,6 +12,12 @@ const seatbelt = "/usr/bin/sandbox-exec"
 
 func DetectABI() (int, error) { _, err := os.Stat(seatbelt); return 0, err }
 func Supported() bool         { return ActiveBackend() == "seatbelt" }
+
+// The platform's background tree is the group osport.Group gives the command; there is
+// no fence to add, so a background command is an ordinary one.
+func buildBackgroundCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+	return buildShellCommand(mode, workspace, command)
+}
 func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {

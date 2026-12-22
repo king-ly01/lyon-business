@@ -445,6 +445,10 @@ func (a *app) cmdLanguage(arg string) {
 
 func (a *app) setLanguage(code string) {
 	code = i18n.NormalizeLang(code)
+	// The confirmation speaks the language the user was reading, not the one just
+	// chosen: the rest of the interface follows on the next start, so a notice in
+	// the new language could be unreadable here.
+	prevLang := a.lang
 	a.lang = code
 	a.engine.Lang = code
 	if c := a.engine.CurrentClient(); c != nil {
@@ -454,7 +458,7 @@ func (a *app) setLanguage(code string) {
 		fmt.Fprintf(a.stderr, "warning: save language: %v\n", err)
 	}
 	lookup := i18n.Lookup(code)
-	fmt.Fprintln(a.stdout, i18n.T(code, "lang_switched", code, lookup.NativeName))
+	fmt.Fprintln(a.stdout, i18n.T(prevLang, "lang_switched", code, lookup.NativeName))
 }
 
 func (a *app) cmdMode(arg string) {
@@ -522,11 +526,11 @@ func (a *app) cmdGlobalApproval(arg string) {
 			return
 		}
 		if action == "once cancel" {
-			a.perms.TakeShellPrompt()
+			a.perms.TakeCallPrompt()
 			fmt.Fprintln(a.stdout, i18n.T(a.lang, "cancel_next_shell"))
 			return
 		}
-		a.perms.PromptNextShell()
+		a.perms.PromptNextCall()
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "prompt_next_shell"))
 	case "global on", "global off":
 		a.setGlobalApproval(action == "global on")
@@ -1605,6 +1609,12 @@ func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 func (a *app) switchEngineModel(client *model.Client, name string) bool {
 	a.activeTurnMu.Lock()
 	if a.activeTurnDone != nil {
+		// A selection within the profile a still-pending selection switched
+		// to carries no client of its own: keep that profile's client, or the
+		// second choice would send the new profile's model to the old one.
+		if client == nil && a.pendingModel != nil {
+			client = a.pendingModel.client
+		}
 		a.pendingModel = &pendingModel{client: client, model: name}
 		a.activeTurnMu.Unlock()
 		return true
@@ -2011,7 +2021,7 @@ func (a *app) cmdCompact() bool {
 			switch {
 			case a.shareClient != nil:
 				before, after, err = a.shareClient.Compact(turnCtx)
-			case a.shareHost != nil:
+			case a.currentShareHost() != nil:
 				before, after, err = a.executeCompact(turnCtx, "host")
 			}
 		}
@@ -2177,8 +2187,8 @@ func (a *app) sandboxStatus() string {
 func (a *app) printBackgroundTurns() {
 	a.bgTurnsMu.Lock()
 	ids := make([]string, 0, len(a.bgTurns))
-	for id := range a.bgTurns {
-		ids = append(ids, id)
+	for _, turn := range a.bgTurns {
+		ids = append(ids, turn.sid)
 	}
 	a.bgTurnsMu.Unlock()
 	slices.Sort(ids)

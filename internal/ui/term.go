@@ -673,6 +673,17 @@ type Terminal struct {
 	rawDepth       int
 	rawState       *RawTerminal
 	resizeHook     func()
+	// now is the time source for the approval grace window; nil means real time.
+	now func() time.Time
+}
+
+// clock returns the Terminal's time source. A Terminal built without one tells
+// real time; tests supply their own to place keys before or after a grace window.
+func (t *Terminal) clock() func() time.Time {
+	if t.now != nil {
+		return t.now
+	}
+	return time.Now
 }
 
 func NewTerminal(in io.Reader, out io.Writer, inFD, outFD uintptr) *Terminal {

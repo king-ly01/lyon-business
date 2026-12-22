@@ -26,31 +26,66 @@ type MemoryEntry struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-func loadMemoryEntries(workspace string) ([]MemoryEntry, string, error) {
+// memoryFile is the project memory inside .lyonex/memory.json, reached only
+// through the workspace root: reads and the atomic rewrite both stay inside
+// the workspace whatever a swapped path component points at.
+type memoryFile struct {
+	root    *WorkspaceRoot
+	name    string
+	entries []MemoryEntry
+}
+
+func openMemory(workspace string) (*memoryFile, error) {
 	p, err := ResolveSafePath(workspace, memoryRelPath)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	f, err := OpenReadNoFollow(p)
+	root, err := OpenWorkspaceRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	name, err := root.Name(p)
+	if err != nil {
+		root.Close()
+		return nil, err
+	}
+	f, err := root.Open(name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, p, nil
+			return &memoryFile{root: root, name: name}, nil
 		}
-		return nil, "", err
+		root.Close()
+		return nil, err
 	}
 	defer f.Close()
+	if err := requireRegularFile(f, memoryRelPath); err != nil {
+		root.Close()
+		return nil, err
+	}
 	data, err := io.ReadAll(io.LimitReader(f, 1024*1024))
 	if err != nil {
-		return nil, "", err
+		root.Close()
+		return nil, err
 	}
+	m := &memoryFile{root: root, name: name}
 	if len(strings.TrimSpace(string(data))) == 0 {
-		return nil, p, nil
+		return m, nil
 	}
-	var entries []MemoryEntry
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil, "", fmt.Errorf("parse %s: %w", memoryRelPath, err)
+	if err := json.Unmarshal(data, &m.entries); err != nil {
+		root.Close()
+		return nil, fmt.Errorf("parse %s: %w", memoryRelPath, err)
 	}
-	return entries, p, nil
+	return m, nil
+}
+
+func (m *memoryFile) Close() error { return m.root.Close() }
+
+func (m *memoryFile) write(entries []MemoryEntry) error {
+	data, err := json.MarshalIndent(entries, "", "  ")
+	if err != nil {
+		return err
+	}
+	return m.root.WriteFile(m.name, append(data, '\n'), 0o600)
 }
 
 // --- remember ---
@@ -99,10 +134,12 @@ func (t *RememberTool) Execute(_ context.Context, raw json.RawMessage, env *Env)
 	memoryFileMu.Lock()
 	defer memoryFileMu.Unlock()
 
-	entries, p, err := loadMemoryEntries(env.Workspace)
+	mem, err := openMemory(env.Workspace)
 	if err != nil {
 		return "", err
 	}
+	defer mem.Close()
+	entries := mem.entries
 
 	if args.Delete {
 		filtered := entries[:0]
@@ -117,11 +154,7 @@ func (t *RememberTool) Execute(_ context.Context, raw json.RawMessage, env *Env)
 		if !removed {
 			return fmt.Sprintf("memory key %q not found", key), nil
 		}
-		data, err := json.MarshalIndent(filtered, "", "  ")
-		if err != nil {
-			return "", err
-		}
-		if err := AtomicWriteFile(p, append(data, '\n'), 0o600); err != nil {
+		if err := mem.write(filtered); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("deleted memory %q", key), nil
@@ -154,11 +187,7 @@ func (t *RememberTool) Execute(_ context.Context, raw json.RawMessage, env *Env)
 		return entries[i].Key < entries[j].Key
 	})
 
-	data, err := json.MarshalIndent(entries, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	if err := AtomicWriteFile(p, append(data, '\n'), 0o600); err != nil {
+	if err := mem.write(entries); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("remembered %q (%d entries total)", key, len(entries)), nil
@@ -196,7 +225,12 @@ func (t *RecallMemoryTool) Execute(_ context.Context, raw json.RawMessage, env *
 	}
 
 	memoryFileMu.Lock()
-	entries, _, err := loadMemoryEntries(env.Workspace)
+	mem, err := openMemory(env.Workspace)
+	var entries []MemoryEntry
+	if err == nil {
+		entries = mem.entries
+		_ = mem.Close()
+	}
 	memoryFileMu.Unlock()
 	if err != nil {
 		return "", err

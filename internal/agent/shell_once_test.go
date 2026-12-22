@@ -168,7 +168,7 @@ func TestUnsandboxedOnce(t *testing.T) {
 					t.Fatalf("ordinary approval: %+v", out)
 				}
 			}
-			e.Perms.PromptNextShell()
+			e.Perms.PromptNextCall()
 			choice = ApproveDeny
 			if out := shellOnceCall(t, ctx, e, tool); out.Status != ToolBlocked {
 				t.Fatalf("forced prompt: %+v", out)
@@ -219,7 +219,7 @@ func TestUnsandboxedOnceGuards(t *testing.T) {
 			case "manage_task":
 				tool = &tools.ManageTaskTool{}
 			}
-			e.Perms.PromptNextShell()
+			e.Perms.PromptNextCall()
 			e.Approve = func(c context.Context, _ string, _ permissions.Capability, _ json.RawMessage) (ApprovalChoice, error) {
 				if name == "deny" || name == "plan" || CanApproveUnsandboxed(c) != (name == "park-during-prompt") {
 					t.Fatal("incorrect approval availability")

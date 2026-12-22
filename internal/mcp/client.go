@@ -196,7 +196,7 @@ func StartClientWithOptions(ctx context.Context, name string, cfg config.MCPServ
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
 			"name":    "lyonex",
-			"version": "0.15.2",
+			"version": "0.15.3",
 		},
 	})
 	if err != nil {
@@ -314,10 +314,38 @@ func mergeEnv(base []string, overrides map[string]string) []string {
 	return out
 }
 
+// maxStdioMessage caps one message from a stdio server, framed or line-delimited:
+// a server that announces or emits more than this is not read into memory whole;
+// the connection is failed instead.
+const maxStdioMessage = 16 << 20
+
+var errStdioMessageTooLarge = fmt.Errorf("mcp message exceeds %d bytes", maxStdioMessage)
+
+// readBoundedLine reads one line as ReadString does, data before the error included,
+// but refuses more than maxStdioMessage bytes plus the newline that ends the line,
+// instead of collecting a line that never ends.
+func readBoundedLine(r *bufio.Reader) (string, error) {
+	var line []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		line = append(line, chunk...)
+		if len(line) > maxStdioMessage+1 {
+			return "", errStdioMessageTooLarge
+		}
+		if err == nil {
+			return string(line), nil
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return string(line), err
+	}
+}
+
 func (t *stdioTransport) readLoop(r *bufio.Reader) {
 	defer close(t.readerDone)
 	for {
-		line, err := r.ReadString('\n')
+		line, err := readBoundedLine(r)
 		if len(line) > 0 {
 			if perr := t.processLine(r, line); perr != nil {
 				t.failPending(perr)
@@ -347,7 +375,7 @@ func (t *stdioTransport) processLine(r *bufio.Reader, line string) error {
 			contentLength = n
 		}
 		for {
-			hdr, err := r.ReadString('\n')
+			hdr, err := readBoundedLine(r)
 			if len(hdr) > 0 {
 				ht := strings.TrimSpace(hdr)
 				if ht == "" {
@@ -366,6 +394,10 @@ func (t *stdioTransport) processLine(r *bufio.Reader, line string) error {
 		}
 		if contentLength < 0 {
 			return nil
+		}
+		// The announced length is checked before anything is allocated for it.
+		if contentLength > maxStdioMessage {
+			return fmt.Errorf("content-length %d: %w", contentLength, errStdioMessageTooLarge)
 		}
 		body := make([]byte, contentLength)
 		if _, err := io.ReadFull(r, body); err != nil {

@@ -19,7 +19,7 @@
 **Windows · PowerShell 5.1+ / pwsh**
 
 ```powershell
-irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
 ```
 
 **Linux · macOS**
@@ -29,6 +29,8 @@ curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | 
 ```
 
 安装器从 [GitHub Releases](https://github.com/king-ly01/lyonex/releases) 下载并核对 `SHA256SUMS`。Windows 安装到 `%USERPROFILE%\.local\bin` 并更新用户 PATH；Linux 和 macOS 安装到 `~/.local/bin`，如有提示请将该目录加入 PATH。
+
+**HarmonyOS PC · Linux musl（Alpine 等）**：`lyonex-linux-amd64` / `lyonex-linux-arm64` 以 `CGO_ENABLED=0` 纯静态构建，不依赖 glibc，可直接运行在 Alpine、Nix 与 HarmonyOS PC 上；安装器识别 `uname -s` 为 `HarmonyOS` / `OpenHarmony` / `OHOS` 并自动选择 Linux 包，无需额外参数。
 
 <details>
 <summary>镜像、代理、指定版本与源码构建</summary>
@@ -41,10 +43,10 @@ curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | 
 
 ```powershell
 $env:LYONEX_VERSION = 'v0.14.0'
-irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
 ```
 
-安装器直接下载 `lyonex-系统-架构`（Windows 带 `.exe`），无需解压。`LYONEX_BASE_URL` 优先于 `LYONEX_MIRROR`，均指向可信 HTTPS 仓库根地址，脚本会追加 `/releases/...`。本地测试可用 `http://localhost` 或 `http://127.0.0.1`。校验表与程序来自同一来源，只能检查完整性。脚本本身仍从 GitHub 获取；代理在下载客户端中配置。**仅为安装进程设置镜像变量**：CLI 运行时使用 `LYONEX_BASE_URL` 指定模型端点。
+安装器直接下载 `lyonex-系统-架构`（Windows 带 `.exe`），无需解压。`LYONEX_RELEASE_BASE` 指向可信 HTTPS 仓库根地址，脚本会追加 `/releases/...`；它是安装器读取的唯一源变量，`LYONEX_BASE_URL` 只指定 CLI 的模型端点，不参与下载。本地测试可用 `http://localhost` 或 `http://127.0.0.1`。校验表与程序来自同一来源，只能检查完整性。脚本本身仍从 GitHub 获取；代理在下载客户端中配置。
 
 源码构建需要 Go 1.24+：
 

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -101,6 +102,113 @@ func TestPruneStaleToolOutputsIfLargeHoldsPrefixForEightToolSteps(t *testing.T) 
 	}
 	if !verbatim(msgs[next:], big) {
 		t.Fatal("the newest 8 tool results must stay verbatim after the group advanced")
+	}
+}
+
+// The window is eight tool results, not sixteen messages of any role: a history
+// of two batches of eight parallel results holds two assistant messages in all,
+// and counting messages found nothing to compact however large it grew.
+func TestPruneStaleToolOutputsIfLargeCountsToolResultsNotMessages(t *testing.T) {
+	big := strings.Repeat("x", 7000)
+	batch := func(msgs []model.Message, id string) []model.Message {
+		calls := make([]model.ToolCall, 0, staleToolGroup)
+		for i := 0; i < staleToolGroup; i++ {
+			calls = append(calls, model.ToolCall{ID: fmt.Sprintf("%s-%d", id, i), Type: "function", Function: model.FunctionCall{Name: "shell", Arguments: "{}"}})
+		}
+		msgs = append(msgs, model.Message{Role: "assistant", ToolCalls: calls})
+		for _, call := range calls {
+			msgs = append(msgs, model.Message{Role: "tool", ToolCallID: call.ID, Content: big})
+		}
+		return msgs
+	}
+	msgs := []model.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "go"}}
+	msgs = batch(msgs, "a")
+	// One batch is the window itself: nothing is compacted, whatever the size.
+	pruneStaleToolOutputsIfLarge(msgs, 1)
+	if !verbatim(msgs, big) {
+		t.Fatal("eight tool results alone were compacted")
+	}
+	msgs = batch(msgs, "b")
+	// Sixteen results of 7000 bytes cross the 96 KiB gate; the first eight form
+	// one group beyond the window and are compacted, the newest eight stay.
+	pruneStaleToolOutputsIfLarge(msgs, 96*1024)
+	end := prefixPastTool(msgs, 8)
+	if end < 0 || verbatim(msgs[:end], big) {
+		t.Fatalf("the first batch of eight parallel results was not compacted (end=%d)", end)
+	}
+	if !verbatim(msgs[end:], big) {
+		t.Fatal("the newest eight tool results must stay verbatim")
+	}
+	// Fifteen results leave seven beyond the window, short of a group.
+	msgs = []model.Message{{Role: "system", Content: "sys"}, {Role: "user", Content: "go"}}
+	msgs = batch(msgs, "a")
+	calls := make([]model.ToolCall, 0, staleToolGroup-1)
+	for i := 0; i < staleToolGroup-1; i++ {
+		calls = append(calls, model.ToolCall{ID: fmt.Sprintf("b-%d", i), Type: "function", Function: model.FunctionCall{Name: "shell", Arguments: "{}"}})
+	}
+	msgs = append(msgs, model.Message{Role: "assistant", ToolCalls: calls})
+	for _, call := range calls {
+		msgs = append(msgs, model.Message{Role: "tool", ToolCallID: call.ID, Content: big})
+	}
+	pruneStaleToolOutputsIfLarge(msgs, 1)
+	if !verbatim(msgs, big) {
+		t.Fatal("seven results beyond the window are not a group: nothing was to be compacted")
+	}
+}
+
+// The cap counts pictures, not the messages carrying them: an MCP call may
+// return five pictures on one message, and four is how many keep their bytes
+// however they are grouped.
+func TestInspectedImagesCapCountsPicturesNotMessages(t *testing.T) {
+	pictures := func(n int, tag string) []tools.ImageAttachment {
+		out := make([]tools.ImageAttachment, 0, n)
+		for i := 0; i < n; i++ {
+			out = append(out, tools.ImageAttachment{MIMEType: "image/png", Base64Data: fmt.Sprintf("%s-%d", tag, i)})
+		}
+		return out
+	}
+	count := func(m model.Message) (parts int, urls []string) {
+		for _, cp := range m.ContentParts {
+			if isImagePart(cp) {
+				parts++
+				urls = append(urls, cp.ImageURL.URL)
+			}
+		}
+		return parts, urls
+	}
+	// Five pictures on one message: the newest four keep their bytes, the
+	// first loses its, and the label stays.
+	e := &Engine{}
+	if err := e.appendPendingImages([]model.Message{imageMessage("mcp__cam__burst", pictures(5, "one"), "")}); err != nil {
+		t.Fatal(err)
+	}
+	parts, urls := count(e.Messages[0])
+	if parts != maxRetainedImages || len(urls) != 4 || urls[0] != "data:image/png;base64,one-1" || urls[3] != "data:image/png;base64,one-4" {
+		t.Fatalf("one message of five: %d pictures keep their bytes %v", parts, urls)
+	}
+	if e.Messages[0].ContentParts[0].Text != "Image output from tool mcp__cam__burst:" {
+		t.Fatalf("label = %q", e.Messages[0].ContentParts[0].Text)
+	}
+	// Two then three pictures on two messages: the oldest picture of the first
+	// message is the one past the cap.
+	e = &Engine{}
+	older := imageMessage("view_image", pictures(2, "old"), inspectedImagePath("view_image", `{"path":"old.png"}`))
+	newer := imageMessage("view_image", pictures(3, "new"), inspectedImagePath("view_image", `{"path":"new.png"}`))
+	if err := e.appendPendingImages([]model.Message{older, newer}); err != nil {
+		t.Fatal(err)
+	}
+	if parts, _ := count(e.Messages[0]); parts != 1 {
+		t.Fatalf("older message keeps %d pictures, want 1", parts)
+	}
+	if parts, _ := count(e.Messages[1]); parts != 3 {
+		t.Fatalf("newer message keeps %d pictures, want 3", parts)
+	}
+	if e.Messages[0].ContentParts[0].Text != "Attached image(s) for visual inspection: old.png" || e.Messages[0].ContentParts[1].ImageURL.URL != "data:image/png;base64,old-1" {
+		t.Fatalf("older message = %+v", e.Messages[0].ContentParts)
+	}
+	// A message of only text parts is never touched by the count.
+	if hasImageParts(model.Message{ContentParts: []model.ContentPart{{Type: "text", Text: "label"}}}) {
+		t.Fatal("a text part counted as a picture")
 	}
 }
 

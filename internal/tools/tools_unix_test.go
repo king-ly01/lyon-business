@@ -4,6 +4,8 @@ package tools
 
 import (
 	"context"
+	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -13,9 +15,12 @@ import (
 	"github.com/king-ly01/lyonex/internal/sandbox"
 )
 
-// The two tests below detach a grandchild with setsid so it escapes the process
-// group kill but keeps the output pipe open. setsid and negative-PID signal
-// delivery are Unix-only, so they live here rather than in tools_test.go.
+// The two tests below start a grandchild that keeps the output pipe open after the
+// shell is gone. The foreground shell lets a setsid grandchild leave the process group
+// the timeout kills, so WaitDelay is what ends the wait; a background task fences its
+// whole tree into the group, so there the grandchild must die with the task. setsid and
+// negative-PID signal delivery are Unix-only, so these live here rather than in
+// tools_test.go.
 
 func TestShellTimeoutWithGrandchildHoldingPipe(t *testing.T) {
 	env, realWS := newTestEnv(t)
@@ -71,16 +76,15 @@ func TestTaskManagerWaitDelayWithGrandchildHoldingPipe(t *testing.T) {
 
 	pidFile := filepath.Join(ws, "bg_grandchild.pid")
 	start := time.Now()
-	snap, err := tm.StartWithSandbox(ws, `setsid sh -c 'echo $$ > bg_grandchild.pid; exec sleep 30' &`, sandbox.ModeOff)
+	// A background task cannot setsid its way out of the group: the fence refuses it.
+	// The grandchild stays in the group and holds the output pipe after the shell exits.
+	snap, err := tm.StartWithSandbox(ws, `sh -c 'echo $$ > bg_grandchild.pid; exec sleep 30' &`, sandbox.ModeOff)
 	if err != nil {
 		t.Fatalf("StartWithSandbox: %v", err)
 	}
 
 	grandchildPID := waitForPIDFile(t, pidFile, 3*time.Second)
-	t.Cleanup(func() {
-		_ = syscall.Kill(-grandchildPID, syscall.SIGKILL)
-		_ = syscall.Kill(grandchildPID, syscall.SIGKILL)
-	})
+	t.Cleanup(func() { _ = syscall.Kill(grandchildPID, syscall.SIGKILL) })
 
 	ended := waitForTaskEnd(t, tm, snap.ID)
 	elapsed := time.Since(start)
@@ -91,7 +95,13 @@ func TestTaskManagerWaitDelayWithGrandchildHoldingPipe(t *testing.T) {
 		t.Fatalf("task still running after waitForTaskEnd: %+v", ended)
 	}
 	assertSlots(t, tm, 0)
-	if !processAlive(grandchildPID) {
-		t.Fatalf("detached grandchild pid=%d did not outlive parent exit", grandchildPID)
+	// The cleanup that follows the wait kills the group, grandchild included.
+	for deadline := time.Now().Add(3 * time.Second); processAlive(grandchildPID); time.Sleep(10 * time.Millisecond) {
+		if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", grandchildPID)); err == nil && strings.Contains(string(stat), ") Z ") {
+			break // killed; its reaper has not collected it yet
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("grandchild pid=%d outlived the background task", grandchildPID)
+		}
 	}
 }

@@ -35,9 +35,9 @@ func TestTrialOnlyLocalHostCanReview(t *testing.T) {
 			case "pipe":
 				a.term.SetTTY(false)
 			}
-			perms.PromptNextShell()
+			perms.PromptNextCall()
 			err := a.sandboxTrial("echo trial")
-			if err == nil || !perms.TakeShellPrompt() {
+			if err == nil || !perms.TakeCallPrompt() {
 				t.Fatalf("unexpected launch or consumed once: %v", err)
 			}
 			if role == "host" {

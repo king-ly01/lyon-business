@@ -15,10 +15,14 @@ import (
 // InternalExecFlag is passed as argv[1] when self-execing to apply the sandbox before
 // the shell:
 //
-//	exe __sandbox-exec <mode> <network> <workspace> <command> [bwrap <dev:inode> <bwrap>]
+//	exe __sandbox-exec <mode> <network> <root> <command> [landlock <dev:inode>] [bwrap <dev:inode> <bwrap>] [taskgroup]
 //
-// The network decision travels by argv because this bootstrap subprocess gets the
-// filtered shell environment, in which LYON_SHELL_NETWORK is absent.
+// A filesystem backend names the workspace by the directory the parent verified, with
+// its symlinks resolved, and by that directory's "<dev>:<inode>"; the bootstrap proves
+// that what it opens is that directory before any rule is bound to it. The trailing
+// taskgroup token fences a background task's tree into its process group. The network
+// decision travels by argv because this bootstrap subprocess gets the filtered shell
+// environment, in which LYON_SHELL_NETWORK is absent.
 const InternalExecFlag = "__sandbox-exec"
 
 var errBwrapMissing = errors.New("bubblewrap not found")
@@ -30,6 +34,18 @@ var errBwrapMissing = errors.New("bubblewrap not found")
 // backend can enforce fails here, before anything is spawned; it never silently degrades
 // to ModeOff.
 func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+	return buildCommand(mode, workspace, command, false)
+}
+
+// buildBackgroundCommand is buildShellCommand for a task that outlives the tool call.
+// ModeOff goes through the bootstrap too, with the taskgroup fence: setsid and setpgid
+// are refused to the whole tree, so the process group StartBackground kills holds
+// every descendant. A host without the seccomp for it refuses the task here.
+func buildBackgroundCommand(mode Mode, workspace, command string) (*exec.Cmd, error) {
+	return buildCommand(mode, workspace, command, true)
+}
+
+func buildCommand(mode Mode, workspace, command string, background bool) (*exec.Cmd, error) {
 	mode, err := ParseMode(string(mode))
 	if err != nil {
 		return nil, err
@@ -38,9 +54,14 @@ func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 	if err != nil {
 		return nil, err
 	}
+	if background {
+		if err := ensureTaskGroup(); err != nil {
+			return nil, err
+		}
+	}
 
 	var cmd *exec.Cmd
-	if mode == ModeOff && network != NetworkDeny {
+	if mode == ModeOff && network != NetworkDeny && !background {
 		cmd = osport.Shell(command)
 	} else {
 		exe, err := os.Executable()
@@ -57,23 +78,35 @@ func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 			if err != nil {
 				return nil, err
 			}
+			bin := ""
 			if backend == "bwrap" {
-				bin, ok := bwrapBinary()
+				found, ok := bwrapBinary()
 				if !ok {
 					return nil, unavailableError(errBwrapMissing)
 				}
-				root, err := filepath.EvalSymlinks(absWorkspace)
-				if err != nil {
-					return nil, err
-				}
-				id, err := directoryID(root)
-				if err != nil {
-					return nil, err
-				}
+				bin = found
+			}
+			// The parent resolves the workspace once and names the directory by
+			// identity; the bootstrap binds the policy to that directory only.
+			root, err := filepath.EvalSymlinks(absWorkspace)
+			if err != nil {
+				return nil, err
+			}
+			id, err := directoryID(root)
+			if err != nil {
+				return nil, err
+			}
+			target = root
+			if bin != "" {
 				// The filter lands on this process before bwrap replaces it, so bwrap's
 				// children, the shell among them, inherit the network policy too.
-				target, tail = root, []string{"bwrap", id, bin}
+				tail = []string{"bwrap", id, bin}
+			} else {
+				tail = []string{"landlock", id}
 			}
+		}
+		if background {
+			tail = append(tail, TaskGroupFence)
 		}
 		args := append([]string{InternalExecFlag, string(mode), network.String(), target, command}, tail...)
 		cmd = exec.Command(exe, args...)
@@ -81,14 +114,6 @@ func buildShellCommand(mode Mode, workspace, command string) (*exec.Cmd, error) 
 	cmd.Dir = workspace
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	return cmd, nil
-}
-
-func directoryID(path string) (string, error) {
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
 }
 
 // execBwrap replaces the process with bubblewrap at bin, the executable the parent
@@ -136,24 +161,44 @@ func init() {
 	mode, err := ParseMode(os.Args[2])
 	network, err2 := ParseNetwork(os.Args[3])
 	workspace, command, id, bin := os.Args[4], os.Args[5], "", ""
-	bwrap := len(os.Args) == 9 && os.Args[6] == "bwrap"
+	tail := os.Args[6:]
+	taskgroup := len(tail) > 0 && tail[len(tail)-1] == TaskGroupFence
+	if taskgroup {
+		tail = tail[:len(tail)-1]
+	}
+	landlock := len(tail) == 2 && tail[0] == "landlock"
+	bwrap := len(tail) == 3 && tail[0] == "bwrap"
 	switch {
 	case err != nil: // the mode is refused as is
 	case err2 != nil:
 		err = err2
-	case !bwrap && len(os.Args) != 6:
+	case !landlock && !bwrap && len(tail) != 0:
 		err = errors.New("sandbox: malformed internal argv")
-	case network == NetworkDeny:
+	case taskgroup:
+		err = applyKeepTaskGroup()
+	}
+	if err == nil && network == NetworkDeny {
 		err = applyNetworkDeny()
 	}
+	if landlock {
+		id = tail[1]
+	}
 	if bwrap {
-		id, bin = os.Args[7], os.Args[8]
+		id, bin = tail[1], tail[2]
 	}
 	if err == nil {
-		if bwrap {
+		switch {
+		case bwrap:
 			err = execBwrap(mode, workspace, command, id, bin)
-		} else {
-			err = ApplyLandlock(mode, workspace)
+		case landlock:
+			// The working directory must be the directory the parent verified, and
+			// the policy is bound to that directory through a verified descriptor.
+			err = directoryMatches(id)
+			if err == nil {
+				err = ApplyLandlock(mode, workspace, id)
+			}
+		default:
+			err = ApplyLandlock(mode, workspace, "")
 		}
 	}
 	if err == nil {

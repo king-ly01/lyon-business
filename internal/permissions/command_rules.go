@@ -13,8 +13,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
+	"github.com/king-ly01/lyonex/internal/config"
 	"github.com/king-ly01/lyonex/internal/osport"
 )
 
@@ -101,10 +103,10 @@ func toolClasses(tool string) (ruleClass, bool) {
 	return classNone, false
 }
 
-// loadRuleFile reads and fully validates a rule file. A missing file is nil. Every
-// entry must be a known kind with a usable value; an "allow" entry for a path kind is
-// invalid because path rules can only deny or require review, never grant.
-func loadRuleFile(path string) (*ruleFile, error) {
+// readRuleBytes reads a rule file whole. A missing file is nil. Any other failure,
+// a non-regular file or a body over the limit is invalidCommands, the error every
+// tool acts on by refusing the call.
+func readRuleBytes(path string) ([]byte, error) {
 	f, err := osport.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -120,6 +122,17 @@ func loadRuleFile(path string) (*ruleFile, error) {
 	data, err := io.ReadAll(io.LimitReader(f, 1<<20+1))
 	if err != nil || len(data) > 1<<20 || !utf8.Valid(data) || !json.Valid(data) {
 		return nil, invalidCommands
+	}
+	return data, nil
+}
+
+// loadRuleFile reads and fully validates a rule file. A missing file is nil. Every
+// entry must be a known kind with a usable value; an "allow" entry for a path kind is
+// invalid because path rules can only deny or require review, never grant.
+func loadRuleFile(path string) (*ruleFile, error) {
+	data, err := readRuleBytes(path)
+	if err != nil || data == nil {
+		return nil, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
@@ -262,6 +275,10 @@ func matchCommand(path, tool, command string, allow bool) (Decision, error) {
 func (m *Manager) EvaluateCommand(tool, command string) (Decision, bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	return m.evaluateCommandRLocked(tool, command)
+}
+
+func (m *Manager) evaluateCommandRLocked(tool, command string) (Decision, bool, error) {
 	base, _ := m.evaluateRLocked(CapShell)
 	if base == Deny {
 		return Deny, false, nil
@@ -294,6 +311,133 @@ func (m *Manager) EvaluateCommand(tool, command string) (Decision, bool, error) 
 		level = stricterDecision(base, level)
 	}
 	return level, level == Ask, nil
+}
+
+// ErrStricterRule reports that a deny or ask rule already covers the call an
+// allow rule was to be saved for.
+var ErrStricterRule = errors.New("a stricter rule now applies")
+
+// ExactCommandRule is the rule that allows exactly this one command of tool
+// ("shell" or "background_run"), or false when the command cannot be pinned
+// down: a glob, anything a shell would expand, inline credentials, control
+// characters the terminal could not show as is, or more than 4096 bytes.
+func ExactCommandRule(tool, command string) (string, bool) {
+	kind := "command"
+	switch tool {
+	case "shell", "background_run":
+		if tool == "background_run" {
+			kind = tool
+		}
+	default:
+		return "", false
+	}
+	if strings.TrimSpace(command) == "" || len(command) > 4096 || strings.ContainsAny(command, "*\x00\r\n") {
+		return "", false
+	}
+	for _, r := range command {
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	// Shell arguments can carry inline credentials even without a recognizable key shape.
+	if strings.ContainsAny(strings.ReplaceAll(command, "%T@", ""), "@?=") {
+		return "", false
+	}
+	for _, word := range strings.Fields(command) {
+		word = strings.Trim(word, `'";)`)
+		switch {
+		case word == "--user" || word == "--header" || word == "--auth":
+			return "", false
+		case strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "-H"):
+			return "", false
+		case strings.HasPrefix(word, "-p") && word != "-print" && word != "-printf" && word != "-print0" && word != "-path" && word != "-prune":
+			return "", false
+		}
+	}
+	return kind + "(" + command + ")", true
+}
+
+// readRuleEntries reads a rule file as its entries by level, validating each the
+// way loadRuleFile does, so a remembered rule is never appended to a file the
+// tools would refuse. A missing file is an empty book.
+func readRuleEntries(path string) (map[Decision][]string, error) {
+	data, err := readRuleBytes(path)
+	if err != nil {
+		return nil, err
+	}
+	entries := map[Decision][]string{}
+	if data == nil {
+		return entries, nil
+	}
+	var raw map[Decision][]string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, invalidCommands
+	}
+	check := &ruleFile{commands: map[Decision][]string{}}
+	for level, list := range raw {
+		if !validDecision(level) {
+			return nil, invalidCommands
+		}
+		for _, entry := range list {
+			if err := check.add(level, entry); err != nil {
+				return nil, err
+			}
+		}
+		entries[level] = append([]string(nil), list...)
+	}
+	return entries, nil
+}
+
+// RememberGlobalAllow saves an allow rule for exactly this command of tool in
+// the user's own rule file, so later calls of the same command need no approval.
+// A deny or ask rule that already covers the call, in the user's file or in a
+// project's, refuses the save: the stricter rule stays in force. Nothing is
+// ever written to a project's file, so an untrusted checkout cannot grant.
+func (m *Manager) RememberGlobalAllow(tool, command string) error {
+	rule, ok := ExactCommandRule(tool, command)
+	if !ok {
+		return errors.New("cannot persist this approval")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.autoApprovePath == "" {
+		return errors.New("no configuration directory for permission rules")
+	}
+	level, mandatory, err := m.evaluateCommandRLocked(tool, command)
+	if err != nil {
+		return err
+	}
+	if level == Deny || mandatory {
+		return ErrStricterRule
+	}
+	path := filepath.Join(filepath.Dir(m.autoApprovePath), commandFile)
+	return config.WithTargetLock(path, func() error {
+		entries, err := readRuleEntries(path)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(entries[Allow], rule) {
+			return nil
+		}
+		entries[Allow] = append(entries[Allow], rule)
+		// Written the way the tools read it: indented, one line per entry, with
+		// <, > and & kept as they are so a rule reads like its command.
+		var compact bytes.Buffer
+		enc := json.NewEncoder(&compact)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(entries); err != nil {
+			return err
+		}
+		var buf bytes.Buffer
+		if err := json.Indent(&buf, bytes.TrimSpace(compact.Bytes()), "", "  "); err != nil {
+			return err
+		}
+		data := append(buf.Bytes(), '\n')
+		if len(data) > 1<<20 {
+			return fmt.Errorf("%s: exceeded 1 MiB", path)
+		}
+		return writePrivateFile(path, data)
+	})
 }
 
 // pathKey is the comparison form of a path. Keys are built from absolute, cleaned

@@ -550,7 +550,8 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 	for _, want := range []string{
 		"Language: zh-TW (繁體中文)",
 		"Permissions: read=allow write=allow shell=allow web=ask mcp=ask",
-		"Language switched to: en (English)",
+		// The notice speaks zh-TW, the language in effect when /language en was typed.
+		"介面語言已切換為: en (English)。重新啟動 Lyonex 後全部介面生效。",
 		"Goodbye!",
 	} {
 		if !strings.Contains(out2, want) {
@@ -652,10 +653,11 @@ func TestE2EApprovalPopupNavigationAndRecoverableError(t *testing.T) {
 
 	// Popup 1 (write_file w1): Down -> Down -> Up -> Enter selects index 1 ("Allow for this session").
 	// Tool w2 skips popup!
-	// Popup 2 (shell sh1): Up wraps from index 0 to index 2 ("Deny") -> Enter.
+	// Popup 2 (shell sh1) has four rows: Up wraps from index 0 to index 3 ("Always allow
+	// globally"), Up again to index 2 ("Deny") -> Enter.
 	script := "run tools\r" +
 		"\x1b[B\x1b[B\x1b[A\r" +
-		"\x1b[A\r" +
+		"\x1b[A\x1b[A\r" +
 		"/exit\r"
 
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, script)
@@ -682,6 +684,12 @@ func TestE2EApprovalPopupNavigationAndRecoverableError(t *testing.T) {
 	}
 	if !strings.Contains(out, "✗ deny: shell") {
 		t.Errorf("missing deny shell confirmation:\n%s", out)
+	}
+	if !strings.Contains(afterFirst, "4. Always allow this exact command globally (4)") || !strings.Contains(afterFirst, "\"echo should-not-run\"") {
+		t.Errorf("shell approval must offer the global rule for the exact command:\n%s", afterFirst)
+	}
+	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "permission-rules.json")); !os.IsNotExist(err) {
+		t.Errorf("a denied call saved a rule: %v", err)
 	}
 	if !strings.Contains(out, "Completed with session write and recovered error.") {
 		t.Errorf("missing final response:\n%s", out)

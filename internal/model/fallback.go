@@ -55,6 +55,23 @@ func limited(err error) bool {
 	return false
 }
 
+// fallbackWorthy reports whether an attempt that failed on the current model is
+// worth repeating on the next one: the model is out of capacity (quota, rate
+// limit), the provider failed transiently and did not recover within the
+// retries, or the connection kept failing. Validation and authentication
+// failures would fail the same way everywhere, so they stay put.
+func fallbackWorthy(err error) bool {
+	var repeated *repeatedFailure
+	if errors.As(err, &repeated) {
+		return true
+	}
+	if limited(err) {
+		return true
+	}
+	var api *APIError
+	return errors.As(err, &api) && isTransientStatus(api.StatusCode)
+}
+
 // ConfigureFallback is called before starting a headless turn. Only the current
 // inference is retried; the engine keeps its tool results and budget counters.
 func (c *Client) ConfigureFallback(primary string, ids []string, switched func(string, string), suggest func()) {
@@ -101,9 +118,8 @@ func (c *Client) StreamChatWithProgress(ctx context.Context, req ChatRequest, on
 		if err == nil || ctx.Err() != nil {
 			return resp, err
 		}
-		var repeated *repeatedFailure
-		var api *APIError
-		if !more || emitted || (!limited(err) && !errors.As(err, &repeated)) {
+		if !more || emitted || !fallbackWorthy(err) {
+			var api *APIError
 			if first && p.suggest != nil && (limited(err) || errors.As(err, &api) && (api.StatusCode == 401 || api.StatusCode == 403)) {
 				p.suggest()
 			}

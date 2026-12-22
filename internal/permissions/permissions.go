@@ -78,7 +78,7 @@ type Manager struct {
 	forbidEscalation bool
 	parentRuleRoot   string
 	preset           Preset
-	promptNextShell  bool
+	promptNextCall   bool
 	autoApprovePath  string
 	grants           map[grant]bool
 	acceptEdits      bool
@@ -324,25 +324,27 @@ func (m *Manager) SetSessionID(id string) {
 	}
 	if m.sessionID != id {
 		m.preset = ""
-		m.promptNextShell = false
+		m.promptNextCall = false
 	}
 	m.sessionID = id
 	m.session = m.sessions[id]
 	m.syncSessionLocked()
 }
 
-// PromptNextShell requests review only; it never changes a decision to Allow.
-func (m *Manager) PromptNextShell() {
+// PromptNextCall asks for the next local tool call, whatever its capability, to be
+// reviewed even when a rule would allow it. It never changes a decision to Allow.
+func (m *Manager) PromptNextCall() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.promptNextShell = true
+	m.promptNextCall = true
 }
 
-func (m *Manager) TakeShellPrompt() bool {
+// TakeCallPrompt reports and clears a pending review request.
+func (m *Manager) TakeCallPrompt() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	pending := m.promptNextShell
-	m.promptNextShell = false
+	pending := m.promptNextCall
+	m.promptNextCall = false
 	return pending
 }
 
@@ -428,10 +430,11 @@ func (m *Manager) SetSessionMode(mode Mode) {
 }
 
 // EffectiveRule returns the resolved decision for a capability (ignoring plan-mode override).
-// Precedence: valid Session > CLI > global Deny > Project vs valid Global/Default baseline.
+// Precedence: global Deny > valid Session > CLI > Project vs valid Global/Default baseline.
 // Invalid values are ignored. A trusted project overrides the baseline; an untrusted
 // non-empty workspace may only tighten it (Deny > Ask > Allow). An explicit global Deny
-// is never overridden.
+// is never overridden: neither a session grant nor a command-line allowance relaxes it,
+// with or without a preset.
 func (m *Manager) EffectiveRule(cap Capability) Decision {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -478,6 +481,9 @@ func (m *Manager) ruleBeforeAutoApproveRLocked(cap Capability) Decision {
 }
 
 func (m *Manager) configuredRuleRLocked(cap Capability) Decision {
+	if m.global.Rules[cap] == Deny {
+		return Deny
+	}
 	if d, ok := m.session.Rules[cap]; ok && validDecision(d) {
 		return d
 	}

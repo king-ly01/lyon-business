@@ -103,11 +103,40 @@ func runTrialWorker(ctx context.Context, command string, result *trialResult) (c
 	if err != nil {
 		return -1, err
 	}
+	// TEMP may be an 8.3 short path (the GitHub Actions runner's C:\Users\RUNNER~1\...):
+	// the AppContainer must be granted, and cmd.exe must start in, the real long path.
+	// One that cannot be resolved is refused rather than kept short: nothing would
+	// then prove what the name leads to.
+	long, err := longPath(root)
+	if err != nil {
+		return -1, errors.Join(err, os.RemoveAll(root))
+	}
+	root = long
 	defer func() { err = errors.Join(err, os.RemoveAll(root)) }()
+	// From here until the worker ends, the root and every directory above it, then
+	// work, stay open without delete sharing: the wait for approval can be long, and
+	// a root renamed away and replaced meanwhile, by a junction for one, would send
+	// the grant below it somewhere else. The handles go before the removal, in the
+	// reverse of this order.
+	release, err := pinAncestors(root)
+	if err != nil {
+		return -1, err
+	}
+	defer release()
+	rootPin, err := pinDirectory(root)
+	if err != nil {
+		return -1, err
+	}
+	defer windows.CloseHandle(rootPin)
 	dst := filepath.Join(root, "work")
 	if err = os.Mkdir(dst, 0700); err != nil {
 		return -1, err
 	}
+	workPin, err := pinDirectory(dst)
+	if err != nil {
+		return -1, err
+	}
+	defer windows.CloseHandle(workPin)
 	setup, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	var baseline map[string]BaselineEntry
@@ -162,6 +191,30 @@ func runTrialWorker(ctx context.Context, command string, result *trialResult) (c
 		result.ops, err = buildApplyDiff(ctx, dst, baseline)
 	}
 	return code, err
+}
+
+// longPath resolves path to its real long form: every 8.3 short name is expanded and
+// links on the way are followed. Inside the AppContainer, file deletes below a short
+// working directory are denied, so the snapshot root is always reached by this form.
+// A path that cannot be resolved to an existing directory is an error, never the
+// path as given: the short form would still work inside the AppContainer, but nothing
+// would then prove what the name leads to.
+func longPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(resolved) {
+		return "", fmt.Errorf("sandbox: %s resolves to the relative path %s", path, resolved)
+	}
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("sandbox: %s resolves to %s, not a directory", path, resolved)
+	}
+	return resolved, nil
 }
 
 func readExport(dst, name string) ([]byte, error) {

@@ -54,17 +54,35 @@ const (
 	ApproveDeny
 	ApproveUnsandboxedOnce
 	ApproveUnsandboxedSession
+	// ApproveAlways saves an allow rule for this exact command in the user's
+	// rule file, then runs it.
+	ApproveAlways
 )
 
 type localTurnKey struct{}
 type shellPromptKey struct{}
 type mandatoryShellKey struct{}
 type mandatoryFileKey struct{}
+type mandatoryCallKey struct{}
+type rememberRuleKey struct{}
 type commandReviewKey struct{}
 type fileReviewKey struct{}
 
 func MandatoryShellReview(ctx context.Context) bool {
 	return ctx.Value(mandatoryShellKey{}) == true
+}
+
+// MandatoryCallReview reports whether the pending approval was requested with
+// /permissions once: a one-time local review that offers only once or deny.
+func MandatoryCallReview(ctx context.Context) bool {
+	return ctx.Value(mandatoryCallKey{}) == true
+}
+
+// CanRememberAlways reports whether the approval may save an allow rule for the
+// exact command: the call is an ordinary shell command that a rule can pin down,
+// not a mandatory review or a one-time review request.
+func CanRememberAlways(ctx context.Context) bool {
+	return ctx.Value(rememberRuleKey{}) == true
 }
 
 type unsandboxedCallKey struct{}
@@ -145,6 +163,9 @@ type Hooks struct {
 	// Serialized in request order, including calls rejected before execution.
 	OnToolCall   func(ToolCallEvent)
 	OnToolResult func(ToolOutcome)
+	// OnNotice carries a line for the user that is not part of any tool's
+	// output, shown by the host when the turn allows it.
+	OnNotice func(string)
 }
 
 type TurnResult struct {
@@ -338,20 +359,40 @@ For visual work, inspect the rendered picture itself with view_image or read_fil
 			b.WriteString(snap)
 			b.WriteString("\n")
 		}
-		for _, name := range []string{"LYON.md", "AGENTS.md", "LYONEX.md"} {
-			content, ok := readBoundedPromptFile(filepath.Join(workspace, name))
-			if !ok {
-				continue
-			}
-			content = strings.TrimSpace(content)
-			if content == "" {
-				continue
-			}
-			fmt.Fprintf(&b, "\n## %s\n\n%s\n", name, content)
+		for _, file := range projectInstructionFiles(workspace) {
+			fmt.Fprintf(&b, "\n## %s\n\n%s\n", file.name, file.content)
 		}
 	}
 
 	return b.String()
+}
+
+type instructionFile struct {
+	name, content string
+}
+
+// projectInstructionFiles loads LYON.md, AGENTS.md and LYONEX.md from the
+// workspace root through an os.Root: a symlinked instruction file cannot point
+// outside the workspace, and only a regular file with a single directory link
+// is read, so a hard link to an unrelated file is refused as well.
+func projectInstructionFiles(workspace string) []instructionFile {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil
+	}
+	defer root.Close()
+	var files []instructionFile
+	for _, name := range []string{"LYON.md", "AGENTS.md", "LYONEX.md"} {
+		content, ok := readBoundedPromptFile(root, name)
+		if !ok {
+			continue
+		}
+		if content = strings.TrimSpace(content); content == "" {
+			continue
+		}
+		files = append(files, instructionFile{name, content})
+	}
+	return files
 }
 
 func formatWorkspaceSnapshot(workspace string) string {
@@ -435,15 +476,22 @@ func formatWorkspaceEntries(items []string) string {
 	return b.String()
 }
 
-func readBoundedPromptFile(path string) (string, bool) {
-	f, err := os.Open(path)
+// readBoundedPromptFile reads name from the workspace opened as root. Lstat
+// refuses a symlink whatever it points at; the opened file must be that same
+// regular file, with one directory link, so nothing outside the workspace can
+// reach the prompt through a swapped or hard-linked instruction file.
+func readBoundedPromptFile(root *os.Root, name string) (string, bool) {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", false
+	}
+	f, err := root.Open(name)
 	if err != nil {
 		return "", false
 	}
 	defer f.Close()
-
-	info, err := f.Stat()
-	if err != nil || info.IsDir() {
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) || !singleNoteLink(f, opened) {
 		return "", false
 	}
 
@@ -545,6 +593,70 @@ func (e *Engine) clearWAL() {
 	}
 }
 
+// orphanedToolResult answers a tool call that never got a result.
+const orphanedToolResult = "Tool execution interrupted before completion."
+
+// withOrphanToolResults returns history with a placeholder result for every
+// tool call that has none, wherever the call sits. A turn that stopped between
+// appending an assistant message and persisting its first result leaves a call
+// no later turn answers; providers reject such history. Each placeholder goes
+// right after the results of its own assistant message, so the wire order stays
+// valid for a mid-history orphan as much as a trailing one. It reports whether
+// anything was inserted.
+func withOrphanToolResults(msgs []model.Message) ([]model.Message, bool) {
+	type insertion struct {
+		at   int
+		msgs []model.Message
+	}
+	var insertions []insertion
+	for i, m := range msgs {
+		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
+			continue
+		}
+		end := i + 1
+		for end < len(msgs) && msgs[end].Role == "tool" {
+			end++
+		}
+		answered := make(map[string]bool, len(m.ToolCalls))
+		for _, t := range msgs[i+1 : end] {
+			answered[t.ToolCallID] = true
+		}
+		var missing []model.Message
+		for _, tc := range m.ToolCalls {
+			if strings.TrimSpace(tc.ID) == "" || answered[tc.ID] {
+				continue
+			}
+			answered[tc.ID] = true
+			missing = append(missing, model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: orphanedToolResult, ToolFailed: true})
+		}
+		if len(missing) > 0 {
+			insertions = append(insertions, insertion{at: end, msgs: missing})
+		}
+	}
+	if len(insertions) == 0 {
+		return msgs, false
+	}
+	out := make([]model.Message, 0, len(msgs)+len(insertions))
+	from := 0
+	for _, ins := range insertions {
+		out = append(out, msgs[from:ins.at]...)
+		out = append(out, ins.msgs...)
+		from = ins.at
+	}
+	return append(out, msgs[from:]...), true
+}
+
+// repairOrphanedToolCalls pairs the tool calls the history never answered
+// before a turn starts, and persists the placeholders in place so a reopened
+// session carries them too. The request built afterwards is wire-valid.
+func (e *Engine) repairOrphanedToolCalls() error {
+	repaired, changed := withOrphanToolResults(e.Messages)
+	if !changed {
+		return nil
+	}
+	return e.commitCompacted(repaired, false)
+}
+
 func (e *Engine) interruptTools(idx int, calls []model.ToolCall, cause error, cb Hooks) error {
 	// Only cancellation leaves undispatched calls to report. Persistence errors
 	// can occur after the structured result has already been delivered.
@@ -585,32 +697,66 @@ func (e *Engine) appendPendingImages(pendingImages []model.Message) error {
 const maxRetainedImages = 4
 
 // trimRetainedImages keeps only the newest maxRetainedImages tool pictures with
-// their bytes: older ones keep their label, which is all the store ever held, so
-// a turn of view_image calls does not resend every picture on every step while
-// the last few stay in view without reopening them.
+// their bytes, counted one by one: a tool may return several pictures on one
+// message, and the cap holds however they are grouped. A picture past the cap
+// keeps its label, which is all the store ever held, so a turn of view_image
+// calls does not resend every picture on every step while the last few stay in
+// view without reopening them.
 func (e *Engine) trimRetainedImages() {
 	kept := 0
 	for i := len(e.Messages) - 1; i >= 0; i-- {
 		if !hasImageParts(e.Messages[i]) {
 			continue
 		}
-		if kept < maxRetainedImages {
-			kept++
+		kept += retainNewestImages(&e.Messages[i], maxRetainedImages-kept)
+	}
+}
+
+// retainNewestImages leaves the newest n pictures of msg with their bytes and
+// strips the older ones, reporting how many keep their bytes: all when they
+// fit, none when n is not positive, the newest n otherwise. The text parts
+// stay as they are.
+func retainNewestImages(msg *model.Message, n int) int {
+	total := 0
+	for _, cp := range msg.ContentParts {
+		if isImagePart(cp) {
+			total++
+		}
+	}
+	if total <= n {
+		return total
+	}
+	if n <= 0 {
+		*msg = persistableMessage(*msg)
+		return 0
+	}
+	// A fresh slice: the one the message was built from stays as it was.
+	parts := make([]model.ContentPart, 0, len(msg.ContentParts)-total+n)
+	dropped := total - n
+	for _, cp := range msg.ContentParts {
+		if isImagePart(cp) && dropped > 0 {
+			dropped--
 			continue
 		}
-		e.Messages[i] = persistableMessage(e.Messages[i])
+		parts = append(parts, cp)
 	}
+	msg.ContentParts = parts
+	return n
 }
 
 // hasImageParts reports whether a message still carries picture parts; user
 // prompts never do, only the messages a tool's pictures ride on.
 func hasImageParts(m model.Message) bool {
 	for _, cp := range m.ContentParts {
-		if cp.Type == "image_url" || cp.ImageURL != nil {
+		if isImagePart(cp) {
 			return true
 		}
 	}
 	return false
+}
+
+func isImagePart(cp model.ContentPart) bool {
+	return cp.Type == "image_url" || cp.ImageURL != nil
 }
 
 // AddUsage accumulates token usage in a concurrency-safe manner.
@@ -755,7 +901,14 @@ func (e *Engine) buildTurnMessages(guidance string) []model.Message {
 const (
 	maxBareInlineFiles = 2
 	maxBareInlineBytes = 16 * 1024
-	staleToolKeepTail  = 16
+	// staleToolKeepRecent tool results stay verbatim, counted among tool
+	// messages only: the assistant message that issued a batch of parallel
+	// calls is not one of them.
+	staleToolKeepRecent = 8
+	// staleToolGroup is how many older tool results the compacted set grows
+	// by at once, so the pruned prefix holds for several tool steps and the
+	// upstream prompt cache keeps hitting instead of expiring on every step.
+	staleToolGroup     = 8
 	staleToolThreshold = 2048
 )
 
@@ -803,11 +956,21 @@ func inlineBareWorkspaceFiles(workspace, prompt string) string {
 			continue
 		}
 		seen[rel] = struct{}{}
-		info, err := os.Lstat(resolved)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBareInlineBytes {
+		// Opened as read_file does (O_NOFOLLOW, one directory entry) and read
+		// through a limit: a hard link or a symlink placed in the workspace
+		// must not inline a file from outside it, nor must a file that grows
+		// between the size check and the read.
+		f, err := tools.OpenReadNoFollow(resolved)
+		if err != nil {
 			continue
 		}
-		data, err := os.ReadFile(resolved)
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBareInlineBytes || tools.RejectHardLink(f, rel) != nil {
+			_ = f.Close()
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(f, maxBareInlineBytes+1))
+		_ = f.Close()
 		if err != nil || len(data) > maxBareInlineBytes || !utf8.Valid(data) {
 			continue
 		}
@@ -835,6 +998,10 @@ func inlineBareWorkspaceFiles(workspace, prompt string) string {
 // slice without mutating stored conversation history. The compacted set only moves in whole
 // groups of 8 tool messages, so the pruned prefix stays byte-identical for up to 8 consecutive
 // tool steps and the upstream prompt cache keeps hitting instead of expiring on every step.
+// pruneStaleToolOutputsIfLarge compacts the oversized outputs among the older
+// tool results once the history crosses minBytes: the staleToolKeepRecent newest
+// tool results stay verbatim, and of the older ones only whole groups of
+// staleToolGroup are compacted, the rest waiting for their group to fill.
 func pruneStaleToolOutputsIfLarge(msgs []model.Message, minBytes int) {
 	total := 0
 	for i := 1; i < len(msgs); i++ {
@@ -843,37 +1010,57 @@ func pruneStaleToolOutputsIfLarge(msgs []model.Message, minBytes int) {
 	if total < minBytes {
 		return
 	}
-	pruneStaleToolOutputsWithCutoff(msgs, quantizedStaleCutoff(msgs, len(msgs)-staleToolKeepTail))
+	pruneStaleToolOutputsWithCutoff(msgs, quantizedStaleCutoff(msgs, staleToolKeepRecent))
 }
 
-// quantizedStaleCutoff snaps a raw cutoff down so the prefix before it holds a whole
-// number of 8 tool messages; 0 means nothing is compacted yet.
-func quantizedStaleCutoff(msgs []model.Message, raw int) int {
-	tools := 0
-	for i := 1; i < raw && i < len(msgs); i++ {
+// quantizedStaleCutoff is the cutoff with the keepRecent newest tool results
+// kept and the older ones cut down to whole groups of staleToolGroup: the index
+// just past the last tool result compacted, or 0 when fewer than one group of
+// tool results is older than the window.
+func quantizedStaleCutoff(msgs []model.Message, keepRecent int) int {
+	prunable := countToolMessages(msgs) - keepRecent
+	if prunable < staleToolGroup {
+		return 0
+	}
+	prunable -= prunable % staleToolGroup
+	return cutoffPastTool(msgs, prunable)
+}
+
+// countToolMessages counts the tool results, skipping the system prompt.
+func countToolMessages(msgs []model.Message) int {
+	n := 0
+	for i := 1; i < len(msgs); i++ {
 		if msgs[i].Role == "tool" {
-			tools++
+			n++
 		}
 	}
-	tools -= tools % 8
-	if tools == 0 {
+	return n
+}
+
+// cutoffPastTool is the index just past the n-th tool message, skipping the
+// system prompt at 0: everything before it is the pruned prefix. It is 0 when
+// there are fewer than n tool messages.
+func cutoffPastTool(msgs []model.Message, n int) int {
+	if n <= 0 {
 		return 0
 	}
 	seen := 0
-	for i := 1; i < raw && i < len(msgs); i++ {
+	for i := 1; i < len(msgs); i++ {
 		if msgs[i].Role != "tool" {
 			continue
 		}
 		seen++
-		if seen == tools {
+		if seen == n {
 			return i + 1
 		}
 	}
 	return 0
 }
 
+// pruneStaleToolOutputs compacts the oversized outputs among all but the
+// staleToolKeepRecent newest tool results, without the grouping.
 func pruneStaleToolOutputs(msgs []model.Message) {
-	pruneStaleToolOutputsWithCutoff(msgs, len(msgs)-staleToolKeepTail)
+	pruneStaleToolOutputsWithCutoff(msgs, cutoffPastTool(msgs, countToolMessages(msgs)-staleToolKeepRecent))
 }
 
 func pruneStaleToolOutputsWithCutoff(msgs []model.Message, cutoff int) {
@@ -1306,16 +1493,25 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		}
 	}()
 
+	// An earlier turn may have left tool calls without results anywhere in the
+	// history; pair them before the prompt is appended, so the store and the
+	// request agree on where the placeholders sit.
+	if err := e.repairOrphanedToolCalls(); err != nil {
+		return nil, err
+	}
 	if err := e.appendMessage(model.Message{Role: "user", Content: userInput}); err != nil {
 		return nil, err
 	}
 	// The prompt is persisted from here on. A turn cancelled before any reply leaves
 	// it with a marker saying why the turn stopped, so a reopened session keeps the
 	// request it never saw answered; the marker goes only after a tail that is still
-	// the prompt alone, and never over the cancellation itself.
-	userIdx := len(e.Messages) - 1
+	// the prompt alone, and never over the cancellation itself. What decides is
+	// whether anything of an assistant was emitted since the prompt, not where the
+	// prompt sits: an automatic compaction in between replaces the history around
+	// it while its tail is still the prompt.
+	assistantEmitted := false
 	defer func() {
-		if !errors.Is(turnErr, context.Canceled) || len(e.Messages) != userIdx+1 {
+		if !errors.Is(turnErr, context.Canceled) || assistantEmitted {
 			return
 		}
 		_ = e.appendMessage(model.Message{Role: "assistant", Content: "[已取消]", LyonInterruption: "cancelled"})
@@ -1459,6 +1655,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				return e.limitReport(ctx, ledger, step, httpBudget.StopReason(true), err.Error(), userInput, cb)
 			}
 			if !errors.Is(err, context.Canceled) && !errors.Is(err, model.ErrTruncatedStream) {
+				assistantEmitted = true
 				_ = e.appendMessage(model.Message{
 					Role:    "assistant",
 					Content: fmt.Sprintf("[请求失败：%s]", err.Error()),
@@ -1525,6 +1722,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				resp.Content = assistantMsg.Content
 			}
 		}
+		assistantEmitted = true
 		if err := e.appendMessage(assistantMsg); err != nil {
 			return nil, err
 		}
@@ -1932,6 +2130,21 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 
 	reviewedOnce := false
 	fileTargets := e.fileRuleTargets(tool.Name(), rawArgs)
+	// /permissions once asks for a review of the next local tool call, whatever its
+	// capability, even where a rule or auto approval would allow it. The request is
+	// spent by the first capability of the call that is not denied outright, so a
+	// denied call leaves it pending for the next one.
+	once, onceTaken := false, false
+	active, _ := ctx.Value(localTurnKey{}).(func() bool)
+	local := false
+	if e.Perms != nil {
+		local = e.DelegateDepth == 0 && !e.ReadOnlyHistory && !e.Perms.Detached() && !e.Perms.ForbidsEscalation() && active != nil && active()
+	}
+	takeOnce := func() {
+		if local && !onceTaken {
+			onceTaken, once = true, e.Perms.TakeCallPrompt()
+		}
+	}
 	if e.Perms != nil {
 		capability := e.effectiveCapability(tool, rawArgs)
 		permToolName := tc.Function.Name
@@ -1977,12 +2190,17 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 					return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
 				}
 				decision = resolved
-				active, _ := ctx.Value(localTurnKey{}).(func() bool)
-				local := e.DelegateDepth == 0 && !e.ReadOnlyHistory && !e.Perms.Detached() && !e.Perms.ForbidsEscalation() && active != nil && active()
-				once := local && e.Perms.TakeShellPrompt()
+				takeOnce()
 				if mandatory || once {
 					approvalCtx = context.WithValue(ctx, mandatoryShellKey{}, true)
 					decision = permissions.Ask
+				}
+				// An ordinary command can be remembered exactly; a mandatory or
+				// one-time review offers once or deny only.
+				if !mandatory && !once {
+					if _, ok := permissions.ExactCommandRule(permToolName, request.Command); ok {
+						approvalCtx = context.WithValue(approvalCtx, rememberRuleKey{}, true)
+					}
 				}
 				mode := e.Perms.EffectiveSandbox()
 				eligible := local && mode == sandbox.ModeWorkspaceWrite
@@ -2031,6 +2249,12 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 							autoSource = "session_unsandboxed"
 						}
 					}
+				}
+			} else if decision != permissions.Deny {
+				takeOnce()
+				if once {
+					approvalCtx = context.WithValue(ctx, mandatoryCallKey{}, true)
+					decision = permissions.Ask
 				}
 			}
 			switch decision {
@@ -2087,7 +2311,7 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 					}
 					execCtx = context.WithValue(ctx, unsandboxedCallKey{}, approvalCtx.Value(shellPromptKey{}))
 				case ApproveSession:
-					if MandatoryFileReview(approvalCtx) {
+					if MandatoryFileReview(approvalCtx) || MandatoryCallReview(approvalCtx) {
 						return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
 					}
 					if request.Command != "" {
@@ -2101,6 +2325,19 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 					if isWorktreeDelegate {
 						execCtx = context.WithValue(ctx, worktreeApprovedKey{}, true)
 					}
+				case ApproveAlways:
+					if !CanRememberAlways(approvalCtx) {
+						return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
+					}
+					// The rules are reread under the save: a deny or ask rule added
+					// while the approval was pending refuses it, and nothing runs.
+					if err := e.Perms.RememberGlobalAllow(permToolName, request.Command); err != nil {
+						return e.rejectTool(tc, ToolBlocked, i18n.T(e.Lang, "approval_save_failed")+": "+err.Error(), hooks)
+					}
+					if hooks.OnNotice != nil {
+						hooks.OnNotice(i18n.T(e.Lang, "approval_saved"))
+					}
+					reviewedOnce = true
 				default:
 					return e.rejectTool(tc, ToolBlocked, i18n.T(e.Lang, "approval_denied_msg", permToolName), hooks)
 				}

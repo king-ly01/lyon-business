@@ -913,6 +913,78 @@ func TestRunTurnContextCancellation(t *testing.T) {
 	}
 }
 
+// A prompt cancelled before the first token keeps its marker when an automatic
+// compaction ran in between: the history around the prompt was replaced and is
+// shorter than before, yet nothing of an assistant was emitted, so the tail is
+// still the prompt alone, in memory and in the store.
+func TestRunTurnCancelBeforeFirstTokenAfterAutoCompact(t *testing.T) {
+	isolateAgentTest(t)
+	ws := t.TempDir()
+	st, err := store.OpenDir(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.OpenDir: %v", err)
+	}
+	meta, err := st.Create(ws, "mock-model", "compact-cancel-session")
+	if err != nil {
+		t.Fatalf("store.Create: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	fs := newFakeServer(t,
+		respondChat("Compacted summary of older work.", "", nil, model.Usage{}),
+		func(w http.ResponseWriter, r *http.Request, _ []byte) {
+			cancel()
+			<-r.Context().Done()
+		},
+	)
+	e := &Engine{
+		Client:           fs.client(),
+		Registry:         tools.NewRegistry(),
+		Model:            "mock-model",
+		Lang:             "en",
+		Store:            st,
+		SessionID:        meta.ID,
+		Workspace:        ws,
+		AutoCompactChars: 200,
+	}
+	var history []model.Message
+	for i := 0; i < 8; i++ {
+		history = append(history,
+			model.Message{Role: "user", Content: strings.Repeat("verbose context ", 10)},
+			model.Message{Role: "assistant", Content: "short reply"})
+	}
+	for _, m := range history {
+		if err := e.appendMessage(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := e.RunTurn(ctx, "cancel me after compaction", Hooks{})
+	if res != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("res=%+v err=%v, want nil and context.Canceled", res, err)
+	}
+	if fs.callCount() != 2 {
+		t.Fatalf("requests = %d, want the compaction summary and the cancelled turn", fs.callCount())
+	}
+	n := len(e.Messages)
+	if n >= len(history)+2 || e.Messages[0].Role != "system" || !strings.Contains(e.Messages[0].Content, "Compacted summary of older work.") {
+		t.Fatalf("history was not compacted: %d messages, head %+v", n, e.Messages[0])
+	}
+	if tail := e.Messages[n-2:]; tail[0].Role != "user" || tail[0].Content != "cancel me after compaction" ||
+		tail[1].Role != "assistant" || tail[1].Content != "[已取消]" || tail[1].LyonInterruption != "cancelled" {
+		t.Fatalf("tail after a cancelled prompt: %+v", tail)
+	}
+	saved, err := st.LoadMessages(meta.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != n || !reflect.DeepEqual(saved[n-2:], []model.Message{
+		{Role: "user", Content: "cancel me after compaction"},
+		{Role: "assistant", Content: "[已取消]", LyonInterruption: "cancelled"},
+	}) {
+		t.Fatalf("stored tail: %+v", saved[max(n-2, 0):])
+	}
+}
+
 func TestPlanModeBlocking(t *testing.T) {
 	isolateAgentTest(t)
 	ws := t.TempDir()

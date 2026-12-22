@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -238,9 +239,17 @@ func TestBuildShellCommandAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("BuildShellCommand(\"\") error = %v", err)
 	}
-	// exe __sandbox-exec <mode> <network> <workspace> <command>
-	if len(cmdDefault.Args) != 6 || cmdDefault.Args[1] != InternalExecFlag || cmdDefault.Args[2] != string(ModeWorkspaceWrite) ||
-		cmdDefault.Args[3] != "allow" || cmdDefault.Args[4] != ws || cmdDefault.Args[5] != "echo hi" {
+	// exe __sandbox-exec <mode> <network> <root> <command> landlock <dev:inode>
+	root, err := filepath.EvalSymlinks(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := directoryID(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmdDefault.Args) != 8 || cmdDefault.Args[1] != InternalExecFlag || cmdDefault.Args[2] != string(ModeWorkspaceWrite) ||
+		cmdDefault.Args[3] != "allow" || cmdDefault.Args[4] != root || cmdDefault.Args[5] != "echo hi" || cmdDefault.Args[6] != "landlock" || cmdDefault.Args[7] != id {
 		t.Fatalf("unexpected default args: %v", cmdDefault.Args)
 	}
 
@@ -252,11 +261,11 @@ func TestBuildShellCommandAndValidation(t *testing.T) {
 		t.Fatalf("unexpected ModeOff args: %v", cmdOff.Args)
 	}
 
-	if err := ApplyLandlock(ModeWorkspaceWrite, ""); err == nil {
-		t.Fatal("ApplyLandlock(ModeWorkspaceWrite, \"\") error = nil, want non-nil")
+	if err := ApplyLandlock(ModeWorkspaceWrite, "", ""); err == nil {
+		t.Fatal("ApplyLandlock(ModeWorkspaceWrite, \"\", \"\") error = nil, want non-nil")
 	}
-	if err := ApplyLandlock(ModeOff, ""); err != nil {
-		t.Fatalf("ApplyLandlock(ModeOff, \"\") error = %v, want nil", err)
+	if err := ApplyLandlock(ModeOff, "", ""); err != nil {
+		t.Fatalf("ApplyLandlock(ModeOff, \"\", \"\") error = %v, want nil", err)
 	}
 
 	// Verify symlinked workspace in /var/tmp works while sibling /var/tmp stays blocked.
@@ -278,29 +287,155 @@ func TestBuildShellCommandAndValidation(t *testing.T) {
 	}
 }
 
-// TestSelfExecWrapperExits126WhenApplyFails covers the kernel probe passing in the
-// parent while ApplyLandlock fails in the child: exit 126 and a "sandbox:" stderr line.
-func TestSelfExecWrapperExits126WhenApplyFails(t *testing.T) {
+// TestSelfExecWrapperRefusesMissingWorkspace covers a workspace the parent cannot
+// resolve: the command is refused before anything is spawned.
+func TestSelfExecWrapperRefusesMissingWorkspace(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	requireLandlock(t)
 	ws := t.TempDir()
 	marker := filepath.Join(ws, "never.txt")
 
-	badWS := filepath.Join(ws, "does-not-exist")
-	cmd, err := BuildShellCommand(ModeWorkspaceWrite, badWS, "echo never > "+marker)
-	if err != nil {
-		t.Fatalf("BuildShellCommand(badWS) error = %v", err)
+	file := filepath.Join(ws, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
 	}
-	cmd.Dir = ws // chdir must succeed so the failure comes from ApplyLandlock in the child
-	out, err := cmd.CombinedOutput()
-	var exitErr *exec.ExitError
-	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 126 {
-		t.Fatalf("expected exit code 126 on invalid workspace, got err=%v output=%q", err, string(out))
-	}
-	if !strings.Contains(string(out), "sandbox: cannot start shell:") {
-		t.Fatalf("expected clear sandbox stderr message, got %q", string(out))
+	for _, badWS := range []string{filepath.Join(ws, "does-not-exist"), file} {
+		cmd, err := BuildShellCommand(ModeWorkspaceWrite, badWS, "echo never > "+marker)
+		if err == nil || cmd != nil {
+			t.Fatalf("BuildShellCommand(%q) = %v, %v; want a refusal: the workspace is not a directory", badWS, cmd, err)
+		}
 	}
 	if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("command ran despite failed sandbox start: stat error = %v", statErr)
+		t.Fatalf("command ran despite the refusal: stat error = %v", statErr)
+	}
+}
+
+// TestSelfExecWrapperExits126WhenApplyFails covers the kernel probe passing in the
+// parent while the child cannot bind the policy to the verified directory: the
+// workspace is swapped for another after the command was built. The child exits 126
+// with a "sandbox:" stderr line, whether the swap is seen through the working
+// directory or only through the path the rule would name.
+func TestSelfExecWrapperExits126WhenApplyFails(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	requireLandlock(t)
+	for _, tc := range []struct {
+		name string
+		dir  func(ws, moved string) string
+	}{
+		{"working directory", func(ws, moved string) string { return ws }},
+		{"rule path only", func(ws, moved string) string { return moved }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := t.TempDir()
+			moved := filepath.Join(filepath.Dir(ws), filepath.Base(ws)+"-moved")
+			marker := filepath.Join(moved, "never.txt")
+			cmd, err := BuildShellCommand(ModeWorkspaceWrite, ws, "echo never > "+marker)
+			if err != nil {
+				t.Fatalf("BuildShellCommand error = %v", err)
+			}
+			// The directory the parent verified moves away; another one takes its path.
+			if err := os.Rename(ws, moved); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(ws, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			cmd.Dir = tc.dir(ws, moved)
+			out, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 126 {
+				t.Fatalf("expected exit code 126 on a swapped workspace, got err=%v output=%q", err, string(out))
+			}
+			if !strings.Contains(string(out), "sandbox: cannot start shell:") || !strings.Contains(string(out), "workspace changed") {
+				t.Fatalf("expected the workspace change on stderr, got %q", string(out))
+			}
+			if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
+				t.Fatalf("command ran despite failed sandbox start: stat error = %v", statErr)
+			}
+		})
+	}
+}
+
+// TestLandlockRootSwap mirrors the bubblewrap case: a workspace reached through a
+// symlink that is repointed between the parent's check and the child's start is
+// refused, and nothing is written to the directory the link now names.
+func TestLandlockRootSwap(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	requireLandlock(t)
+	ws := t.TempDir()
+	other := t.TempDir()
+	link := filepath.Join(t.TempDir(), "ws")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	cmd, err := BuildShellCommand(ModeWorkspaceWrite, link, "touch escaped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cmd.Args) != 8 || cmd.Args[6] != "landlock" {
+		t.Fatalf("expected landlock argv, got %v", cmd.Args)
+	}
+	if err = os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(other, link); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "workspace changed") {
+		t.Fatalf("%s %v", out, err)
+	}
+	if _, err = os.Stat(filepath.Join(other, "escaped")); !os.IsNotExist(err) {
+		t.Fatal("escaped")
+	}
+}
+
+// openVerifiedDir binds the rule target to the descriptor it checked: the identity
+// must match on that descriptor, a file in a directory's place is refused, and a
+// missing identity never restricts the thread.
+func TestOpenVerifiedDirAndMissingIdentity(t *testing.T) {
+	ws := t.TempDir()
+	id, err := directoryID(ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fd, err := openVerifiedDir(ws, id)
+	if err != nil {
+		t.Fatalf("openVerifiedDir(verified) error = %v", err)
+	}
+	syscall.Close(fd)
+	if _, err := openVerifiedDir(ws, "0:0"); err == nil || err.Error() != "workspace changed before sandbox startup" {
+		t.Fatalf("openVerifiedDir(other identity) error = %v", err)
+	}
+	file := filepath.Join(ws, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openVerifiedDir(file, id); err == nil {
+		t.Fatal("openVerifiedDir(file) error = nil")
+	}
+	if _, err := directoryID(file); err == nil {
+		t.Fatal("directoryID(file) error = nil")
+	}
+	// The real identity of a directory reached through a symlink is what the open
+	// descriptor says, so a link that names the verified directory is accepted.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(ws, link); err != nil {
+		t.Fatal(err)
+	}
+	if fd, err := openVerifiedDir(link, id); err != nil {
+		t.Fatalf("openVerifiedDir(symlink to verified) error = %v", err)
+	} else {
+		syscall.Close(fd)
+	}
+	if err := ApplyLandlock(ModeWorkspaceWrite, ws, ""); err == nil || err.Error() != "sandbox: workspace identity missing" {
+		t.Fatalf("ApplyLandlock without identity error = %v", err)
+	}
+	if err := ApplyLandlock(ModeWorkspaceWrite, ws, "0:0"); err == nil || err.Error() != "workspace changed before sandbox startup" {
+		t.Fatalf("ApplyLandlock with a stale identity error = %v", err)
+	}
+	// A refused policy leaves the thread as it was.
+	probe := filepath.Join(t.TempDir(), "still-writable")
+	if err := os.WriteFile(probe, []byte("ok"), 0o644); err != nil {
+		t.Fatalf("the thread was restricted by a refused policy: %v", err)
 	}
 }
