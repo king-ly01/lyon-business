@@ -14,6 +14,7 @@ const (
 	// TranscriptMaxLines bounds the alternate-screen scrollback by logical
 	// lines so a long session never grows without limit.
 	TranscriptMaxLines = 20000
+	newOutputHint      = "↓ 新输出 · End"
 	// TranscriptMaxBytes bounds the same buffer by bytes (16 MiB).
 	TranscriptMaxBytes = 16 << 20
 )
@@ -41,11 +42,13 @@ type transcript struct {
 	partial                  string // current line without its terminator
 	scroll                   int    // lines above the bottom the view is offset by; 0 = live
 	sel                      *Selection
+	unread                   bool
 }
 
 func (tr *transcript) reset() {
 	tr.mu.Lock()
 	tr.base, tr.anchor, tr.anchorByte = 0, 0, 0
+	tr.unread = false
 	tr.lines, tr.bytes, tr.partial, tr.scroll, tr.sel = nil, 0, "", 0, nil
 	tr.mu.Unlock()
 }
@@ -159,10 +162,23 @@ func (t *Terminal) record(s string) bool {
 	if !active || tr == nil {
 		return false
 	}
-	tr.write([]byte(displayRuns(s)))
+	runs := displayRuns(s)
+	tr.write([]byte(runs))
 	tr.mu.Lock()
-	defer tr.mu.Unlock()
-	return tr.scroll != 0
+	scrolled := tr.scroll > 0
+	notify := scrolled && !tr.unread && runs != ""
+	if notify {
+		tr.unread = true
+	}
+	tr.mu.Unlock()
+	// On a live terminal update only the reserved hint row, never the history.
+	if notify && t.realFD {
+		cols, rows := t.Size()
+		if h := rows - t.reservedRows(); h > 1 {
+			fmt.Fprintf(t.out, savePos+"\x1b[%d;1H\x1b[2K%s"+restorePos, h, fit(newOutputHint, cols))
+		}
+	}
+	return scrolled
 }
 func (t *Terminal) contentWrite(s string) {
 	t.writeMu.Lock()
@@ -210,6 +226,14 @@ func visualRuns(line string, w int) (string, []rowStart) {
 	var b strings.Builder
 	for len(line) > 0 {
 		if line[0] == 27 {
+			// Inline table links use zero-width OSC 8 sequences around the label.
+			if strings.HasPrefix(line, "\x1b]8;") {
+				if seq := terminalSeq.FindString(line); seq != "" {
+					b.WriteString(seq)
+					line = line[len(seq):]
+					continue
+				}
+			}
 			n := strings.IndexByte(line, 'm')
 			if n < 0 {
 				line = line[1:]
@@ -575,6 +599,9 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 	}
 	top = min(max(0, top-delta), max(0, total-h))
 	tr.scroll = max(0, total-h-top)
+	if tr.scroll == 0 {
+		tr.unread = false
+	}
 	visible := h
 	if tr.scroll > 0 && h > 1 {
 		visible--
@@ -646,7 +673,11 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 		start = end
 	}
 	if visible < h {
-		fmt.Fprintf(&b, "\x1b[%d;1H%s", h, fit("↑ history · End", cols))
+		hint := "↑ history · End"
+		if tr.unread {
+			hint = newOutputHint
+		}
+		fmt.Fprintf(&b, "\x1b[%d;1H%s", h, fit(hint, cols))
 	}
 	b.WriteString(savePos)
 	_, _ = io.WriteString(t.out, b.String())

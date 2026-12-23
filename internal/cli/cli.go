@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
-const Version = "0.18.0"
+const Version = "0.19.0"
 
 var newModelClient = model.NewClient
 
@@ -137,6 +137,7 @@ type app struct {
 	pendingNotices    []string
 	foregroundWake    chan struct{}
 	showThinking      atomic.Bool
+	verboseTools      atomic.Bool
 	fgLoopActive      atomic.Bool
 	// keysMu hands the terminal's input to one owner at a time while a turn
 	// runs: the busy-command reader yields it between keys, and an approval,
@@ -1119,7 +1120,7 @@ func printHelp(w io.Writer) {
 
 	fmt.Fprintln(w, text("\n交互命令：", "\nInteractive commands:"))
 	fmt.Fprintln(w, text("  /permissions once [cancel]  强制审批下一条命令；按 5 仅本次无沙箱执行（如可用）", "  /permissions once [cancel]  Review the next command; press 5 to run unsandboxed once when available"))
-	fmt.Fprintln(w, `  /help /connect /models /effort /thinking /permissions /trust /language /mode
+	fmt.Fprintln(w, `  /help /connect /models /effort /thinking /verbose /permissions /trust /language /mode
   /new /sessions /resume /theme /density /copy-mode /copy /compact /diff /cd /tasks /skills /clear /doctor /status /exit
   /hooks /agents /mcps (/mcp) /swarm /plugins /workflow /memory /remember /forget
   /undo /redo /fork /pin /unpin /export /worktrees /update

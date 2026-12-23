@@ -90,25 +90,11 @@ func (o cliOptions) displayMode(p *permissions.Manager) string {
 	return string(mode)
 }
 
-func formatTokensShort(n int) string {
-	switch {
-	case n >= 1_000_000:
-		return fmt.Sprintf("%.1fM", float64(n)/1_000_000.0)
-	case n >= 1_000:
-		return fmt.Sprintf("%.1fk", float64(n)/1_000.0)
-	default:
-		return fmt.Sprintf("%d", n)
-	}
-}
-
 func ctxGauge(contextTokens, contextWindow int) string {
 	if contextTokens <= 0 || contextWindow <= 0 {
 		return ""
 	}
-	pct := min(100, contextTokens*100/contextWindow)
-	filled := min(8, (pct*8+50)/100)
-	bar := strings.Repeat("█", filled) + strings.Repeat("░", 8-filled)
-	return fmt.Sprintf("ctx %s %d%% (%s/%s)", bar, pct, formatTokensShort(contextTokens), formatTokensShort(contextWindow))
+	return fmt.Sprintf("ctx %d%%", min(100, contextTokens*100/contextWindow))
 }
 
 func (a *app) dockStatus() (string, string) {
@@ -119,24 +105,16 @@ func (a *app) dockStatus() (string, string) {
 		effort = "none"
 	}
 	path := dockText(ui.ShortPath(a.workspace))
-	policy := a.perms.EffectiveSandbox()
-	sb := "off"
-	if policy != sandbox.ModeOff {
-		backend := sandbox.ActiveBackend()
-		sb = fmt.Sprintf("%s (%s)", backend, dockText(string(policy)))
-		if backend == "landlock" {
-			if abi, err := sandbox.DetectABI(); err == nil {
-				sb += fmt.Sprintf(", ABI %d", abi)
-			}
-		}
-	}
 	ready := "ready"
 	if strings.HasPrefix(i18n.NormalizeLang(a.lang), "zh") {
 		ready = "就绪"
 	}
-	left := fmt.Sprintf("%s · %s · %s · %s", modelName, mode, effort, path)
+	left := fmt.Sprintf("%s · %s · %s · %s", modelName, effort, path, mode)
 	if gauge := ctxGauge(a.engine.LastPromptTokens(), model.ModelContextWindow(a.engine.CurrentModel())); gauge != "" {
-		left += "  │  " + gauge
+		left += " · " + gauge
 	}
-	return left + fmt.Sprintf("  │  sandbox: %s", sb), ready
+	if a.perms.EffectiveSandbox() != sandbox.ModeOff && sandbox.ActiveBackend() == "unavailable" {
+		left += " · ! sandbox: unavailable"
+	}
+	return left, ready
 }

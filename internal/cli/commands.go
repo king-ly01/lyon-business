@@ -39,6 +39,7 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/models", Aliases: []string{"/model"}, Description: i18n.T(a.lang, "cmd_models"), TakesArg: true},
 		{Name: "/effort", Description: i18n.T(a.lang, "cmd_effort"), TakesArg: true},
 		{Name: "/thinking", Aliases: []string{"/think"}, Description: i18n.T(a.lang, "cmd_thinking"), TakesArg: true},
+		{Name: "/verbose", Description: i18n.T(a.lang, "cmd_verbose")},
 		{Name: "/permissions", Aliases: []string{"/perm"}, Description: i18n.T(a.lang, "cmd_permissions"), TakesArg: true},
 		{Name: "/trust", Description: i18n.T(a.lang, "cmd_trust"), TakesArg: true},
 		{Name: "/language", Aliases: []string{"/lang"}, Description: i18n.T(a.lang, "cmd_language"), TakesArg: true},
@@ -136,6 +137,14 @@ func (a *app) handleSlashCommand(line string) bool {
 		a.cmdEffort(arg)
 	case "/thinking":
 		a.cmdThinking(arg)
+	case "/verbose":
+		verbose := !a.verboseTools.Load()
+		a.verboseTools.Store(verbose)
+		if verbose {
+			fmt.Fprintln(a.stdout, i18n.T(a.lang, "tools_expanded"))
+		} else {
+			fmt.Fprintln(a.stdout, i18n.T(a.lang, "tools_collapsed"))
+		}
 	case "/permissions":
 		if arg == "" {
 			a.cmdPermissions()

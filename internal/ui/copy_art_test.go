@@ -8,6 +8,28 @@ import (
 	"time"
 )
 
+func TestCleanTableResponsive(t *testing.T) {
+	var md markdown
+	input := "| **目录** | 占用 |\n| --- | ---: |\n| `缓存` | [12G](https://example.com) |\n| 空 | |"
+	want := "目录: 缓存\n占用: 12G\n\n目录: 空\n占用:"
+	if got := md.cleanPush(input, true, 40, true); StripANSI(got) != want || !strings.Contains(got, "\x1b]8;;https://example.com") {
+		t.Fatalf("stacked table: %q", got)
+	}
+	if got := md.cleanPush(input, true, 80, false); !strings.Contains(got, "缓存   12G") || strings.Contains(got, "目录:") {
+		t.Fatalf("aligned table: %q", got)
+	}
+	long := strings.Repeat("界", 50)
+	got := md.cleanPush(strings.Replace(input, "缓存", long, 1), true, 60, false)
+	if !strings.Contains(strings.ReplaceAll(got, "\n", ""), "目录: "+long) {
+		t.Fatalf("lost content: %q", got)
+	}
+	for _, line := range strings.Split(got, "\n") {
+		if DisplayWidth(line) > 60 || strings.HasSuffix(line, " ") {
+			t.Fatalf("bad wrap: %q", line)
+		}
+	}
+}
+
 func TestCleanCopyArt(t *testing.T) {
 	for _, width := range []int{40, 80, 139, 140, 141} {
 		for _, color := range []bool{true, false} {

@@ -219,6 +219,27 @@ func (m *markdown) cleanTable(b *strings.Builder, w int, color bool) {
 	for _, cw := range colWidths {
 		totalW += cw
 	}
+	if n >= 2 && len(parsed) > 2 && w > 0 && (w < 60 || totalW > w-2) {
+		for i, row := range parsed[2:] {
+			if i > 0 {
+				b.WriteByte('\n')
+			}
+			for j, cell := range row {
+				line := renderCleanInline(parsed[0][j], color) + ":"
+				if cell != "" {
+					line += " " + renderCleanInline(cell, color)
+				}
+				wrapped, starts := visualRuns(line, w)
+				start := 0
+				for _, next := range starts[1:] {
+					emitLine(b, strings.TrimRight(wrapped[start:next.at], " "), true)
+					start = next.at
+				}
+				emitLine(b, strings.TrimRight(wrapped[start:], " "), j+1 < n || lines[i+2].lf)
+			}
+		}
+		return
+	}
 	for i, row := range parsed {
 		if i == 1 {
 			ruleLen := totalW

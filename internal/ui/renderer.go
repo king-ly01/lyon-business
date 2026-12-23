@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +44,8 @@ type StreamPrinter struct {
 	atLineStart     bool
 	tools           map[string][]pendingTool
 	activeTools     int
+	collapseTools   bool
+	batch           toolBatch
 	started         time.Time
 	md              markdown
 	density         string
@@ -61,6 +65,21 @@ func NewStreamPrinter(term *Terminal, lang string, showThinking bool) *StreamPri
 		showThinking: showThinking,
 		atLineStart:  true,
 	}
+}
+
+func (sp *StreamPrinter) SetShowThinking(show bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.showThinking = show
+}
+
+func (sp *StreamPrinter) SetCollapseTools(collapse bool) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if !collapse {
+		sp.flushBatchLocked()
+	}
+	sp.collapseTools = collapse && (sp.density == "rich" || sp.density == "compact")
 }
 
 // ActiveTools reports how many parallel tool invocations are still in flight.
@@ -151,6 +170,7 @@ func (sp *StreamPrinter) Clear() {
 	defer sp.mu.Unlock()
 	sp.clearIndicatorLocked()
 	sp.md = markdown{clean: sp.md.clean}
+	sp.batch = toolBatch{}
 }
 
 func (sp *StreamPrinter) finishThinkingLocked(chars int, elapsed time.Duration) error {
@@ -281,6 +301,7 @@ func (sp *StreamPrinter) OnTextDelta(delta string) {
 		}
 		_ = sp.finishThinkingLocked(sp.thinkingChars, elapsed)
 	}
+	sp.flushBatchLocked()
 	sp.renderLocked(delta, false)
 }
 func (sp *StreamPrinter) renderLocked(delta string, finish bool) {
@@ -296,6 +317,7 @@ func (sp *StreamPrinter) renderLocked(delta string, finish bool) {
 func (sp *StreamPrinter) Flush() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	sp.flushBatchLocked()
 	sp.renderLocked("", true)
 }
 func (sp *StreamPrinter) flushPendingToolsLocked() {
@@ -316,6 +338,7 @@ func (sp *StreamPrinter) flushPendingToolsLocked() {
 func (sp *StreamPrinter) Finish(background int) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	sp.flushBatchLocked()
 	sp.flushPendingToolsLocked()
 	sp.renderLocked("", true)
 	if sp.density == "plain" || sp.term == nil {
@@ -382,18 +405,121 @@ func (sp *StreamPrinter) OnToolStart(name, args string) {
 	sp.activeTools++
 }
 
+type toolBatch struct {
+	count, partial int
+	elapsed        time.Duration
+	added, removed int
+}
+
+func toolMark(partial bool) (string, int) {
+	if partial {
+		return "!", 8
+	}
+	return "✓", 7
+}
+
+func (sp *StreamPrinter) flushBatchLocked() {
+	b := sp.batch
+	if b.count == 0 {
+		return
+	}
+	sp.batch = toolBatch{}
+	sp.ensureLineStartLocked()
+	mark, idx := toolMark(b.partial > 0)
+	color := sp.term != nil && sp.term.Color()
+	line := paint(mark, idx, color) + " " + i18n.T(sp.lang, "tools_completed", b.count)
+	if b.partial > 0 {
+		line += i18n.T(sp.lang, "tools_partial", b.partial)
+	}
+	line += diffStat(b.added, b.removed, color) + fmt.Sprintf(" · %.1fs", b.elapsed.Seconds())
+	hint := "  " + i18n.T(sp.lang, "tools_expand")
+	if DisplayWidth(line+hint) <= sp.maxCols() {
+		line += paint(hint, 1, color)
+	}
+	sp.writeLocked(line + "\n")
+}
+
+var (
+	permissionWarning = regexp.MustCompile(`(?i)permission denied|access (?:is )?denied|operation not permitted|权限不足|没有权限|拒绝访问|部分统计`)
+	failureLine       = regexp.MustCompile(`(?i)^(?:exit (?:code|status) -?\d+|error:|fatal:|failed\b|\[redacted\]|错误[:：])|: (?:command not found|not found|no such file or directory)`)
+)
+
+// Tool errors may be echoed in the result. An exit code or a diagnostic alone
+// is not useful output and must never disappear into a collapsed batch.
+func partialTool(output string, err error) bool {
+	if err == nil {
+		return permissionWarning.MatchString(output)
+	}
+	if output == "" || output == err.Error() {
+		return false
+	}
+	for _, line := range strings.Split(output, "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && line != err.Error() && !failureLine.MatchString(line) && !permissionWarning.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	lineCounts   = regexp.MustCompile(`\+(\d+)\s*[,/]?\s*-(\d+)\b`)
+	addedLines   = regexp.MustCompile(`(?i)\b(\d+) (?:insertions?|additions?|lines? added)\b`)
+	removedLines = regexp.MustCompile(`(?i)\b(\d+) (?:deletions?|lines? (?:removed|deleted))\b`)
+)
+
+func toolDiff(name, output string) (int, int) {
+	switch name {
+	case "edit_file", "write_file", "apply_patch":
+	default:
+		return 0, 0
+	}
+	if m := lineCounts.FindStringSubmatch(output); m != nil {
+		add, _ := strconv.Atoi(m[1])
+		del, _ := strconv.Atoi(m[2])
+		return add, del
+	}
+	var add, del int
+	if m := addedLines.FindStringSubmatch(output); m != nil {
+		add, _ = strconv.Atoi(m[1])
+	}
+	if m := removedLines.FindStringSubmatch(output); m != nil {
+		del, _ = strconv.Atoi(m[1])
+	}
+	if add+del == 0 {
+		for _, line := range strings.Split(output, "\n") {
+			switch {
+			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+				add++
+			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+				del++
+			}
+		}
+	}
+	return add, del
+}
+
+func diffStat(add, del int, color bool) string {
+	if add == 0 && del == 0 {
+		return ""
+	}
+	return " " + paint(fmt.Sprintf("+%d", add), 7, color) + " " + paint(fmt.Sprintf("-%d", del), 9, color)
+}
+
 func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.ensureLineStartLocked()
 	elapsed := ""
+	var duration time.Duration
 	var matched *pendingTool
 	// Pair each tool start header with its matching end footer so parallel
 	// tool batches never interleave (头1/尾1, 头2/尾2 instead of 头1/头2/尾1/尾2).
 	if q := sp.tools[name]; len(q) > 0 {
 		p := q[0]
 		matched = &p
-		elapsed = fmt.Sprintf(" · %dms", time.Since(p.started).Milliseconds())
+		duration = time.Since(p.started)
+		elapsed = fmt.Sprintf(" · %.1fs", duration.Seconds())
 		sp.tools[name] = q[1:]
 		if len(sp.tools[name]) == 0 {
 			delete(sp.tools, name)
@@ -402,11 +528,34 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 			sp.activeTools--
 		}
 	}
-	if sp.density == "rich" && matched != nil {
-		sp.writeLocked(sp.formatToolHeaderLocked(name, matched.args) + "\n")
+	output = strings.TrimSpace(cleanText(StripANSI(output)))
+	partial := partialTool(output, err)
+	failed := err != nil && !partial
+	add, del := toolDiff(name, output)
+	if failed {
+		sp.flushBatchLocked()
+	} else if sp.collapseTools {
+		sp.batch.count++
+		if partial {
+			sp.batch.partial++
+		}
+		sp.batch.elapsed += duration
+		sp.batch.added += add
+		sp.batch.removed += del
+		return
 	}
-	if err != nil {
+	if sp.density == "rich" && matched != nil && (!failed || !sp.collapseTools) {
+		args := matched.args
+		if add != 0 || del != 0 {
+			args = fit(collapseWhitespace(args), max(1, sp.maxCols()-len(name)-6))
+		}
+		sp.writeLocked(sp.formatToolHeaderLocked(name, args) + "\n")
+	}
+	if failed {
 		message := name + elapsed + ": " + err.Error()
+		if err.Error() == "tool reported failure" && output != "" {
+			message = name + elapsed + ": " + fit(collapseWhitespace(output), sp.maxCols())
+		}
 		if sp.density == "plain" {
 			PrintError(os.Stderr, message)
 		} else {
@@ -414,22 +563,32 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 		}
 		return
 	}
-	summary := collapseWhitespace(cleanText(output))
+	mark, idx := toolMark(partial)
+	color := sp.term != nil && sp.term.Color()
+	summary := collapseWhitespace(output)
+	if add != 0 || del != 0 {
+		line, _, _ := strings.Cut(output, "\n")
+		summary = ""
+		if m := lineCounts.FindStringIndex(line); m != nil {
+			summary = fit(strings.TrimSpace(line[:m[0]]), max(1, sp.maxCols()-36))
+		}
+		summary = strings.TrimSpace(summary + diffStat(add, del, color))
+	}
 	if sp.density == "diagnostic" {
-		sp.writeLocked(name + " ✓" + elapsed + " " + fit(summary, 72) + "\n")
+		sp.writeLocked(name + " " + mark + elapsed + " " + fit(summary, 72) + "\n")
 		return
 	}
 	if sp.density == "plain" {
-		fmt.Fprintln(os.Stderr, name, "✓", elapsed)
+		fmt.Fprintln(os.Stderr, name, mark, elapsed)
 		return
 	}
 	label := ""
 	if sp.density == "rich" {
 		label = "╰─ "
 	}
-	badge := "[ ✓" + elapsed + " ]"
+	badge := "[ " + mark + elapsed + " ]"
 	body := capRunes(strings.TrimSpace(label+name+" "+summary), 2048)
-	sp.writeLocked(body + " " + paint(badge, 7, sp.term != nil && sp.term.Color()) + "\n")
+	sp.writeLocked(body + " " + paint(badge, idx, color) + "\n")
 }
 
 func capRunes(s string, max int) string {

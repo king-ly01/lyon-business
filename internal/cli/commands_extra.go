@@ -47,7 +47,7 @@ func (a *app) stdoutPrinter() *liveStreamPrinter {
 	if term == nil || !term.TTY() {
 		term = ui.NewTerminal(nil, a.stdout, ^uintptr(0), ^uintptr(0))
 	}
-	return newLiveStreamPrinter(term, a.lang, a.showThinkingEnabled)
+	return a.livePrinter(term)
 }
 
 func (a *app) cmdBTW(arg string) error {

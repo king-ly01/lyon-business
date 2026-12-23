@@ -113,6 +113,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 
 	// Stage & validate all changes in memory first
 	planned := make([]plannedChange, 0, len(ops))
+	var added, removed int
 	for _, op := range ops {
 		abs, err := resolveWritePath(env.Workspace, op.relPath)
 		if err != nil {
@@ -134,6 +135,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 			if _, err := root.Lstat(name); err == nil {
 				return "", fmt.Errorf("add file %q: file already exists", op.relPath)
 			}
+			added += len(op.addLines)
 			content := strings.Join(op.addLines, "\n")
 			if len(op.addLines) > 0 {
 				content += "\n"
@@ -145,6 +147,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 			if err != nil {
 				return "", fmt.Errorf("delete file %q: %w", op.relPath, err)
 			}
+			removed += textLines(string(orig))
 			if len(op.hunks) > 0 {
 				var expectedLines []string
 				for _, h := range op.hunks {
@@ -177,6 +180,16 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 			pc.origContent = orig
 			pc.origPerm = perm
 			pc.newContent = []byte(updated)
+			for _, h := range op.hunks {
+				for _, line := range h.lines {
+					switch line.prefix {
+					case '+':
+						added++
+					case '-':
+						removed++
+					}
+				}
+			}
 		}
 		planned = append(planned, pc)
 	}
@@ -219,7 +232,7 @@ func (t *ApplyPatchTool) Execute(ctx context.Context, raw json.RawMessage, env *
 		applied++
 	}
 
-	return fmt.Sprintf("applied patch to %d file(s):\n%s", len(summary), strings.Join(summary, "\n")), nil
+	return fmt.Sprintf("applied patch to %d file(s): +%d -%d\n%s", len(summary), added, removed, strings.Join(summary, "\n")), nil
 }
 
 // readNoFollowAll reads name through the workspace root, refusing anything but

@@ -455,16 +455,19 @@ func (t *WriteFileTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 		return "", err
 	}
 	perm := os.FileMode(0o644)
+	stat := ""
 	if info, err := root.Lstat(name); err == nil {
 		if info.Mode()&os.ModeSymlink != 0 {
 			return "", errors.New("refusing to write through symlink")
 		}
 		perm = info.Mode().Perm()
+	} else if errors.Is(err, fs.ErrNotExist) {
+		stat = fmt.Sprintf(" +%d -0", textLines(args.Content))
 	}
 	if err := root.WriteFile(name, []byte(args.Content), perm); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("wrote %d bytes to %s", len(args.Content), args.Path), nil
+	return fmt.Sprintf("wrote %d bytes to %s", len(args.Content), args.Path) + stat, nil
 }
 
 // --- edit_file ---
@@ -563,6 +566,7 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	}
 
 	content := string(origBytes)
+	var added, removed int
 	count := len(edits)
 	note := ""
 	if args.Start != nil {
@@ -571,6 +575,7 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 			return "", err
 		}
 		count = 1
+		added, removed = textLines(*args.Replacement), *args.End-*args.Start+1
 	}
 	for i, e := range edits {
 		if e.Target == "" {
@@ -591,12 +596,24 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 			replacement = reindentReplacement(target, e.Target, replacement)
 			note = " (whitespace-normalized match)"
 		}
+		if target != replacement {
+			added += textLines(replacement)
+			removed += textLines(target)
+		}
 		content = content[:pos] + replacement + content[pos+len(target):]
 	}
 	if err := root.WriteFile(name, []byte(content), info.Mode().Perm()); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("applied %d edit(s) (%d replacement(s)) to %s", count, count, args.Path) + note, nil
+	return fmt.Sprintf("applied %d edit(s) (%d replacement(s)) to %s%s +%d -%d", count, count, args.Path, note, added, removed), nil
+}
+
+func textLines(s string) int {
+	n := strings.Count(s, "\n")
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		n++
+	}
+	return n
 }
 
 // --- list_dir ---

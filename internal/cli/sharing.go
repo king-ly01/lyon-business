@@ -48,8 +48,6 @@ type clientRenderState struct {
 }
 
 type liveStreamPrinter struct {
-	term           *ui.Terminal
-	lang           string
 	showFn         func() bool
 	sp             *ui.StreamPrinter
 	lastShow       bool
@@ -59,12 +57,16 @@ type liveStreamPrinter struct {
 func newLiveStreamPrinter(term *ui.Terminal, lang string, showFn func() bool) *liveStreamPrinter {
 	show := showFn != nil && showFn()
 	return &liveStreamPrinter{
-		term:     term,
-		lang:     lang,
 		showFn:   showFn,
 		sp:       ui.NewStreamPrinter(term, lang, show),
 		lastShow: show,
 	}
+}
+
+func (a *app) livePrinter(term *ui.Terminal) *liveStreamPrinter {
+	p := newLiveStreamPrinter(term, a.lang, a.showThinkingEnabled)
+	p.sp.SetCollapseTools(term != nil && term.CanReadKeys() && !a.verboseTools.Load())
+	return p
 }
 
 func (p *liveStreamPrinter) currentShow() bool {
@@ -80,7 +82,7 @@ func (p *liveStreamPrinter) syncShow() {
 		p.sp.OnThinkingDone(0, 0)
 		p.activeThinking = false
 	}
-	p.sp = ui.NewStreamPrinter(p.term, p.lang, show)
+	p.sp.SetShowThinking(show)
 	p.lastShow = show
 }
 
@@ -98,11 +100,11 @@ func (p *liveStreamPrinter) OnThinkingDone(totalChars int, elapsed time.Duration
 		if p.activeThinking && p.lastShow && !show {
 			p.sp.OnThinkingDone(totalChars, elapsed)
 			p.activeThinking = false
-			p.sp = ui.NewStreamPrinter(p.term, p.lang, show)
+			p.sp.SetShowThinking(show)
 			p.lastShow = show
 			return
 		}
-		p.sp = ui.NewStreamPrinter(p.term, p.lang, show)
+		p.sp.SetShowThinking(show)
 		p.lastShow = show
 	}
 	p.activeThinking = false
@@ -779,7 +781,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	beforeMsgs := cloneMessages(eng.Messages)
 	msgCount := len(eng.Messages)
 	tracker := turnFiles{workspace: a.workspace, before: make(map[string]fileState)}
-	sp := newLiveStreamPrinter(a.term, a.lang, a.showThinkingEnabled)
+	sp := a.livePrinter(a.term)
 	anyText := false
 	needsTrailingNewline := false
 
@@ -1338,7 +1340,7 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 	}
 	ensurePrinter := func() *liveStreamPrinter {
 		if a.shareRender.sp == nil {
-			a.shareRender.sp = newLiveStreamPrinter(a.term, a.lang, a.showThinkingEnabled)
+			a.shareRender.sp = a.livePrinter(a.term)
 		}
 		return a.shareRender.sp
 	}
@@ -1364,7 +1366,7 @@ func (a *app) renderSharedEvent(ev sharing.Event) (hostLost bool) {
 			fmt.Fprintf(a.stdout, "[%s] %s\n", actor, ev.Prompt)
 		}
 	case sharing.EventTurnStart:
-		a.shareRender.sp = newLiveStreamPrinter(a.term, a.lang, a.showThinkingEnabled)
+		a.shareRender.sp = a.livePrinter(a.term)
 		a.shareRender.turnActive = true
 		a.shareRender.anyText = false
 		a.shareRender.needsNewline = false
