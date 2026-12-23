@@ -133,10 +133,12 @@ func (d *keyDecoder) readByteContext(ctx context.Context, timeout time.Duration,
 	if err := ctx.Err(); err != nil {
 		return 0, false, err
 	}
+	var deadline time.Time
 	if d.usePoll {
-		return d.readBytePollContext(ctx, timeout, useTimeout)
+		deadline = time.Now().Add(timeout)
+	} else {
+		d.start()
 	}
-	d.start()
 	for {
 		if len(d.pending) > 0 {
 			b := d.pending[0]
@@ -157,111 +159,53 @@ func (d *keyDecoder) readByteContext(ctx context.Context, timeout time.Duration,
 		if err := ctx.Err(); err != nil {
 			return 0, false, err
 		}
-		var chunk readChunk
-		var ok bool
-		if useTimeout {
-			timer := time.NewTimer(timeout)
-			select {
-			case <-ctx.Done():
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
+		if d.usePoll {
+			if useTimeout || ctx.Done() != nil {
+				waitFor := 40 * time.Millisecond
+				if useTimeout {
+					rem := time.Until(deadline)
+					if rem <= 0 {
+						return 0, false, nil
+					}
+					if rem < waitFor || ctx.Done() == nil {
+						waitFor = rem
 					}
 				}
-				return 0, false, ctx.Err()
-			case chunk, ok = <-d.chunks:
-				if !timer.Stop() {
-					select {
-					case <-timer.C:
-					default:
-					}
-				}
-			case <-timer.C:
-				return 0, false, nil
-			}
-		} else {
-			select {
-			case <-ctx.Done():
-				return 0, false, ctx.Err()
-			case chunk, ok = <-d.chunks:
-			}
-		}
-		if !ok {
-			d.closed = true
-			return 0, false, io.EOF
-		}
-		if len(chunk.data) > 0 {
-			d.pending = append(d.pending, chunk.data...)
-		}
-		if chunk.err != nil {
-			d.pendingErr = chunk.err
-		}
-	}
-}
-
-func (d *keyDecoder) readBytePollContext(ctx context.Context, timeout time.Duration, useTimeout bool) (byte, bool, error) {
-	deadline := time.Now().Add(timeout)
-	for {
-		if len(d.pending) > 0 {
-			b := d.pending[0]
-			d.pending = d.pending[1:]
-			return b, true, nil
-		}
-		if d.pendingErr != nil {
-			err := d.pendingErr
-			d.pendingErr = nil
-			if errors.Is(err, io.EOF) {
-				d.closed = true
-			}
-			return 0, false, err
-		}
-		if d.closed {
-			return 0, false, io.EOF
-		}
-		if err := ctx.Err(); err != nil {
-			return 0, false, err
-		}
-		if useTimeout || ctx.Done() != nil {
-			waitFor := 40 * time.Millisecond
-			if useTimeout {
-				rem := time.Until(deadline)
-				if rem <= 0 {
-					return 0, false, nil
-				}
-				if rem < waitFor || ctx.Done() == nil {
-					waitFor = rem
-				}
-			}
-			ready, err := waitReadableFD(d.pollFD, waitFor)
-			if err != nil {
-				return 0, false, err
-			}
-			if !ready {
-				if err := ctx.Err(); err != nil {
+				ready, err := waitReadableFD(d.pollFD, waitFor)
+				if err != nil {
 					return 0, false, err
 				}
-				if useTimeout && time.Until(deadline) <= 0 {
-					return 0, false, nil
+				if !ready {
+					continue
 				}
-				continue
 			}
-		}
-		var buf [64]byte
-		n, err := d.in.Read(buf[:])
-		if n > 0 {
+			var buf [64]byte
+			n, err := d.in.Read(buf[:])
 			d.pending = append(d.pending, buf[:n]...)
-		}
-		if err != nil {
 			d.pendingErr = err
-			if n == 0 {
-				continue
-			}
+			continue
 		}
-		if len(d.pending) > 0 {
-			b := d.pending[0]
-			d.pending = d.pending[1:]
-			return b, true, nil
+		var timer *time.Timer
+		var expired <-chan time.Time
+		if useTimeout {
+			timer = time.NewTimer(timeout)
+			expired = timer.C
+		}
+		select {
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return 0, false, ctx.Err()
+		case chunk, ok := <-d.chunks:
+			if timer != nil {
+				timer.Stop()
+			}
+			d.closed = !ok
+			d.pending = append(d.pending, chunk.data...)
+			d.pendingErr = chunk.err
+		case <-expired:
+			return 0, false, nil
 		}
 	}
 }
@@ -405,22 +349,7 @@ func (d *keyDecoder) readEscape() KeyEvent {
 		if rerr != nil || !got {
 			return KeyEvent{Kind: KeyUnknown}
 		}
-		switch fb {
-		case 'A':
-			return KeyEvent{Kind: KeyUp}
-		case 'B':
-			return KeyEvent{Kind: KeyDown}
-		case 'C':
-			return KeyEvent{Kind: KeyRight}
-		case 'D':
-			return KeyEvent{Kind: KeyLeft}
-		case 'H':
-			return KeyEvent{Kind: KeyHome}
-		case 'F':
-			return KeyEvent{Kind: KeyEnd}
-		default:
-			return KeyEvent{Kind: KeyUnknown}
-		}
+		return navigationKey(fb)
 	default:
 		// ESC followed by an unrelated byte: report Esc and keep the byte.
 		d.unreadByte(b)
@@ -503,18 +432,8 @@ func csiKeyEvent(params string, final byte) KeyEvent {
 		return KeyEvent{Kind: KeyUnknown}
 	}
 	switch final {
-	case 'A':
-		return KeyEvent{Kind: KeyUp}
-	case 'B':
-		return KeyEvent{Kind: KeyDown}
-	case 'C':
-		return KeyEvent{Kind: KeyRight}
-	case 'D':
-		return KeyEvent{Kind: KeyLeft}
-	case 'H':
-		return KeyEvent{Kind: KeyHome}
-	case 'F':
-		return KeyEvent{Kind: KeyEnd}
+	case 'A', 'B', 'C', 'D', 'H', 'F':
+		return navigationKey(final)
 	case '~':
 		if params == "200" {
 			return KeyEvent{Kind: KeyPaste}
@@ -1097,15 +1016,11 @@ func (rs *RenderState) RenderWithCursor(lines []string, cursorRow, cursorCol int
 	if len(lines) == 0 {
 		return rs.eraseLocked()
 	}
-	if cursorRow < 0 {
-		cursorRow = 0
-	}
+	cursorRow = max(cursorRow, 0)
 	if cursorRow >= len(lines) {
 		cursorRow = len(lines) - 1
 	}
-	if cursorCol < 0 {
-		cursorCol = 0
-	}
+	cursorCol = max(cursorCol, 0)
 	var b strings.Builder
 	if err := rs.eraseLocked(); err != nil {
 		return err
@@ -1182,4 +1097,23 @@ func (t *Terminal) SetCopyMode(clean bool) {
 	t.stateMu.Lock()
 	t.copyModeOff = !clean
 	t.stateMu.Unlock()
+}
+
+func navigationKey(final byte) KeyEvent {
+	switch final {
+	case 'A':
+		return KeyEvent{Kind: KeyUp}
+	case 'B':
+		return KeyEvent{Kind: KeyDown}
+	case 'C':
+		return KeyEvent{Kind: KeyRight}
+	case 'D':
+		return KeyEvent{Kind: KeyLeft}
+	case 'H':
+		return KeyEvent{Kind: KeyHome}
+	case 'F':
+		return KeyEvent{Kind: KeyEnd}
+	default:
+		return KeyEvent{Kind: KeyUnknown}
+	}
 }

@@ -202,9 +202,7 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 	if timeoutSec <= 0 {
 		timeoutSec = defaultShellTimeoutSec
 	}
-	if timeoutSec > maxShellTimeoutSec {
-		timeoutSec = maxShellTimeoutSec
-	}
+	timeoutSec = min(timeoutSec, maxShellTimeoutSec)
 
 	runCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
 	defer cancel()

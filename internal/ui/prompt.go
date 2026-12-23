@@ -111,9 +111,7 @@ func scoreCandidate(cand, q string) int {
 		return 0
 	}
 	score += 200 + len(qr)*10 - (last - first) - (len(cr) - len(qr))
-	if score < 1 {
-		score = 1
-	}
+	score = max(score, 1)
 	return score
 }
 
@@ -207,9 +205,7 @@ func layoutWrappedInput(label string, buf []rune, cursor int, secret bool, cols,
 	label = truncateWidth(label, maxLine-4)
 	labelW := DisplayWidth(label)
 	avail := max(1, maxLine-labelW)
-	if maxRows < 1 {
-		maxRows = 1
-	}
+	maxRows = max(maxRows, 1)
 
 	cursor = max(0, min(cursor, len(buf)))
 	type rowBuf struct {
@@ -332,9 +328,7 @@ func (t *Terminal) renderPromptMenu(matches []SlashCommand, sel int) []string {
 	}
 	cols, _ := t.Size()
 	maxCols := cols - 1
-	if maxCols < 1 {
-		maxCols = 1
-	}
+	maxCols = max(maxCols, 1)
 	const maxItems = 8
 	start := 0
 	if sel >= maxItems {

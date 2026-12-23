@@ -260,32 +260,7 @@ func (w *WorkspaceRoot) WriteFile(name string, data []byte, perm os.FileMode) er
 	if err != nil {
 		return err
 	}
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = w.root.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := w.rename(tmpName, name); err != nil {
-		return err
-	}
-	cleanup = false
-	return nil
+	return commitTemp(tmp, tmpName, name, data, perm, w.root.Remove, w.rename)
 }
 
 // createTemp creates a uniquely named private file beside name inside the root
@@ -340,31 +315,33 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	cleanup := true
+	return commitTemp(tmp, tmp.Name(), path, data, perm, os.Remove, os.Rename)
+}
+
+// Keep cleanup and replacement in the same filesystem scope as creation.
+func commitTemp(tmp *os.File, tmpName, name string, data []byte, perm os.FileMode, remove func(string) error, rename func(string, string) error) error {
+	committed := false
 	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
+		if !committed {
+			_ = remove(tmpName)
 		}
 	}()
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
+	err := tmp.Chmod(perm)
+	if err == nil {
+		_, err = tmp.Write(data)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if err := rename(tmpName, name); err != nil {
 		return err
 	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	cleanup = false
+	committed = true
 	return nil
 }

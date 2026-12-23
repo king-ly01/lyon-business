@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -186,11 +188,8 @@ func sigv4Canonical(r sigv4Request, amzDate, payloadHash string) (canonical, sig
 	if r.Creds.Session != "" {
 		headers["x-amz-security-token"] = r.Creds.Session
 	}
-	names := make([]string, 0, len(headers))
-	for n := range headers {
-		names = append(names, n)
-	}
-	sort.Strings(names)
+	names := slices.AppendSeq(make([]string, 0, len(headers)), maps.Keys(headers))
+	slices.Sort(names)
 	var canonicalHeaders strings.Builder
 	for _, n := range names {
 		canonicalHeaders.WriteString(n)

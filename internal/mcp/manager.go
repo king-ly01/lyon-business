@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -42,6 +44,11 @@ type Manager struct {
 // network connections at startup. Configured servers are started on demand when
 // load_mcp_tools is invoked, keeping cold-start RSS and initial prompt tokens minimal.
 func NewLazyManager(globalServers, projectServers map[string]config.MCPServerConfig, projectTrusted bool) (*Manager, []error) {
+	return newManager(nil, globalServers, projectServers, projectTrusted)
+}
+
+// A non-nil context connects trusted, enabled servers eagerly.
+func newManager(eager context.Context, globalServers, projectServers map[string]config.MCPServerConfig, projectTrusted bool) (*Manager, []error) {
 	m := &Manager{
 		clients:  make(map[string]*Client),
 		toolsBy:  make(map[string][]MCPToolInfo),
@@ -91,8 +98,20 @@ func NewLazyManager(globalServers, projectServers map[string]config.MCPServerCon
 		}
 		m.statuses[name] = status
 		m.lazy[name] = lazyServerSpec{cfg: cfg, opts: opts}
+		if eager != nil {
+			if _, err := m.ensureServerStarted(eager, name, nil); err != nil {
+				errs = append(errs, err)
+			}
+			delete(m.lazy, name)
+		}
 	}
 	return m, errs
+}
+
+func sortedServerNames[T any](servers map[string]T) []string {
+	names := slices.AppendSeq(make([]string, 0, len(servers)), maps.Keys(servers))
+	slices.Sort(names)
+	return names
 }
 
 func (m *Manager) EnabledServerNames() []string {
@@ -108,12 +127,7 @@ func (m *Manager) EnabledServerNames() []string {
 	for name := range m.lazy {
 		seen[name] = struct{}{}
 	}
-	names := make([]string, 0, len(seen))
-	for name := range seen {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return sortedServerNames(seen)
 }
 
 func (m *Manager) ensureServerStarted(ctx context.Context, name string, reg *tools.Registry) (int, error) {
@@ -131,50 +145,32 @@ func (m *Manager) ensureServerStarted(ctx context.Context, name string, reg *too
 	}
 
 	client, err := StartClientWithOptions(ctx, name, spec.cfg, spec.opts)
+	var toolList []MCPToolInfo
+	started := err == nil
+	if started {
+		toolList, err = client.ListTools(ctx)
+		if err != nil {
+			_ = client.Close()
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.statuses[name]
 	if err != nil {
-		m.mu.Lock()
-		st := m.statuses[name]
 		st.Error = err.Error()
 		m.statuses[name] = st
-		m.mu.Unlock()
+		if started {
+			return 0, fmt.Errorf("mcp server %q: list tools: %w", name, err)
+		}
 		return 0, err
 	}
-	toolList, err := client.ListTools(ctx)
-	if err != nil {
-		_ = client.Close()
-		m.mu.Lock()
-		st := m.statuses[name]
-		st.Error = err.Error()
-		m.statuses[name] = st
-		m.mu.Unlock()
-		return 0, fmt.Errorf("mcp server %q: list tools: %w", name, err)
-	}
-
-	m.mu.Lock()
 	m.clients[name] = client
 	m.toolsBy[name] = toolList
-	st := m.statuses[name]
 	st.Connected = true
 	st.ToolCount = len(toolList)
 	st.Error = ""
 	m.statuses[name] = st
-	m.mu.Unlock()
-
-	if reg != nil {
-		for _, info := range toolList {
-			schema := info.InputSchema
-			if len(schema) == 0 {
-				schema = json.RawMessage(defaultInputSchema)
-			}
-			reg.Register(&mcpTool{
-				name:        sanitizeToolName("mcp__" + name + "__" + info.Name),
-				origName:    info.Name,
-				description: info.Description,
-				schema:      schema,
-				client:      client,
-			})
-		}
-	}
+	m.registerServerToolsLocked(name, reg)
 	return len(toolList), nil
 }
 
@@ -256,80 +252,7 @@ func StartAll(ctx context.Context, servers map[string]config.MCPServerConfig) (*
 // according to projectTrusted. Untrusted project entries never override global servers
 // and never spawn subprocesses or connect over HTTP.
 func StartAllWithTrust(ctx context.Context, globalServers, projectServers map[string]config.MCPServerConfig, projectTrusted bool) (*Manager, []error) {
-	m := &Manager{
-		clients:  make(map[string]*Client),
-		toolsBy:  make(map[string][]MCPToolInfo),
-		statuses: make(map[string]ServerStatus),
-	}
-
-	names := make([]string, 0, len(globalServers)+len(projectServers))
-	for name := range globalServers {
-		names = append(names, name)
-	}
-	for name := range projectServers {
-		if _, exists := globalServers[name]; !exists {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-
-	var errs []error
-	for _, name := range names {
-		cfg, global := globalServers[name]
-		opts := StartOptions{Scope: "global"}
-		project, exists := projectServers[name]
-		if exists && !projectTrusted && global && !project.Disabled {
-			errs = append(errs, fmt.Errorf("%w: blocked override of %s", ErrUntrustedProjectMCP, name))
-		}
-		if exists && (projectTrusted || !global) {
-			cfg = project
-			opts = StartOptions{Scope: "project", ProjectTrusted: projectTrusted}
-		}
-		status := ServerStatus{
-			Name:      name,
-			Command:   cfg.Command,
-			URL:       cfg.URL,
-			Transport: transportKind(cfg),
-			Disabled:  cfg.Disabled,
-		}
-		if cfg.Disabled {
-			m.statuses[name] = status
-			continue
-		}
-
-		if err := opts.checkTrust(); err != nil {
-			status.Disabled = true
-			status.Error = err.Error()
-			m.statuses[name] = status
-			errs = append(errs, fmt.Errorf("%w: %s", err, name))
-			continue
-		}
-
-		client, err := StartClientWithOptions(ctx, name, cfg, opts)
-		if err != nil {
-			status.Error = err.Error()
-			m.statuses[name] = status
-			errs = append(errs, err)
-			continue
-		}
-
-		toolList, err := client.ListTools(ctx)
-		if err != nil {
-			_ = client.Close()
-			status.Error = err.Error()
-			m.statuses[name] = status
-			errs = append(errs, fmt.Errorf("mcp server %q: list tools: %w", name, err))
-			continue
-		}
-
-		m.clients[name] = client
-		m.toolsBy[name] = toolList
-		status.Connected = true
-		status.ToolCount = len(toolList)
-		m.statuses[name] = status
-	}
-
-	return m, errs
+	return newManager(ctx, globalServers, projectServers, projectTrusted)
 }
 
 func sanitizeToolName(name string) string {
@@ -349,29 +272,11 @@ func (m *Manager) RegisterTools(reg *tools.Registry) int {
 	if m == nil || reg == nil {
 		return 0
 	}
-	names := make([]string, 0, len(m.clients))
-	for name := range m.clients {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	count := 0
-	for _, server := range names {
-		client := m.clients[server]
-		for _, info := range m.toolsBy[server] {
-			schema := info.InputSchema
-			if len(schema) == 0 {
-				schema = json.RawMessage(defaultInputSchema)
-			}
-			reg.Register(&mcpTool{
-				name:        sanitizeToolName("mcp__" + server + "__" + info.Name),
-				origName:    info.Name,
-				description: info.Description,
-				schema:      schema,
-				client:      client,
-			})
-			count++
-		}
+	for _, server := range sortedServerNames(m.clients) {
+		count += m.registerServerToolsLocked(server, reg)
 	}
 	return count
 }
@@ -383,11 +288,7 @@ func (m *Manager) ServerStatuses() []ServerStatus {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]ServerStatus, 0, len(m.statuses))
-	names := make([]string, 0, len(m.statuses))
-	for name := range m.statuses {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := sortedServerNames(m.statuses)
 	for _, name := range names {
 		out = append(out, m.statuses[name])
 	}
@@ -400,11 +301,7 @@ func (m *Manager) Close() error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	names := make([]string, 0, len(m.clients))
-	for name := range m.clients {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := sortedServerNames(m.clients)
 
 	var errs []error
 	for _, name := range names {
@@ -489,8 +386,6 @@ func (t *mcpTool) Execute(ctx context.Context, args json.RawMessage, env *tools.
 	return out.Text, err
 }
 
-// EnsureServerForTool lazily starts the MCP server owning an mcp__<server>__<tool> call
-// if it has not been started yet, and returns the registered tool.
 func (m *Manager) registerServerToolsLocked(server string, reg *tools.Registry) int {
 	if reg == nil {
 		return 0
@@ -517,6 +412,8 @@ func (m *Manager) registerServerToolsLocked(server string, reg *tools.Registry) 
 	return count
 }
 
+// EnsureServerForTool lazily starts the MCP server owning an mcp__<server>__<tool> call
+// if it has not been started yet, and returns the registered tool.
 func (m *Manager) EnsureServerForTool(ctx context.Context, toolName string, reg *tools.Registry) (tools.Tool, bool) {
 	if m == nil || reg == nil || !strings.HasPrefix(toolName, "mcp__") {
 		return nil, false

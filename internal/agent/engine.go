@@ -515,9 +515,7 @@ func readBoundedPromptFile(root *os.Root, name string) (string, bool) {
 	}
 	if len(data) > maxPromptFileBytes {
 		budget := maxPromptFileBytes - len(promptTruncationMarker)
-		if budget < 0 {
-			budget = 0
-		}
+		budget = max(budget, 0)
 		return truncateUTF8Bytes(string(data), budget) + promptTruncationMarker, true
 	}
 	return string(data), true
@@ -594,7 +592,7 @@ func (e *Engine) ensureToolResponses(assistantIdx int, calls []model.ToolCall, c
 		if answered[tc.ID] {
 			continue
 		}
-		if _, err := e.rejectTool(tc, ToolUnknown, "Tool execution interrupted before completion.", cb); err != nil {
+		if _, err := e.rejectTool(tc, ToolUnknown, orphanedToolResult, cb); err != nil {
 			return err
 		}
 	}
@@ -618,11 +616,8 @@ const orphanedToolResult = "Tool execution interrupted before completion."
 // valid for a mid-history orphan as much as a trailing one. It reports whether
 // anything was inserted.
 func withOrphanToolResults(msgs []model.Message) ([]model.Message, bool) {
-	type insertion struct {
-		at   int
-		msgs []model.Message
-	}
-	var insertions []insertion
+	var out []model.Message
+	from := 0
 	for i, m := range msgs {
 		if m.Role != "assistant" || len(m.ToolCalls) == 0 {
 			continue
@@ -635,27 +630,21 @@ func withOrphanToolResults(msgs []model.Message) ([]model.Message, bool) {
 		for _, t := range msgs[i+1 : end] {
 			answered[t.ToolCallID] = true
 		}
-		var missing []model.Message
 		for _, tc := range m.ToolCalls {
 			if strings.TrimSpace(tc.ID) == "" || answered[tc.ID] {
 				continue
 			}
 			answered[tc.ID] = true
-			missing = append(missing, model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: orphanedToolResult, ToolFailed: true})
-		}
-		if len(missing) > 0 {
-			insertions = append(insertions, insertion{at: end, msgs: missing})
+			if out == nil {
+				out = make([]model.Message, 0, len(msgs)+len(m.ToolCalls))
+			}
+			out = append(out, msgs[from:end]...)
+			from = end
+			out = append(out, model.Message{Role: "tool", ToolCallID: tc.ID, Name: tc.Function.Name, Content: orphanedToolResult, ToolFailed: true})
 		}
 	}
-	if len(insertions) == 0 {
+	if out == nil {
 		return msgs, false
-	}
-	out := make([]model.Message, 0, len(msgs)+len(insertions))
-	from := 0
-	for _, ins := range insertions {
-		out = append(out, msgs[from:ins.at]...)
-		out = append(out, ins.msgs...)
-		from = ins.at
 	}
 	return append(out, msgs[from:]...), true
 }
@@ -800,9 +789,7 @@ func (e *Engine) LastPromptTokens() int {
 func (e *Engine) SetLastPromptTokens(tokens int) {
 	e.usageMu.Lock()
 	defer e.usageMu.Unlock()
-	if tokens < 0 {
-		tokens = 0
-	}
+	tokens = max(tokens, 0)
 	e.lastPromptTokens = tokens
 }
 
@@ -1432,16 +1419,12 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	maxSteps := MaxSteps
 	if e.MaxStepOverride > 0 {
 		maxSteps = e.MaxStepOverride
-		if maxSteps > 512 {
-			maxSteps = 512
-		}
+		maxSteps = min(maxSteps, 512)
 	}
 	maxToolCalls := MaxTurnToolCalls
 	if e.MaxToolCallsOverride > 0 {
 		maxToolCalls = e.MaxToolCallsOverride
-		if maxToolCalls > 2000 {
-			maxToolCalls = 2000
-		}
+		maxToolCalls = min(maxToolCalls, 2000)
 	}
 	cfg, _, _, _ := e.DelegateScheduler().Snapshot()
 	ctx, httpBudget := model.WithTurnBudget(ctx, cfg.Requests, cfg.Tokens)

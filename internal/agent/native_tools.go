@@ -547,9 +547,7 @@ func (e *Engine) finalizePreservedWorktree(wtDir, branch, baseHead string, state
 				warnings = append(warnings, fmt.Sprintf("git diff failed: %v", diffErr))
 			} else if len(diff) > maxWorktreeDiffBytes {
 				budget := maxWorktreeDiffBytes - len(promptTruncationMarker)
-				if budget < 0 {
-					budget = 0
-				}
+				budget = max(budget, 0)
 				diff = truncateUTF8Bytes(diff, budget) + promptTruncationMarker
 			}
 

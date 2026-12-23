@@ -582,31 +582,23 @@ func unescapeJSONPointer(ptr string) string {
 // ---- decoder ----
 
 type geminiUsage struct {
-	prompt, cached, candidates, thoughts, total usageCounter
+	input, output, read, reasoning, total usageCounter
 }
 
 func (u *geminiUsage) readFrom(raw any) {
 	m, _ := asObject(raw)
-	if m == nil {
-		return
-	}
-	u.prompt.from(m["promptTokenCount"])
-	u.cached.from(m["cachedContentTokenCount"])
-	u.candidates.from(m["candidatesTokenCount"])
-	u.thoughts.from(m["thoughtsTokenCount"])
+	u.input.from(m["promptTokenCount"])
+	u.read.from(m["cachedContentTokenCount"])
+	u.output.from(m["candidatesTokenCount"])
+	u.reasoning.from(m["thoughtsTokenCount"])
 	u.total.from(m["totalTokenCount"])
 }
 
 func (u *geminiUsage) usage() Usage {
-	out := Usage{
-		PromptTokens:     u.prompt.n,
-		CachedTokens:     u.cached.n,
-		CompletionTokens: u.candidates.n + u.thoughts.n,
-		ReasoningTokens:  u.thoughts.n,
-	}
-	out.TotalTokens = out.PromptTokens + out.CompletionTokens
-	if u.total.set && u.total.n > 0 {
-		out.TotalTokens = u.total.n
+	// Gemini includes cached input in promptTokenCount.
+	out := normalizeUsage(u.input.n, u.output.n, u.read.n, u.reasoning.n)
+	if total := boolInt(u.total.set, u.total.n); total > 0 {
+		out.TotalTokens = total
 	}
 	return out
 }

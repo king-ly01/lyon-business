@@ -213,9 +213,7 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 	}
 
 	start := args.StartLine
-	if start < 1 {
-		start = 1
-	}
+	start = max(start, 1)
 	end := args.EndLine
 
 	scanner := bufio.NewScanner(f)
@@ -446,19 +444,11 @@ func (t *WriteFileTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 	if err := decodeArgs(raw, &args); err != nil {
 		return "", err
 	}
-	p, err := resolveWritePath(env.Workspace, args.Path)
-	if err != nil {
-		return "", err
-	}
-	root, err := OpenWorkspaceRoot(env.Workspace)
+	root, name, err := openWriteTarget(env.Workspace, args.Path)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	name, err := root.Name(p)
-	if err != nil {
-		return "", err
-	}
 	perm := os.FileMode(0o644)
 	stat := ""
 	if info, err := root.Lstat(name); err == nil {
@@ -539,19 +529,11 @@ func (t *EditFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 		}
 		edits = []editPair{{*args.Target, *args.Replacement}}
 	}
-	p, err := resolveWritePath(env.Workspace, args.Path)
-	if err != nil {
-		return "", err
-	}
-	root, err := OpenWorkspaceRoot(env.Workspace)
+	root, name, err := openWriteTarget(env.Workspace, args.Path)
 	if err != nil {
 		return "", err
 	}
 	defer root.Close()
-	name, err := root.Name(p)
-	if err != nil {
-		return "", err
-	}
 	f, err := root.Open(name)
 	if err != nil {
 		return "", err
@@ -960,4 +942,22 @@ func reindentReplacement(matched, target, replacement string) string {
 		}
 	}
 	return strings.Join(rLines, "\n")
+}
+
+// Resolve before opening, then keep all access relative to the pinned root.
+func openWriteTarget(workspace, path string) (*WorkspaceRoot, string, error) {
+	p, err := resolveWritePath(workspace, path)
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := OpenWorkspaceRoot(workspace)
+	if err != nil {
+		return nil, "", err
+	}
+	name, err := root.Name(p)
+	if err != nil {
+		root.Close()
+		return nil, "", err
+	}
+	return root, name, nil
 }

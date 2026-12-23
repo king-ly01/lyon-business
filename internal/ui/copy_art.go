@@ -257,9 +257,7 @@ func (m *markdown) cleanTable(b *strings.Builder, w int, style colorStyle) {
 		row := rowAt(i)
 		if i == 1 {
 			ruleLen := totalW
-			if ruleLen < 14 {
-				ruleLen = 14
-			}
+			ruleLen = max(ruleLen, 14)
 			ruleLen = min(ruleLen, max(1, w-1))
 			emitLine(b, style.paint(strings.Repeat("─", ruleLen), 0), lines[i].lf)
 			continue

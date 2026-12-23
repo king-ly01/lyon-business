@@ -28,77 +28,123 @@ import (
 	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
-func (a *app) slashCommands() []ui.SlashCommand {
-	return []ui.SlashCommand{
-		{Name: "/help", Aliases: []string{"/?"}, Description: i18n.T(a.lang, "cmd_help")},
-		{Name: "/exit", Aliases: []string{"/quit", "/q"}, Description: i18n.T(a.lang, "cmd_exit")},
-		{Name: "/clear", Description: i18n.T(a.lang, "cmd_clear")},
-		{Name: "/connect", Description: i18n.T(a.lang, "cmd_connect")},
-		{Name: "/list", Description: i18n.T(a.lang, "cmd_sessions"), TakesArg: true},
-		{Name: "/new", Description: i18n.T(a.lang, "cmd_new")},
-		{Name: "/models", Aliases: []string{"/model"}, Description: i18n.T(a.lang, "cmd_models"), TakesArg: true},
-		{Name: "/effort", Description: i18n.T(a.lang, "cmd_effort"), TakesArg: true},
-		{Name: "/thinking", Aliases: []string{"/think"}, Description: i18n.T(a.lang, "cmd_thinking"), TakesArg: true},
-		{Name: "/verbose", Description: i18n.T(a.lang, "cmd_verbose")},
-		{Name: "/permissions", Aliases: []string{"/perm"}, Description: i18n.T(a.lang, "cmd_permissions"), TakesArg: true},
-		{Name: "/trust", Description: i18n.T(a.lang, "cmd_trust"), TakesArg: true},
-		{Name: "/language", Aliases: []string{"/lang"}, Description: i18n.T(a.lang, "cmd_language"), TakesArg: true},
-		{Name: "/mode", Description: i18n.T(a.lang, "cmd_mode"), TakesArg: true},
-		{Name: "/sessions", Description: i18n.T(a.lang, "cmd_sessions"), TakesArg: true},
-		{Name: "/resume", Description: i18n.T(a.lang, "cmd_resume"), TakesArg: true},
-		{Name: "/theme", Description: "edge | sigil", TakesArg: true},
-		{Name: "/copy", Description: i18n.T(a.lang, "cmd_copy") + " [last|code|thinking|all]", TakesArg: true},
-		{Name: "/copy-mode", Description: i18n.T(a.lang, "cmd_copy_mode") + " [on|off|status]", TakesArg: true},
-		{Name: "/density", Description: "rich | compact | plain", TakesArg: true},
-		{Name: "/compact", Description: i18n.T(a.lang, "cmd_compact")},
-		{Name: "/diff", Description: i18n.T(a.lang, "cmd_diff")},
-		{Name: "/cd", Description: i18n.T(a.lang, "cmd_cd"), TakesArg: true},
-		{Name: "/tasks", Description: i18n.T(a.lang, "cmd_tasks"), TakesArg: true},
-		{Name: "/skills", Description: i18n.T(a.lang, "skills_title")},
-		{Name: "/hooks", Description: i18n.T(a.lang, "cmd_hooks"), TakesArg: true},
-		{Name: "/agents", Description: i18n.T(a.lang, "cmd_agents"), TakesArg: true},
-		{Name: "/mcps", Aliases: []string{"/mcp"}, Description: i18n.T(a.lang, "cmd_mcps"), TakesArg: true},
-		{Name: "/swarm", Description: i18n.T(a.lang, "cmd_swarm"), TakesArg: true},
-		{Name: "/plugins", Description: i18n.T(a.lang, "cmd_plugins"), TakesArg: true},
-		{Name: "/workflow", Description: "Run or resume persistent DAG workflows (list | run <json> | resume <id>)", TakesArg: true},
-		{Name: "/memory", Description: i18n.T(a.lang, "cmd_memory"), TakesArg: true},
-		{Name: "/remember", Description: i18n.T(a.lang, "cmd_remember"), TakesArg: true, RequiresArg: true},
-		{Name: "/forget", Description: i18n.T(a.lang, "cmd_forget"), TakesArg: true, RequiresArg: true},
-		{Name: "/undo", Description: i18n.T(a.lang, "cmd_undo")},
-		{Name: "/redo", Description: i18n.T(a.lang, "cmd_redo")},
-		{Name: "/fork", Description: i18n.T(a.lang, "cmd_fork"), TakesArg: true},
-		{Name: "/pin", Description: i18n.T(a.lang, "cmd_pin"), TakesArg: true, RequiresArg: true},
-		{Name: "/unpin", Description: i18n.T(a.lang, "cmd_unpin"), TakesArg: true, RequiresArg: true},
-		{Name: "/export", Description: i18n.T(a.lang, "cmd_export"), TakesArg: true},
-		{Name: "/worktrees", Description: i18n.T(a.lang, "cmd_worktrees"), TakesArg: true},
-		{Name: "/update", Description: i18n.T(a.lang, "cmd_update"), TakesArg: true},
-		{Name: "/btw", Description: i18n.T(a.lang, "cmd_btw"), TakesArg: true, RequiresArg: true},
-		{Name: "/rename", Description: i18n.T(a.lang, "cmd_rename"), TakesArg: true, RequiresArg: true},
-		{Name: "/handoff", Description: i18n.T(a.lang, "cmd_handoff"), TakesArg: true},
-		{Name: "/timeline", Description: i18n.T(a.lang, "cmd_timeline")},
-		{Name: "/context", Description: i18n.T(a.lang, "cmd_context")},
-		{Name: "/usage", Description: i18n.T(a.lang, "cmd_usage")},
-		{Name: "/add-dir", Description: i18n.T(a.lang, "cmd_add_dir"), TakesArg: true},
-		{Name: "/boost", Description: i18n.T(a.lang, "cmd_boost"), TakesArg: true},
-		{Name: "/review", Description: i18n.T(a.lang, "cmd_review"), TakesArg: true},
-		{Name: "/sandbox", Description: "Sandbox status or trial <command> in a disposable Windows copy", TakesArg: true},
-		{Name: "/doctor", Description: "Check workspace, sandbox, permissions, audit storage, model config and desktop environment"},
-		{Name: "/status", Description: i18n.T(a.lang, "cmd_status")},
+type argumentMode uint8
+
+const (
+	noArg argumentMode = iota
+	optionalArg
+	requiredArg
+)
+
+type action func(*app, string) error
+
+func simple(run func(*app)) action {
+	return func(a *app, _ string) error {
+		run(a)
+		return nil
 	}
 }
 
-var commandAliases = map[string]string{
-	"/worktree": "/worktrees",
-	"/mcp":      "/mcps",
-	"/?":        "/help",
-	"/list":     "/sessions",
-	"/model":    "/models",
-	"/think":    "/thinking",
-	"/perm":     "/permissions",
-	"/lang":     "/language",
-	"/quit":     "/exit",
-	"/q":        "/exit",
-	"/add_dir":  "/add-dir",
+func option(run func(*app, string)) action {
+	return func(a *app, arg string) error {
+		run(a, arg)
+		return nil
+	}
+}
+
+type commandSpec struct {
+	name        string
+	args        argumentMode
+	description string
+	aliases     []string
+	run         action // nil for commands with custom control flow
+}
+
+var commands []commandSpec
+var commandActions = make(map[string]action)
+
+// Compatibility spellings not advertised as completion aliases.
+var commandAliases = map[string]string{"/worktree": "/worktrees", "/list": "/sessions", "/add_dir": "/add-dir"}
+
+func init() {
+	commands = []commandSpec{
+		{"/help", noArg, "cmd_help", []string{"/?"}, simple((*app).cmdHelp)},
+		{"/exit", noArg, "cmd_exit", []string{"/quit", "/q"}, nil},
+		{"/clear", noArg, "cmd_clear", nil, simple((*app).cmdClear)},
+		{"/connect", noArg, "cmd_connect", nil, simple((*app).cmdConnect)},
+		{"/list", optionalArg, "cmd_sessions", nil, nil},
+		{"/new", noArg, "cmd_new", nil, simple((*app).cmdNew)},
+		{"/models", optionalArg, "cmd_models", []string{"/model"}, option((*app).cmdModels)},
+		{"/effort", optionalArg, "cmd_effort", nil, option((*app).cmdEffort)},
+		{"/thinking", optionalArg, "cmd_thinking", []string{"/think"}, option((*app).cmdThinking)},
+		{"/verbose", noArg, "cmd_verbose", nil, nil},
+		{"/permissions", optionalArg, "cmd_permissions", []string{"/perm"}, nil},
+		{"/trust", optionalArg, "cmd_trust", nil, option((*app).cmdTrust)},
+		{"/language", optionalArg, "cmd_language", []string{"/lang"}, option((*app).cmdLanguage)},
+		{"/mode", optionalArg, "cmd_mode", nil, option((*app).cmdMode)},
+		{"/sessions", optionalArg, "cmd_sessions", nil, nil},
+		{"/resume", optionalArg, "cmd_resume", nil, option((*app).cmdResume)},
+		{"/theme", optionalArg, "edge | sigil", nil, nil},
+		{"/copy", optionalArg, "cmd_copy [last|code|thinking|all]", nil, nil},
+		{"/copy-mode", optionalArg, "cmd_copy_mode [on|off|status]", nil, nil},
+		{"/density", optionalArg, "rich | compact | plain", nil, nil},
+		{"/compact", noArg, "cmd_compact", nil, nil},
+		{"/diff", noArg, "cmd_diff", nil, simple((*app).cmdDiff)},
+		{"/cd", optionalArg, "cmd_cd", nil, option((*app).cmdCD)},
+		{"/tasks", optionalArg, "cmd_tasks", nil, option((*app).cmdTasks)},
+		{"/skills", noArg, "skills_title", nil, simple((*app).cmdSkills)},
+		{"/hooks", optionalArg, "cmd_hooks", nil, (*app).cmdHooks},
+		{"/agents", optionalArg, "cmd_agents", nil, (*app).cmdAgents},
+		{"/mcps", optionalArg, "cmd_mcps", []string{"/mcp"}, (*app).cmdMCPs},
+		{"/swarm", optionalArg, "cmd_swarm", nil, (*app).cmdSwarm},
+		{"/plugins", optionalArg, "cmd_plugins", nil, (*app).cmdPlugins},
+		{"/workflow", optionalArg, "Run or resume persistent DAG workflows (list | run <json> | resume <id>)", nil, (*app).cmdWorkflow},
+		{"/memory", optionalArg, "cmd_memory", nil, nil},
+		{"/remember", requiredArg, "cmd_remember", nil, nil},
+		{"/forget", requiredArg, "cmd_forget", nil, nil},
+		{"/undo", noArg, "cmd_undo", nil, nil},
+		{"/redo", noArg, "cmd_redo", nil, nil},
+		{"/fork", optionalArg, "cmd_fork", nil, (*app).cmdFork},
+		{"/pin", requiredArg, "cmd_pin", nil, nil},
+		{"/unpin", requiredArg, "cmd_unpin", nil, nil},
+		{"/export", optionalArg, "cmd_export", nil, (*app).cmdExport},
+		{"/worktrees", optionalArg, "cmd_worktrees", nil, (*app).cmdWorktrees},
+		{"/update", optionalArg, "cmd_update", nil, (*app).cmdUpdate},
+		{"/btw", requiredArg, "cmd_btw", nil, (*app).cmdBTW},
+		{"/rename", requiredArg, "cmd_rename", nil, (*app).cmdRename},
+		{"/handoff", optionalArg, "cmd_handoff", nil, (*app).cmdHandoff},
+		{"/timeline", noArg, "cmd_timeline", nil, nil},
+		{"/context", noArg, "cmd_context", nil, nil},
+		{"/usage", noArg, "cmd_usage", nil, nil},
+		{"/add-dir", optionalArg, "cmd_add_dir", nil, (*app).cmdAddDir},
+		{"/boost", optionalArg, "cmd_boost", nil, (*app).cmdBoost},
+		{"/review", optionalArg, "cmd_review", nil, (*app).cmdReview},
+		{"/sandbox", optionalArg, "Sandbox status or trial <command> in a disposable Windows copy", nil, nil},
+		{"/doctor", noArg, "Check workspace, sandbox, permissions, audit storage, model config and desktop environment", nil, nil},
+		{"/status", noArg, "cmd_status", nil, simple((*app).cmdStatus)},
+	}
+	for _, cmd := range commands {
+		commandActions[cmd.name] = cmd.run
+		for _, alias := range cmd.aliases {
+			commandAliases[alias] = cmd.name
+		}
+	}
+}
+
+func (a *app) slashCommands() []ui.SlashCommand {
+	out := make([]ui.SlashCommand, 0, len(commands))
+	for _, cmd := range commands {
+		desc := cmd.description
+		if strings.HasPrefix(desc, "cmd_") || desc == "skills_title" {
+			key, _, _ := strings.Cut(desc, " ")
+			desc = i18n.T(a.lang, key) + desc[len(key):]
+		}
+		out = append(out, ui.SlashCommand{
+			Name: cmd.name, Aliases: slices.Clone(cmd.aliases),
+			Description: desc, TakesArg: cmd.args != noArg, RequiresArg: cmd.args == requiredArg,
+		})
+	}
+	return out
 }
 
 func normalizeCommandName(token string) string {
@@ -107,49 +153,6 @@ func normalizeCommandName(token string) string {
 		return canonical
 	}
 	return cmd
-}
-
-var simpleCommands = map[string]func(*app){
-	"/help":    (*app).cmdHelp,
-	"/connect": (*app).cmdConnect,
-	"/new":     (*app).cmdNew,
-	"/diff":    (*app).cmdDiff,
-	"/skills":  (*app).cmdSkills,
-	"/clear":   (*app).cmdClear,
-	"/status":  (*app).cmdStatus,
-}
-var optionCommands = map[string]func(*app, string){
-	"/models":   (*app).cmdModels,
-	"/effort":   (*app).cmdEffort,
-	"/thinking": (*app).cmdThinking,
-	"/trust":    (*app).cmdTrust,
-	"/language": (*app).cmdLanguage,
-	"/mode":     (*app).cmdMode,
-	"/resume":   (*app).cmdResume,
-	"/cd":       (*app).cmdCD,
-	"/tasks":    (*app).cmdTasks,
-}
-var actionCommands map[string]func(*app, string) error
-
-func init() {
-	actionCommands = map[string]func(*app, string) error{
-		"/hooks":     (*app).cmdHooks,
-		"/agents":    (*app).cmdAgents,
-		"/mcps":      (*app).cmdMCPs,
-		"/swarm":     (*app).cmdSwarm,
-		"/plugins":   (*app).cmdPlugins,
-		"/workflow":  (*app).cmdWorkflow,
-		"/fork":      (*app).cmdFork,
-		"/export":    (*app).cmdExport,
-		"/worktrees": (*app).cmdWorktrees,
-		"/update":    (*app).cmdUpdate,
-		"/btw":       (*app).cmdBTW,
-		"/rename":    (*app).cmdRename,
-		"/handoff":   (*app).cmdHandoff,
-		"/add-dir":   (*app).cmdAddDir,
-		"/boost":     (*app).cmdBoost,
-		"/review":    (*app).cmdReview,
-	}
 }
 
 func (a *app) handleSlashCommand(line string) bool {
@@ -256,15 +259,7 @@ func (a *app) handleSlashCommand(line string) bool {
 		a.printMessage("goodbye")
 		return true
 	default:
-		if run := simpleCommands[cmd]; run != nil {
-			run(a)
-			break
-		}
-		if run := optionCommands[cmd]; run != nil {
-			run(a, arg)
-			break
-		}
-		if run := actionCommands[cmd]; run != nil {
+		if run := commandActions[cmd]; run != nil {
 			err = run(a, arg)
 			break
 		}
@@ -722,6 +717,14 @@ func (a *app) applyTrust(allow bool) {
 	a.syncWorkspaceTrust(allow)
 }
 
+func (a *app) readField(label, initial string, secret bool) (string, bool) {
+	value, canceled, err := a.term.ReadLine(label+": ", initial, secret)
+	if err != nil {
+		ui.PrintError(a.stdout, err.Error())
+	}
+	return value, !canceled && err == nil
+}
+
 func (a *app) cmdConnect() {
 	presets := config.BuiltinProviders()
 	providerItems := make([]ui.SelectItem, 0, len(presets))
@@ -753,12 +756,8 @@ func (a *app) cmdConnect() {
 		}
 	}
 
-	name, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_profile_name")+": ", preset.ID, false)
-	if err != nil {
-		ui.PrintError(a.stdout, err.Error())
-		return
-	}
-	if canceled {
+	name, ok := a.readField(i18n.T(a.lang, "connect_profile_name"), preset.ID, false)
+	if !ok {
 		return
 	}
 	name = strings.TrimSpace(name)
@@ -776,12 +775,8 @@ func (a *app) cmdConnect() {
 		if sameProvider && strings.TrimSpace(a.profile.Region) != "" {
 			defaultRegion = a.profile.Region
 		}
-		region, canceled, err = a.term.ReadLine(i18n.T(a.lang, "connect_region")+": ", defaultRegion, false)
-		if err != nil {
-			ui.PrintError(a.stdout, err.Error())
-			return
-		}
-		if canceled {
+		region, ok = a.readField(i18n.T(a.lang, "connect_region"), defaultRegion, false)
+		if !ok {
 			return
 		}
 		region = strings.ToLower(strings.TrimSpace(region))
@@ -801,12 +796,8 @@ func (a *app) cmdConnect() {
 	} else if sameProvider && strings.TrimSpace(a.profile.BaseURL) != "" {
 		defaultBaseURL = a.profile.BaseURL
 	}
-	baseURL, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_base_url")+": ", defaultBaseURL, false)
-	if err != nil {
-		ui.PrintError(a.stdout, err.Error())
-		return
-	}
-	if canceled {
+	baseURL, ok := a.readField(i18n.T(a.lang, "connect_base_url"), defaultBaseURL, false)
+	if !ok {
 		return
 	}
 	baseURL = model.NormalizeBaseURL(baseURL)
@@ -833,12 +824,8 @@ func (a *app) cmdConnect() {
 	if sameProvider && !a.profile.AutoAPI && a.profile.API != "" {
 		defaultAPI = a.profile.API
 	}
-	apiType, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_api_type")+": ", defaultAPI, false)
-	if err != nil {
-		ui.PrintError(a.stdout, err.Error())
-		return
-	}
-	if canceled {
+	apiType, ok := a.readField(i18n.T(a.lang, "connect_api_type"), defaultAPI, false)
+	if !ok {
 		return
 	}
 	apiType = strings.ToLower(strings.TrimSpace(apiType))
@@ -863,12 +850,8 @@ func (a *app) cmdConnect() {
 	if sameProvider && strings.TrimSpace(a.profile.Model) != "" {
 		defaultModel = a.profile.Model
 	}
-	modelName, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_model")+": ", defaultModel, false)
-	if err != nil {
-		ui.PrintError(a.stdout, err.Error())
-		return
-	}
-	if canceled {
+	modelName, ok := a.readField(i18n.T(a.lang, "connect_model"), defaultModel, false)
+	if !ok {
 		return
 	}
 	modelName = strings.TrimSpace(modelName)
@@ -886,12 +869,8 @@ func (a *app) cmdConnect() {
 	if preset.RegionRequired {
 		keyPrompt = i18n.T(a.lang, "connect_aws_env")
 	}
-	apiKey, canceled, err := a.term.ReadLine(keyPrompt+": ", "", true)
-	if err != nil {
-		ui.PrintError(a.stdout, err.Error())
-		return
-	}
-	if canceled {
+	apiKey, ok := a.readField(keyPrompt, "", true)
+	if !ok {
 		return
 	}
 	apiKey = strings.TrimSpace(apiKey)
@@ -1211,9 +1190,7 @@ type modelRefresh struct {
 // what it had, so the chat backoff schedule would only stall the picker.
 func listModels(ctx context.Context, client *model.Client) ([]model.ModelInfo, error) {
 	maxRetries := client.MaxRetries
-	if maxRetries > 1 {
-		maxRetries = 1
-	}
+	maxRetries = min(maxRetries, 1)
 	listing := client.CloneWithMaxRetries(maxRetries)
 	items, err := listing.ListModels(ctx)
 	if err == nil && len(items) > 0 {

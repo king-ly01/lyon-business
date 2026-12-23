@@ -68,9 +68,7 @@ func (t *WebSearchTool) Execute(ctx context.Context, raw json.RawMessage, env *E
 	if limit <= 0 {
 		limit = 5
 	}
-	if limit > 10 {
-		limit = 10
-	}
+	limit = min(limit, 10)
 	perSourceTimeout := t.SourceTimeout
 	if perSourceTimeout <= 0 {
 		perSourceTimeout = 4 * time.Second

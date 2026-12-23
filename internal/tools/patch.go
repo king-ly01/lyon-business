@@ -486,9 +486,7 @@ func findLineSequence(haystack, needle []string, start int) int {
 	if len(needle) == 0 || len(needle) > len(haystack) {
 		return -1
 	}
-	if start < 0 {
-		start = 0
-	}
+	start = max(start, 0)
 	for i := start; i <= len(haystack)-len(needle); i++ {
 		match := true
 		for j := range needle {

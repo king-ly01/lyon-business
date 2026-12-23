@@ -459,9 +459,6 @@ type bedrockUsage struct {
 // so the messageStart input and the trailing metadata output add up.
 func (u *bedrockUsage) readFrom(raw any) {
 	m, _ := raw.(map[string]any)
-	if m == nil {
-		return
-	}
 	u.input.from(m["inputTokens"])
 	u.output.from(m["outputTokens"])
 	u.read.from(m["cacheReadInputTokens"])
@@ -475,18 +472,10 @@ func (u *bedrockUsage) readFrom(raw any) {
 // prompt is taken as total minus output, so a runtime whose inputTokens
 // already contains the cached tokens is not counted twice.
 func (u *bedrockUsage) usage() Usage {
-	prompt := boolInt(u.input.set, u.input.n) + boolInt(u.read.set, u.read.n) + boolInt(u.write.set, u.write.n)
-	out := Usage{
-		CachedTokens:     boolInt(u.read.set, u.read.n),
-		CompletionTokens: boolInt(u.output.set, u.output.n),
-	}
+	out := normalizeUsage(u.input.n+u.read.n+u.write.n, u.output.n, u.read.n, 0)
 	if u.total.set {
 		out.TotalTokens = u.total.n
-		prompt = max(u.total.n-out.CompletionTokens, boolInt(u.input.set, u.input.n))
-	}
-	out.PromptTokens = prompt
-	if !u.total.set {
-		out.TotalTokens = prompt + out.CompletionTokens
+		out.PromptTokens = max(u.total.n-out.CompletionTokens, u.input.n)
 	}
 	return out
 }

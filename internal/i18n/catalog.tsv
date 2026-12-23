@@ -1,0 +1,181 @@
+key	zh-CN	en	zh-TW	ja	ko	es	fr	de	pt	ru	ar	hi
+copy_thinking_title	思考过程	Thinking	思考過程	思考過程	생각 과정	Razonamiento	Réflexion	Denkprozess	Raciocínio	Размышление	التفكير	विचार प्रक्रिया
+copy_mode_on	完整复制排版：开	Clean copy: on	完整複製排版：開	コピー用レイアウト：オン	복사용 레이아웃: 켜짐	Copia limpia: activada	Copie propre activée	Kopierlayout: ein	Cópia limpa ativada	Чистое копирование включено	النسخ النظيف مفعّل	साफ़ कॉपी चालू
+copy_no_code	没有完整代码块	No complete code block	沒有完整程式碼區塊	完全なコードブロックがありません	완전한 코드 블록 없음	No hay bloque de código completo	Aucun bloc de code complet	Kein vollständiger Codeblock	Nenhum bloco de código completo	Нет полного блока кода	لا توجد كتلة تعليمات مكتملة	पूरा कोड ब्लॉक नहीं है
+copy_no_thinking	没有可见的思考内容	No visible thinking	沒有可見的思考內容	表示対象の思考がありません	표시된 생각 없음	No hay razonamiento visible	Aucune réflexion visible	Kein sichtbarer Denkprozess	Nenhum raciocínio visível	Нет видимых размышлений	لا يوجد تفكير ظاهر	कोई प्रदर्शित विचार नहीं
+copy_unsafe	包含不安全的控制字符	Unsafe control characters	含有不安全的控制字元	安全でない制御文字	안전하지 않은 제어 문자	Caracteres de control no seguros	Caractères de contrôle dangereux	Unsichere Steuerzeichen	Caracteres de controle inseguros	Небезопасные управляющие символы	محارف تحكم غير آمنة	असुरक्षित नियंत्रण वर्ण
+copy_too_large	内容过大	Too large for terminal clipboard	內容過大	内容が大きすぎます	내용이 너무 큼	Contenido demasiado grande	Contenu trop volumineux	Inhalt zu groß	Conteúdo muito grande	Слишком большой объём	المحتوى كبير جداً	सामग्री बहुत बड़ी है
+cmd_copy	复制回复	Copy reply	複製回覆	返信をコピー	응답 복사	Copiar respuesta	Copier la réponse	Antwort kopieren	Copiar resposta	Копировать ответ	نسخ الرد	जवाब कॉपी करें
+cmd_copy_mode	完整复制排版	Clean-copy layout	完整複製排版	コピー用レイアウト	복사용 레이아웃	Diseño de copia limpia	Mise en page pour la copie	Kopierfreundliches Layout	Layout para cópia limpa	Режим чистого копирования	تنسيق النسخ النظيف	साफ़ कॉपी का प्रारूप
+copy_ok	已复制	Copied	已複製	コピーしました	복사됨	Copiado	Copié	Kopiert	Copiado	Скопировано	تم النسخ	कॉपी किया गया
+copy_sent	已发送至终端	Sent to terminal	已傳送至終端機	端末に送信しました	터미널로 전송됨	Enviado al terminal	Envoyé au terminal	An das Terminal gesendet	Enviado ao terminal	Отправлено в терминал	أُرسل إلى الطرفية	टर्मिनल को भेजा गया
+copy_failed	剪贴板不可用	Clipboard unavailable	剪貼簿無法使用	クリップボードを使用できません	클립보드 사용 불가	Portapapeles no disponible	Presse-papiers indisponible	Zwischenablage nicht verfügbar	Área de transferência indisponível	Буфер обмена недоступен	الحافظة غير متاحة	क्लिपबोर्ड उपलब्ध नहीं
+copy_missing	没有可复制的内容	Nothing to copy	沒有可複製的內容	コピーする内容がありません	복사할 내용 없음	Nada que copiar	Rien à copier	Nichts zu kopieren	Nada para copiar	Нечего копировать	لا يوجد ما يمكن نسخه	कॉपी करने के लिए कुछ नहीं
+copy_usage	用法	Usage	用法	使い方	사용법	Uso	Utilisation	Aufruf	Uso	Использование	الاستخدام	उपयोग
+welcome_hint	输入消息开始对话，输入 / 打开命令菜单，Ctrl+C 中断当前任务。	Type a message to start, / for commands, Ctrl+C to cancel.	輸入訊息開始對話，輸入 / 開啟命令選單，Ctrl+C 中斷目前任務。	メッセージを入力して開始。/ でコマンド、Ctrl+C で中断。	메시지를 입력해 시작하세요. / 명령어 메뉴, Ctrl+C 중단.	Escribe un mensaje para comenzar, / para comandos, Ctrl+C para cancelar.	Tapez un message pour commencer, / pour les commandes, Ctrl+C pour annuler.	Nachricht eingeben zum Starten, / für Befehle, Strg+C zum Abbrechen.	Digite uma mensagem para começar, / para comandos, Ctrl+C para cancelar.	Введите сообщение для начала, / для команд, Ctrl+C для отмены.	اكتب رسالة للبدء، / للأوامر، Ctrl+C للإلغاء.	शुरू करने के लिए संदेश लिखें, कमांड के लिए /, रद्द करने के लिए Ctrl+C।
+no_model_hint	尚未配置模型连接，请先运行 /connect 配置提供商或设置环境变量。	No model configured yet. Run /connect to set up a provider.	尚未設定模型連線，請先執行 /connect 設定供應商。
+prompt_placeholder	输入消息或 /命令...	Message or /command...
+thinking	思考中...	Thinking...	思考中...	思考中...	생각 중...	Pensando...	Réflexion...	Denke nach...	Pensando...	Думаю...	جارٍ التفكير...	सोच रहा है...
+thought_done	思考完成	Thought complete	思考完成
+tool_running	执行工具: %s	Running tool: %s
+tool_done	工具完成: %s	Tool done: %s
+approval_title	工具权限确认: %s	Tool approval required: %s	工具權限確認: %s	ツール実行の承認: %s	도구 실행 승인: %s	Aprobación de herramienta: %s	Approbation d'outil : %s	Werkzeug-Freigabe: %s	Aprovação de ferramenta: %s	Подтверждение инструмента: %s	تأكيد إذن الأداة: %s	टूल अनुमति पुष्टि: %s
+approval_once	允许本次执行 (y / 1)	Allow once (y / 1)	允許本次執行 (y / 1)	今回のみ許可 (y / 1)	이번만 허용 (y / 1)	Permitir una vez (y / 1)	Autoriser une fois (y / 1)	Einmal erlauben (y / 1)	Permitir uma vez (y / 1)	Разрешить один раз (y / 1)	السماح مرة واحدة (y / 1)	एक बार अनुमति दें (y / 1)
+approval_session	本会话始终允许此类操作 (a / 2)	Allow for this session (a / 2)	本工作階段始終允許 (a / 2)	このセッションで常に許可 (a / 2)	이 세션에서 항상 허용 (a / 2)	Permitir en esta sesión (a / 2)	Autoriser pour cette session (a / 2)	Für diese Sitzung erlauben (a / 2)	Permitir nesta sessão (a / 2)	Разрешить в этой сессии (a / 2)	السماح لهذه الجلسة (a / 2)	इस सत्र के लिए अनुमति दें (a / 2)
+approval_deny	拒绝执行 (n / 3)	Deny (n / 3)	拒絕執行 (n / 3)	拒否 (n / 3)	거부 (n / 3)	Denegar (n / 3)	Refuser (n / 3)	Ablehnen (n / 3)	Negar (n / 3)	Запретить (n / 3)	رفض (n / 3)	अस्वीकार करें (n / 3)
+approval_always	4. 始终允许此命令（全局） (4)	4. Always allow this exact command globally (4)	4. 始終允許此命令（全域） (4)	4. このコマンドを常に許可（グローバル） (4)	4. 이 명령을 항상 허용 (전역) (4)	4. Permitir siempre este comando (global) (4)	4. Toujours autoriser cette commande (global) (4)	4. Diesen Befehl immer erlauben (global) (4)	4. Permitir sempre este comando (global) (4)	4. Всегда разрешать эту команду (глобально) (4)	4. السماح بهذا الأمر دائمًا (عالمي) (4)	4. यह कमांड हमेशा अनुमति दें (वैश्विक) (4)
+approval_save_failed	✗ 全局允许规则保存失败，本次未执行	✗ Global approval not saved; tool blocked	✗ 全域允許規則儲存失敗，本次未執行	✗ グローバル許可の保存に失敗しました。実行しません	✗ 전역 허용 규칙을 저장하지 못했습니다. 실행하지 않습니다	✗ No se guardó la aprobación global; herramienta bloqueada	✗ Approbation globale non enregistrée ; outil bloqué	✗ Globale Freigabe nicht gespeichert; Werkzeug blockiert	✗ Aprovação global não salva; ferramenta bloqueada	✗ Глобальное разрешение не сохранено; инструмент заблокирован	✗ لم يُحفظ السماح العام؛ تم حظر الأداة	✗ वैश्विक अनुमति सहेजी नहीं गई; टूल अवरुद्ध
+approval_saved	☑ 已保存全局允许规则	☑ Global approval saved	☑ 已儲存全域允許規則	☑ グローバル許可を保存しました	☑ 전역 허용 규칙을 저장했습니다	☑ Aprobación global guardada	☑ Approbation globale enregistrée	☑ Globale Freigabe gespeichert	☑ Aprovação global salva	☑ Глобальное разрешение сохранено	☑ تم حفظ السماح العام	☑ वैश्विक अनुमति सहेजी गई
+unsandboxed_once	5. 无沙箱运行一次	5. Run once unsandboxed	5. 無沙箱執行一次
+unsandboxed_session	6. 本会话无沙箱自动允许	6. Allow unsandboxed this session	6. 本工作階段無沙箱自動允許
+unsandboxed_deny	3. 拒绝	3. Deny	3. 拒絕
+approval_unsandboxed	  5. 仅本次无沙箱执行（可写入工作区外）	  5. Run once without sandbox (can write outside workspace)	  5. 僅本次無沙箱執行（可寫入工作區外）
+prompt_next_shell	下一条本地工具调用（任意能力）将要求审批；未授予权限。	Review the next local tool call, whatever its capability. No permission granted.	下一個本機工具呼叫（任意能力）將要求核准；未授予權限。
+cancel_next_shell	已清除下一条命令的强制审批。	Cleared the one-time review request.	已清除下一個命令的強制核准提示。
+approval_denied_msg	用户拒绝了工具 %s 的执行。	User denied execution of tool %s.	使用者拒絕了工具 %s 的執行。
+plan_mode_blocked	当前处于 Plan 只读模式，已阻止写入/执行类工具 %s。使用 /mode 切换到 auto 模式。	Blocked tool %s in plan (read-only) mode. Use /mode to switch to auto.	目前處於 Plan 唯讀模式，已阻止工具 %s。請使用 /mode 切換至 auto 模式。
+quota_error_advice	当前模型配额已耗尽或上游账号受限 (%s)。请使用 /models 切换到其他可用模型，或使用 /connect 更换提供商。	Model quota exhausted or upstream account restricted (%s). Switch to another model with /models or change provider with /connect.	目前模型配額已用盡或上游帳號受限 (%s)。請使用 /models 切換至其他模型。	モデルのクォータが枯渇したか制限されています (%s)。/models で別のモデルに切り替えてください。	모델 할당량이 소진되었거나 제한되었습니다 (%s). /models 명령으로 다른 모델로 전환하세요.	Cuota del modelo agotada o cuenta restringida (%s). Cambia de modelo con /models.	Quota du modèle épuisé ou compte restreint (%s). Changez de modèle avec /models.	Modellkontingent erschöpft oder Konto eingeschränkt (%s). Mit /models ein anderes Modell wählen.	Cota do modelo esgotada ou conta restrita (%s). Troque de modelo com /models.	Квота модели исчерпана или аккаунт ограничен (%s). Переключите модель командой /models.	نفدت حصة النموذج أو الحساب مقيد (%s). استخدم /models للتبديل إلى نموذج آخر.	मॉडल कोटा समाप्त हो गया या खाता प्रतिबंधित है (%s)। /models से दूसरा मॉडल चुनें।
+lang_switched	界面语言已切换为: %s (%s)。重启 Lyon Business 后全部界面生效。	Language switched to: %s (%s). Restart Lyon Business to apply to the full UI.	介面語言已切換為: %s (%s)。重新啟動 Lyon Business 後全部介面生效。	言語を切り替えました: %s (%s)。Lyon Business を再起動すると全画面に適用されます。	언어가 변경되었습니다: %s (%s). Lyon Business를 다시 시작하면 전체 UI에 적용됩니다.	Idioma cambiado a: %s (%s). Reinicia Lyon Business para aplicarlo a toda la interfaz.	Langue changée en : %s (%s). Redémarrez Lyon Business pour l'appliquer à toute l'interface.	Sprache geändert zu: %s (%s). Starte Lyon Business neu, um sie auf die gesamte Oberfläche anzuwenden.	Idioma alterado para: %s (%s). Reinicie o Lyon Business para aplicar em toda a interface.	Язык изменён на: %s (%s). Перезапустите Lyon Business, чтобы применить его ко всему интерфейсу.	تم تغيير اللغة إلى: %s (%s). أعد تشغيل Lyon Business لتطبيقها على الواجهة بالكامل.	भाषा बदली गई: %s (%s)। पूरे इंटरफ़ेस पर लागू करने के लिए Lyon Business को पुनः प्रारंप करें।
+mode_switched	执行模式已切换为: %s	Mode switched to: %s	執行模式已切換為: %s
+session_created	已创建新会话: %s	Started new session: %s	已建立新工作階段: %s
+session_resumed	已恢复会话: %s (%d 条消息)	Resumed session: %s (%d messages)	已恢復工作階段: %s (%d 則訊息)
+session_compacted	已压缩会话上下文（%d -> %d 条消息）。	Compacted session context (%d -> %d messages).	已壓縮上下文（%d -> %d 則訊息）。
+no_sessions	当前目录暂无会话。	No saved sessions in current directory.	目前目錄暫無工作階段。
+no_tasks	当前没有后台任务。	No background tasks.
+cancelled	已取消当前操作。	Operation cancelled.	已取消目前操作。
+goodbye	再见！	Goodbye!	再見！	さようなら！	안녕히 가세요!	¡Adiós!	Au revoir !	Auf Wiedersehen!	Até logo!	До свидания!	وداعاً!	अलविदा!
+help_title	Lyon Business 可用命令	Lyon Business Commands
+connect_title	选择模型提供商	Select Model Provider
+models_title	选择模型	Select Model
+banner_hint	   /model  选择模型     /resume  恢复会话	   /model  Select model     /resume  Resume	   /model  選擇模型     /resume  恢復工作階段	   /model  モデルを選択     /resume  セッションを再開	   /model  모델 선택     /resume  세션 복원	   /model  seleccionar modelo     /resume  reanudar sesión	   /model  choisir un modèle     /resume  reprendre la session	   /model  Modell wählen     /resume  Sitzung fortsetzen	   /model  selecionar um modelo     /resume  retomar sessão	   /model  выбрать модель     /resume  возобновить сеанс	   /model  اختر نموذجًا     /resume  استئناف الجلسة	   /model  मॉडल चुनें     /resume  सत्र फिर शुरू करें
+models_fetching	正在获取可用模型列表...	Fetching available models...
+models_switched	已切换模型为: %s	Switched model to: %s
+models_switch_pending	已切换模型。当前任务将继续安全完成，新模型从下一条消息生效。按 Ctrl+C 可取消当前任务。	Model switched. The current turn will finish safely. The new model applies to your next message. Press Ctrl+C to cancel the current turn.	已切換模型。目前任務將繼續安全完成，新模型從下一條訊息生效。按 Ctrl+C 可取消目前任務。	モデルを切り替えました。現在のタスクは安全に完了し、新しいモデルは次のメッセージから適用されます。Ctrl+C で現在のタスクをキャンセルできます。	모델이 전환되었습니다. 현재 작업은 안전하게 완료되며, 새 모델은 다음 메시지부터 적용됩니다. Ctrl+C로 현재 작업을 취소할 수 있습니다.	Modelo cambiado. La tarea actual terminará de forma segura. El nuevo modelo se aplica a partir del próximo mensaje. Pulsa Ctrl+C para cancelar la tarea actual.	Modèle changé. La tâche en cours se terminera sans risque. Le nouveau modèle s'applique à partir du prochain message. Appuyez sur Ctrl+C pour annuler la tâche en cours.	Modell gewechselt. Die aktuelle Aufgabe wird sicher abgeschlossen. Das neue Modell gilt ab der nächsten Nachricht. Strg+C bricht die aktuelle Aufgabe ab.	Modelo alterado. A tarefa atual será concluída com segurança. O novo modelo vale a partir da próxima mensagem. Pressione Ctrl+C para cancelar a tarefa atual.	Модель переключена. Текущая задача будет безопасно завершена, новая модель вступит в силу со следующего сообщения. Нажмите Ctrl+C, чтобы отменить текущую задачу.	تم تبديل النموذج. ستكتمل المهمة الحالية بأمان، ويسري النموذج الجديد من الرسالة التالية. اضغط Ctrl+C لإلغاء المهمة الحالية.	मॉडल बदल दिया गया। वर्तमान कार्य सुरक्षित रूप से पूरा होगा, नया मॉडल अगले संदेश से लागू होगा। वर्तमान कार्य रद्द करने के लिए Ctrl+C दबाएँ।
+session_forked	已分叉会话: %s	Forked session: %s	已分叉會話: %s	セッションを分岐しました: %s	세션을 포크했습니다: %s	Sesión bifurcada: %s	Session dérivée : %s	Sitzung verzweigt: %s	Sessão bifurcada: %s	Создан форк сеанса: %s	تم التفرع من الجلسة: %s	सत्र फ़ोर्क किया गया: %s
+perm_scope_title	选择要编辑的权限作用域	Select permission scope to edit
+perm_auto	全局自动批准: %s	Global auto-approve: %s
+perm_auto_desc	切换所有项目的 ask 自动批准，新窗口也生效	Toggle automatic approval of ask in all projects and new windows
+perm_auto_first	[%s] 全局自动批准	[%s] Global auto-approve
+perm_auto_choose	设置所有项目的开关，与 auto 模式无关	Set for all projects, independent of auto mode
+perm_auto_off	按权限规则询问	Prompt according to permission rules
+perm_auto_on	所有项目自动批准，沙箱不可用时可能无沙箱运行，仍拒绝 deny	All projects: may run unsandboxed; deny still applies
+perm_cap_title	编辑权限 (%s) — 选择能力项	Edit permissions (%s) — select capability
+perm_saved	权限已保存 (%s): %s = %s	Saved permission (%s): %s = %s
+question_custom	自定义输入...	Custom input...	自訂輸入...
+question_submit	提交选择	Submit selection	提交選擇
+custom_input_prompt	请输入自定义内容: 	Enter custom response: 
+status_title	Lyon Business 状态	Lyon Business Status
+skills_title	已加载 Skills	Loaded Skills
+no_skills	未发现可用 Skill。	No skills discovered.
+mcp_title	MCP 服务器	MCP Servers
+no_mcp	未配置 MCP 服务器。	No MCP servers configured.
+mode_title	选择执行模式	Select execution mode
+mode_auto_desc	自动执行（按权限规则审批写/命令/网络操作）	normal execution (permissions apply)	自動執行（依權限規則審批寫入/命令/網路操作）
+mode_plan_desc	只读规划模式（阻止写文件与执行命令）	read-only planning (blocks write & shell)	唯讀規劃模式（阻止寫入檔案與執行命令）
+sessions_title	历史会话	Saved Sessions
+resume_title	选择要恢复的会话	Select session to resume
+tasks_title	后台任务	Background Tasks
+diff_title	工作区 Git 变更摘要	Workspace Git Diff Summary
+diff_empty	工作区干净，暂无未提交变更。	Working tree is clean.
+diff_no_git	当前目录不是 Git 仓库。	Current workspace is not a git repository.
+connect_provider	选择模型提供商	Select Model Provider
+connect_profile_name	配置名称	Profile name
+connect_base_url	Base URL	Base URL
+connect_api_type	接口类型 (chat / responses / anthropic / gemini / azure / azure-responses / ollama / bedrock / auto)	API protocol (chat / responses / anthropic / gemini / azure / azure-responses / ollama / bedrock / auto)
+connect_model	模型 ID	Model ID
+connect_api_key	API Key（留空则读取环境变量或保持不变）	API Key (leave blank to use env var or keep existing)
+connect_region	AWS 区域（如 us-east-1）	AWS Region (e.g. us-east-1)	AWS 區域（如 us-east-1）	AWS リージョン（例: us-east-1）	AWS 리전 (예: us-east-1)	Región de AWS (p. ej. us-east-1)	Région AWS (ex. us-east-1)	AWS-Region (z. B. us-east-1)	Região da AWS (ex.: us-east-1)	Регион AWS (например, us-east-1)	منطقة AWS (مثل us-east-1)	AWS क्षेत्र (जैसे us-east-1)
+connect_aws_env	Bedrock API Key（可选；留空则使用环境中的 AWS 凭证签名）	Bedrock API key (optional; leave blank to use AWS credentials from the environment)	Bedrock API Key（選用；留空則使用環境中的 AWS 憑證簽名）	Bedrock API キー（任意。空欄なら環境の AWS 認証情報で署名）	Bedrock API 키 (선택 사항, 비워 두면 환경의 AWS 자격 증명으로 서명)	Clave de API de Bedrock (opcional; vacío para firmar con las credenciales de AWS del entorno)	Clé d'API Bedrock (facultatif ; laissez vide pour signer avec les identifiants AWS de l'environnement)	Bedrock-API-Schlüssel (optional; leer lassen, um mit den AWS-Zugangsdaten aus der Umgebung zu signieren)	Chave de API do Bedrock (opcional; deixe em branco para assinar com as credenciais da AWS do ambiente)	Ключ API Bedrock (необязательно; оставьте пустым, чтобы подписывать учётными данными AWS из окружения)	مفتاح Bedrock API (اختياري؛ اتركه فارغًا للتوقيع ببيانات اعتماد AWS من البيئة)	Bedrock API कुंजी (वैकल्पिक; परिवेश की AWS credentials से हस्ताक्षर के लिए खाली छोड़ें)
+connect_saved	已保存配置 %q (%s / %s)	Saved profile %q (%s / %s)
+models_fallback	模型发现接口不可用 (%s)，回退到预设/手动选择。	Model discovery unavailable (%s); falling back to preset/manual entry.
+models_manual_prompt	输入自定义模型 ID	Enter custom model ID
+perm_decision_title	设置 %s (%s) 的权限策略	Set decision for %s (%s)
+perm_allow	allow — 自动允许	allow — allow automatically
+perm_ask	ask — 每次询问	ask — ask before running
+perm_deny	deny — 始终拒绝	deny — always deny
+thought_summary	思考完成 (%d 字符, %.1fs)	Thought (%d chars, %.1fs)
+max_steps_reached	已达到最大推理步数限制 (%d 步)。	Reached maximum reasoning steps (%d).
+compact_nothing	当前会话消息较少，无需压缩。	Session is already compact.
+cmd_help	显示帮助与命令列表	Show help and commands
+cmd_connect	配置或切换模型提供商连接	Configure or switch model provider
+cmd_models	发现并切换当前模型	Discover and switch active model
+cmd_permissions	管理项目/全局/会话工具权限；once [cancel] 强制审批下一条命令或取消提示	Manage project/global/session permissions; once [cancel] requests or clears next-command review
+cmd_trust	信任或撤销信任当前工作区的项目配置	Trust or revoke the current workspace's project settings	信任或撤銷信任目前工作區的專案設定	現在のワークスペースのプロジェクト設定を信頼または取り消し	현재 워크스페이스의 프로젝트 설정을 신뢰하거나 취소	Confiar en la configuración del proyecto del espacio de trabajo actual o revocar la confianza	Faire confiance aux paramètres du projet de l'espace de travail actuel ou révoquer la confiance	Projekteinstellungen des aktuellen Arbeitsbereichs vertrauen oder Vertrauen entziehen	Confiar nas configurações do projeto do espaço de trabalho atual ou revogar a confiança	Доверять настройкам проекта текущего рабочего каталога или отозвать доверие	الوثوق بإعدادات مشروع مساحة العمل الحالية أو إلغاء الثقة	वर्तमान वर्कस्पेस की प्रोजेक्ट सेटिंग्स पर भरोसा करें या भरोसा हटाएँ
+trust_status_trusted	工作区 %s 已受信任：项目配置可放宽或收紧权限。	Workspace %s is trusted: its project settings may relax or tighten permissions.	工作區 %s 已受信任：專案設定可放寬或收緊權限。	ワークスペース %s は信頼されています。プロジェクト設定は権限を緩和・強化できます。	워크스페이스 %s은(는) 신뢰됩니다. 프로젝트 설정은 권한을 완화하거나 강화할 수 있습니다.	El espacio de trabajo %s es de confianza: su configuración del proyecto puede relajar o restringir permisos.	L'espace de travail %s est approuvé : ses paramètres de projet peuvent assouplir ou restreindre les permissions.	Arbeitsbereich %s ist vertrauenswürdig: Projekteinstellungen dürfen Berechtigungen lockern oder verschärfen.	O espaço de trabalho %s é confiável: suas configurações de projeto podem relaxar ou restringir permissões.	Рабочий каталог %s доверен: настройки проекта могут как смягчать, так и ужесточать разрешения.	مساحة العمل %s موثوقة: يمكن لإعدادات مشروعها تخفيف الأذونات أو تشديدها.	वर्कस्पेस %s विश्वस्त है: इसकी प्रोजेक्ट सेटिंग्स अनुमतियों को ढीला या सख्त कर सकती हैं।
+trust_status_untrusted	工作区 %s 未受信任：项目配置只能收紧权限，不能放宽。使用 /trust 信任后才完整生效。	Workspace %s is not trusted: its project settings can only tighten permissions, never relax them, until you trust it with /trust.	工作區 %s 未受信任：專案設定只能收緊權限，不能放寬。使用 /trust 信任後才完整生效。	ワークスペース %s は信頼されていません。プロジェクト設定は権限を強化のみ可能で、緩和はできません。/trust で信頼すると完全に適用されます。	워크스페이스 %s은(는) 신뢰되지 않습니다. 프로젝트 설정은 권한을 강화하기만 하며 완화할 수 없습니다. /trust로 신뢰해야 완전히 적용됩니다.	El espacio de trabajo %s no es de confianza: su configuración del proyecto solo puede restringir permisos, nunca relajarlos, hasta que confíes en él con /trust.	L'espace de travail %s n'est pas approuvé : ses paramètres de projet ne peuvent que restreindre les permissions, jamais les assouplir, tant que vous ne l'approuvez pas avec /trust.	Arbeitsbereich %s ist nicht vertrauenswürdig: Projekteinstellungen dürfen Berechtigungen nur verschärfen, nie lockern, bis Sie ihm mit /trust vertrauen.	O espaço de trabalho %s não é confiável: suas configurações de projeto só podem restringir permissões, nunca relaxá-las, até você confiar nele com /trust.	Рабочий каталог %s не доверен: настройки проекта могут только ужесточать разрешения, но не смягчать их, пока вы не доверитесь ему через /trust.	مساحة العمل %s غير موثوقة: يمكن لإعدادات مشروعها تشديد الأذونات فقط دون تخفيفها، حتى تثق بها عبر /trust.	वर्कस्पेस %s अविश्वस्त है: इसकी प्रोजेक्ट सेटिंग्स अनुमतियों को केवल सख्त कर सकती हैं, ढीला नहीं, जब तक आप /trust से इस पर भरोसा न करें।
+trust_allowed	已信任工作区 %s：项目配置现已完整生效。	Trusted workspace %s: its project settings now apply in full.	已信任工作區 %s：專案設定現已完整生效。	ワークスペース %s を信頼しました。プロジェクト設定が完全に適用されます。	워크스페이스 %s을(를) 신뢰합니다. 프로젝트 설정이 완전히 적용됩니다.	Espacio de trabajo %s confiable: su configuración del proyecto ya se aplica por completo.	Espace de travail %s approuvé : ses paramètres de projet s'appliquent désormais pleinement.	Arbeitsbereich %s vertraut: Projekteinstellungen gelten jetzt vollständig.	Espaço de trabalho %s confiável: suas configurações de projeto agora se aplicam por completo.	Рабочий каталог %s добавлен в доверенные: настройки проекта теперь применяются полностью.	تم الوثوق بمساحة العمل %s: تُطبَّق إعدادات المشروع الآن بالكامل.	वर्कस्पेस %s विश्वस्त किया गया: इसकी प्रोजेक्ट सेटिंग्स अब पूरी तरह लागू होती हैं।
+trust_revoked	已撤销对 %s 的信任：项目配置只能收紧权限。	Revoked trust for %s: its project settings can only tighten permissions.	已撤銷對 %s 的信任：專案設定只能收緊權限。	%s の信頼を取り消しました。プロジェクト設定は権限を強化のみ可能です。	%s의 신뢰를 취소했습니다. 프로젝트 설정은 권한을 강화하기만 합니다.	Confianza revocada para %s: su configuración del proyecto solo puede restringir permisos.	Confiance révoquée pour %s : ses paramètres de projet ne peuvent que restreindre les permissions.	Vertrauen für %s entzogen: Projekteinstellungen dürfen Berechtigungen nur verschärfen.	Confiança revogada para %s: suas configurações de projeto só podem restringir permissões.	Доверие к %s отозвано: настройки проекта могут только ужесточать разрешения.	تم إلغاء الثقة في %s: يمكن لإعدادات المشروع تشديد الأذونات فقط.	%s का भरोसा हटाया गया: इसकी प्रोजेक्ट सेटिंग्स अनुमतियों को केवल सख्त कर सकती हैं।
+trust_action_allow	信任 — 允许项目配置放宽权限	allow — trust this workspace so project settings may relax permissions	信任 — 允許專案設定放寬權限	許可 — このワークスペースを信頼し、プロジェクト設定による権限の緩和を許可	허용 — 이 워크스페이스를 신뢰하여 프로젝트 설정이 권한을 완화할 수 있게 함	permitir — confiar en este espacio de trabajo para que su configuración relaje permisos	autoriser — approuver cet espace de travail pour que ses paramètres assouplissent les permissions	erlauben — diesem Arbeitsbereich vertrauen, damit Projekteinstellungen Berechtigungen lockern dürfen	permitir — confiar neste espaço de trabalho para que suas configurações relaxem permissões	разрешить — доверять этому рабочему каталогу, чтобы настройки проекта могли смягчать разрешения	السماح — الوثوق بمساحة العمل هذه لتتمكن إعدادات مشروعها من تخفيف الأذونات	अनुमति दें — इस वर्कस्पेस पर भरोसा करें ताकि इसकी प्रोजेक्ट सेटिंग्स अनुमतियाँ ढीली कर सकें
+trust_action_revoke	撤销信任 — 项目配置只能收紧权限	revoke — project settings may only tighten permissions	撤銷信任 — 專案設定只能收緊權限	取り消し — プロジェクト設定は権限を強化のみ可能	취소 — 프로젝트 설정은 권한을 강화만 가능	revocar — la configuración del proyecto solo puede restringir permisos	révoquer — les paramètres du projet ne peuvent que restreindre les permissions	entziehen — Projekteinstellungen dürfen Berechtigungen nur verschärfen	revogar — as configurações do projeto só podem restringir permissões	отозвать — настройки проекта могут только ужесточать разрешения	إلغاء — إعدادات المشروع يمكنها تشديد الأذونات فقط	हटाएँ — प्रोजेक्ट सेटिंग्स केवल अनुमतियाँ सख्त कर सकती हैं
+cmd_language	切换界面语言 (12 种语言)	Switch UI language (12 languages)
+cmd_mode	切换 auto / plan 模式	Toggle auto / plan mode
+cmd_new	新建空白会话	Start a new session
+cmd_resume	恢复历史会话	Resume a previous session
+cmd_sessions	列出历史会话	List saved sessions
+cmd_compact	压缩当前会话上下文	Compact current session context
+cmd_diff	查看工作区 git diff 摘要	Show workspace git diff summary
+cmd_cd	切换当前工作目录并重载项目权限	Change workspace directory and reload project permissions
+cd_switched	工作目录已切换至: %s	Workspace switched to: %s
+cmd_tasks	查看或管理后台运行任务	List or manage background tasks
+cmd_mcps	查看 MCP 服务器与工具状态	Inspect MCP servers and tools
+cmd_hooks	查看或重载 pre_tool/post_tool 钩子	Inspect or reload pre_tool/post_tool hooks
+cmd_agents	管理自定义 Agent 和并发调度设置	Manage custom agents and scheduling
+cmd_swarm	启动多 Agent 协同任务	Run structured multi-agent swarm task
+cmd_plugins	查看并重载 Lyon Business 原生扩展	Overview and reload Lyon Business native extensions
+cmd_memory	查看或检索项目持久记忆	List or search persistent project memories
+cmd_remember	写入项目持久记忆	Save persistent project memory
+cmd_forget	删除项目持久记忆	Delete persistent project memory
+cmd_undo	撤销上一轮对话与文件修改	Undo last conversation turn and file edits
+cmd_redo	重做已撤销的对话与文件修改	Redo last undone turn and file edits
+cmd_fork	分叉当前会话为新会话	Fork current session into a new session
+cmd_pin	固定当前模型或指定条目	Pin active model or item
+cmd_unpin	取消固定条目	Unpin an item
+cmd_export	导出当前会话为 Markdown	Export current session to Markdown
+cmd_worktrees	查看或清理 git worktree	List or prune git worktrees
+cmd_update	检查并更新 Lyon Business 发行版本	Check or apply Lyon Business release updates
+cmd_clear	清屏	Clear terminal screen
+cmd_status	查看当前配置与会话状态	Show current config and session status
+cmd_exit	退出 Lyon Business	Exit Lyon Business
+max_tool_calls_reached	已达到本轮最大工具调用次数限制 (%d 次)。	Reached maximum tool call limit (%d) for this turn.	已達到本輪最大工具呼叫次數限制 (%d 次)。	このターンのツール呼び出し上限 (%d 回) に達しました。	이 턴의 도구 호출 한도 (%d회)에 도달했습니다.	Se alcanzó el límite de llamadas a herramientas (%d) para este turno.	Limite d'appels d'outils atteinte (%d) pour ce tour.	Maximale Werkzeugaufruf-Grenze (%d) für diesen Zug erreicht.	Limite de chamadas de ferramentas atingido (%d) para este turno.	Достигнут предел вызовов инструментов (%d) для этого хода.	تم الوصول إلى الحد الأقصى لاستدعاءات الأداة (%d) لهذا الدور.	इस टर्न के लिए टूल कॉल सीमा (%d) तक पहुँच गई।
+models_cache_refreshed	已刷新模型缓存：%d 个提供商，%d 个模型	Refreshed model cache: %d provider(s), %d models	已重新整理模型快取：%d 個供應商，%d 個模型	モデルキャッシュを更新しました: プロバイダー %d 件、モデル %d 件	모델 캐시를 새로 고쳤습니다: 제공자 %d개, 모델 %d개	Caché de modelos actualizada: %d proveedor(es), %d modelos	Cache des modèles actualisé : %d fournisseur(s), %d modèles	Modell-Cache aktualisiert: %d Anbieter, %d Modelle	Cache de modelos atualizado: %d provedor(es), %d modelos	Кэш моделей обновлён (провайдеров: %d, моделей: %d)	تم تحديث ذاكرة النماذج المؤقتة: %d مزوّد، %d نموذج	मॉडल कैश रीफ़्रेश किया गया: %d प्रदाता, %d मॉडल
+models_cache_refresh_label	刷新模型缓存	Refresh model cache	重新整理模型快取	モデルキャッシュを更新	모델 캐시 새로 고침	Actualizar caché de modelos	Actualiser le cache des modèles	Modell-Cache aktualisieren	Atualizar cache de modelos	Обновить кэш моделей	تحديث ذاكرة النماذج المؤقتة	मॉडल कैश रीफ़्रेश करें
+circuit_breaker_abort	连续或重复工具调用失败已触发熔断 (%s)，已中止当前轮次以防止死循环空转。	Repeated tool failure circuit breaker tripped (%s); stopping turn to avoid an infinite loop.	連續或重複工具呼叫失敗已觸發熔斷 (%s)，已中止目前輪次以防止死循環空轉。
+session_sharing_host	已开启会话实时共享：%s（PID %d）。	Live session sharing active on %s (PID %d).	已開啟工作階段即時共享：%s（PID %d）。
+session_sharing_attached	已实时接入共享会话 %s（宿主 PID %d，%s）。	Attached to live session %s (host PID %d at %s).	已即時接入共享工作階段 %s（宿主 PID %d，%s）。
+session_sharing_version_mismatch	⚠ 当前会话由不同版本宿主进程托管（宿主 %s · PID %d，当前客户端 %s）；若刚升级请退出旧宿主后重连。	⚠ Session is hosted by a different version (host %s, PID %d; this client %s); if you just upgraded, exit the old host and reconnect.	⚠ 目前工作階段由不同版本宿主程序託管（宿主 %s · PID %d，目前用戶端 %s）；若剛升級請結束舊宿主後重新連線。
+session_sharing_takeover	原宿主已退出，已自动接管会话（%s）。	Session host exited; took over as host on %s.	原宿主已退出，已自動接管工作階段（%s）。
+session_replay_header	--- 会话历史回放 (%d 条消息) ---	--- Session replay (%d messages) ---	--- 工作階段歷史回放 (%d 則訊息) ---
+session_replay_end	--- 回放结束 ---	--- End of session replay ---	--- 回放結束 ---
+cmd_effort	设置推理强度	Set reasoning effort for the active model	設定推理強度
+cmd_thinking	切换思考显示	Toggle thinking display	切換思考顯示
+cmd_verbose	切换工具调用详情	Toggle tool details	切換工具呼叫詳情
+tools_expanded	已展开工具调用详情	Tool details expanded	已展開工具呼叫詳情
+tools_collapsed	已折叠工具调用详情	Tool details collapsed	已摺疊工具呼叫詳情
+tools_completed	已完成 %d 项检查	Checks completed: %d	已完成 %d 項檢查
+tools_partial	（%d 项部分完成）	 (%d partial)	（%d 項部分完成）
+tools_expand	(/verbose 展开)	(/verbose for details)	(/verbose 展開)
+effort_title	选择推理强度	Select Reasoning Effort	選擇推理強度
+effort_switched	推理强度已切换为: %s	Reasoning effort switched to: %s	推理強度已切換為: %s
+thinking_title	思考显示	Show Thinking	思考顯示
+thinking_switched_on	已开启思考显示。	Show Thinking is now on.	已開啟思考顯示。
+thinking_switched_off	已关闭思考显示。	Show Thinking is now off.	已關閉思考顯示。
+models_saved_default	已保存默认模型: %s	Saved default model: %s	已儲存預設模型: %s
+cmd_btw	提出临时旁路问题（不写入当前会话历史）	Ask a quick side question without altering session history	提出臨時旁路問題（不寫入目前工作階段歷史）
+cmd_rename	重命名当前会话	Rename the current session	重新命名目前工作階段
+cmd_handoff	总结当前会话并移交到新会话	Summarize current session into a fresh handoff session	總結目前工作階段並移交至新工作階段
+cmd_timeline	查看对话轮次与工具执行时间线	Inspect conversation turns and tool timeline	檢視對話輪次與工具執行時間軸
+cmd_context	查看当前上下文窗口占用详情	Inspect active context window breakdown	檢視目前上下文視窗佔用詳情
+cmd_usage	查看当前会话 Token 用量统计	Show session token usage summary	檢視目前工作階段 Token 用量統計
+cmd_add_dir	添加额外可读取的工作区目录	Add an extra readable directory to workspace scope	新增額外可讀取的工作區目錄
+cmd_boost	切换深度推理 Boost 模式	Toggle deep-thinking boost mode	切換深度推理 Boost 模式
+cmd_review	对工作区变更执行自动代码审查	Run an automated code review on workspace changes	對工作區變更執行自動程式碼審查
+usage_title	会话 Token 用量	Session Token Usage	工作階段 Token 用量
+context_title	上下文窗口明细	Context Window Breakdown	上下文視窗明細
+timeline_title	会话时间线	Session Timeline	工作階段時間軸
+handoff_title	会话交接	Session Handoff	工作階段交接
+rename_saved	已重命名会话为: %s	Renamed session to: %s	已將工作階段重新命名為: %s
+agent_switched	当前 Agent 已切换为: %s	Active agent switched to: %s	目前 Agent 已切換為: %s
+agent_reset	已重置为默认主 Agent。	Reset to default main agent.	已重設為預設主 Agent。
+boost_enabled	已开启 Boost 模式（高推理强度与更高步数预算）。	Boost mode enabled (high reasoning effort + deeper step budget).	已開啟 Boost 模式（高推理強度與更高步數預算）。
+boost_disabled	已关闭 Boost 模式（已恢复先前配置）。	Boost mode disabled (restored previous settings).	已關閉 Boost 模式（已恢復先前設定）。
+add_dir_added	已添加额外目录: %s	Added extra directory: %s	已新增額外目錄: %s

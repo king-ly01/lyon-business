@@ -220,29 +220,16 @@ func (t *Terminal) SelectOneWithAction(title string, items []SelectItem, allowFi
 	}
 	cols, rows := t.Size()
 	maxCols := cols - 1
-	if maxCols < 1 {
-		maxCols = 1
-	}
+	maxCols = max(maxCols, 1)
 	window := 10
 	if rows > 0 && rows-4 < window {
 		window = rows - 4
-		if window < 3 {
-			window = 3
-		}
+		window = max(window, 3)
 	}
 
 	for {
 		vi := visible()
-		if len(vi) == 0 {
-			sel = 0
-		} else {
-			if sel < 0 {
-				sel = 0
-			}
-			if sel >= len(vi) {
-				sel = len(vi) - 1
-			}
-		}
+		sel = max(0, min(sel, len(vi)-1))
 		lines := wrapText(title, maxCols)
 		if allowFilter {
 			lines = append(lines, truncateWidth("Filter: "+strings.ReplaceAll(string(filter), "\t", "    "), maxCols))
@@ -250,14 +237,8 @@ func (t *Terminal) SelectOneWithAction(title string, items []SelectItem, allowFi
 		if len(vi) == 0 {
 			lines = append(lines, truncateWidth("  (no matches)", maxCols))
 		} else {
-			start := 0
-			if sel >= window {
-				start = sel - window + 1
-			}
-			end := start + window
-			if end > len(vi) {
-				end = len(vi)
-			}
+			start := max(0, sel-window+1)
+			end := min(start+window, len(vi))
 			labelCol := selectLabelColumn(items, maxCols)
 			for i := start; i < end; i++ {
 				orig := vi[i]
@@ -323,9 +304,7 @@ func (t *Terminal) SelectOneWithAction(title string, items []SelectItem, allowFi
 		case KeyPageUp:
 			if len(vi) > 0 {
 				sel -= window
-				if sel < 0 {
-					sel = 0
-				}
+				sel = max(sel, 0)
 			}
 		case KeyPageDown:
 			if len(vi) > 0 {
@@ -438,9 +417,7 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 	}
 	cols, _ := t.Size()
 	maxCols := cols - 1
-	if maxCols < 1 {
-		maxCols = 1
-	}
+	maxCols = max(maxCols, 1)
 	finish := func(c int) (int, error) {
 		summary := truncateWidth(approvalSummary(c, toolName), maxCols)
 		if c == 2 {
@@ -521,9 +498,7 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 		lines = append(lines, t.colorize("33", capLine))
 		if d := strings.TrimSpace(detail); d != "" {
 			detailMax := maxCols - 2
-			if detailMax < 1 {
-				detailMax = 1
-			}
+			detailMax = max(detailMax, 1)
 			wrapped := wrapText(d, detailMax)
 			if !unsandboxed && !onceOnly && len(wrapped) > 3 {
 				wrapped = wrapped[:3]
@@ -665,9 +640,7 @@ func (t *Terminal) AskQuestionContext(ctx context.Context, req tools.QuestionReq
 	}
 	cols, rows := t.Size()
 	maxCols := cols - 1
-	if maxCols < 1 {
-		maxCols = 1
-	}
+	maxCols = max(maxCols, 1)
 	if !t.isInteractive() {
 		var b strings.Builder
 		for _, ql := range wrapText(req.Question, maxCols) {
@@ -752,12 +725,8 @@ func (t *Terminal) AskQuestionContext(ctx context.Context, req tools.QuestionReq
 		maxVisible := len(items)
 		if rows > 0 {
 			availRows := rows - 1 - len(lines)
-			if availRows < 3 {
-				availRows = 3
-			}
-			if maxVisible > availRows {
-				maxVisible = availRows
-			}
+			availRows = max(availRows, 3)
+			maxVisible = min(maxVisible, availRows)
 		}
 		start := 0
 		if cursor >= maxVisible {

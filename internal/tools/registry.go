@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/king-ly01/lyon-business/internal/model"
 	"github.com/king-ly01/lyon-business/internal/permissions"
@@ -193,19 +194,13 @@ func (r *Registry) CloneWithout(excluded ...string) *Registry {
 
 func (r *Registry) Names() []string {
 	names := make([]string, 0, len(r.tools))
-	for n := range r.tools {
-		names = append(names, n)
-	}
-	sort.Strings(names)
+	names = slices.AppendSeq(names, maps.Keys(r.tools))
+	slices.Sort(names)
 	return names
 }
 
 func (r *Registry) ToolDefs() []model.ToolDef {
-	names := make([]string, 0, len(r.tools))
-	for n := range r.tools {
-		names = append(names, n)
-	}
-	sort.Strings(names)
+	names := r.Names()
 	defs := make([]model.ToolDef, 0, len(names))
 	for _, n := range names {
 		t := r.tools[n]

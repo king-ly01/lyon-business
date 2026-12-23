@@ -1147,9 +1147,23 @@ func (u *usageCounter) from(raw any) {
 	}
 }
 
-func (u *usageCounter) merge(o usageCounter) {
-	if o.set {
-		*u = o
+func boolInt(set bool, n int) int {
+	if set {
+		return n
+	}
+	return 0
+}
+
+// normalizeUsage receives inclusive prompt tokens. Providers handle cache
+// accounting and authoritative wire totals before or after this step.
+func normalizeUsage(prompt, output, cached, reasoning int) Usage {
+	completion := output + reasoning
+	return Usage{
+		PromptTokens:     prompt,
+		CompletionTokens: completion,
+		CachedTokens:     cached,
+		ReasoningTokens:  reasoning,
+		TotalTokens:      prompt + completion,
 	}
 }
 

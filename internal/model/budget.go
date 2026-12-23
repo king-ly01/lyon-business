@@ -19,9 +19,7 @@ const outputReserve = 8192
 // the actual usage: a third of the body's bytes for the prompt, plus the
 // reserve for the reply.
 func EstimateTokens(bodyBytes int64) int {
-	if bodyBytes < 0 {
-		bodyBytes = 0
-	}
+	bodyBytes = max(bodyBytes, 0)
 	return int(bodyBytes)/3 + outputReserve
 }
 

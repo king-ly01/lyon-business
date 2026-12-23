@@ -301,35 +301,19 @@ type anthropicBlock struct {
 }
 
 type anthropicUsage struct {
-	input, creation, read, output usageCounter
+	input, output, read, write usageCounter
 }
 
 func (u *anthropicUsage) readFrom(raw any) {
 	m, _ := raw.(map[string]any)
-	if m == nil {
-		return
-	}
 	u.input.from(m["input_tokens"])
-	u.creation.from(m["cache_creation_input_tokens"])
+	u.write.from(m["cache_creation_input_tokens"])
 	u.read.from(m["cache_read_input_tokens"])
 	u.output.from(m["output_tokens"])
 }
 
 func (u *anthropicUsage) usage() Usage {
-	out := Usage{
-		PromptTokens:     boolInt(u.input.set, u.input.n) + boolInt(u.creation.set, u.creation.n) + boolInt(u.read.set, u.read.n),
-		CachedTokens:     boolInt(u.read.set, u.read.n),
-		CompletionTokens: boolInt(u.output.set, u.output.n),
-	}
-	out.TotalTokens = out.PromptTokens + out.CompletionTokens
-	return out
-}
-
-func boolInt(set bool, n int) int {
-	if set {
-		return n
-	}
-	return 0
+	return normalizeUsage(u.input.n+u.read.n+u.write.n, u.output.n, u.read.n, 0)
 }
 
 type anthropicDecoder struct {

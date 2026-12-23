@@ -394,9 +394,7 @@ func (d *ollamaDecoder) finish() (*ChatResponse, error) {
 // usage reports the server's own counters only; nothing is inferred from
 // timings, and cached and reasoning counts stay at zero on this wire.
 func (d *ollamaDecoder) usage() Usage {
-	out := Usage{PromptTokens: boolInt(d.prompt.set, d.prompt.n), CompletionTokens: boolInt(d.eval.set, d.eval.n)}
-	out.TotalTokens = out.PromptTokens + out.CompletionTokens
-	return out
+	return normalizeUsage(d.prompt.n, d.eval.n, 0, 0)
 }
 
 // decodeOllama reads newline-delimited JSON records: CRLF allowed, blank

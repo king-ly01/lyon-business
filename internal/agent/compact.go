@@ -108,9 +108,7 @@ func trimBytesHeadTail(s string, maxBytes int) string {
 	for {
 		headEnd := utf8PrefixBound(s, keepBudget/2)
 		tailStart := utf8SuffixBound(s, keepBudget-keepBudget/2)
-		if tailStart < headEnd {
-			tailStart = headEnd
-		}
+		tailStart = max(tailStart, headEnd)
 		kept := headEnd + (len(s) - tailStart)
 		marker := fmt.Sprintf("\n...[truncated %d bytes]...\n", len(s)-kept)
 		if kept+len(marker) <= maxBytes {
