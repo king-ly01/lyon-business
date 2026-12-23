@@ -22,6 +22,7 @@ var ErrHostLockHeld = errors.New("session host lock held by another live process
 type Descriptor struct {
 	SessionID string    `json:"session_id"`
 	PID       int       `json:"pid"`
+	Version   string    `json:"version,omitempty"`
 	Addr      string    `json:"addr"`
 	Token     string    `json:"token"`
 	StartedAt time.Time `json:"started_at"`

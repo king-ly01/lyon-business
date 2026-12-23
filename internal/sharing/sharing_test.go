@@ -744,3 +744,47 @@ func TestCumulativeUsageSyncAndTakeover(t *testing.T) {
 		t.Fatalf("override turn_done = %+v client=%+v, want %+v", doneOverride, accClient.TotalUsage(), override)
 	}
 }
+
+func TestHostVersionAndPIDPropagation(t *testing.T) {
+	ctx := setup(t)
+	link, err := AcquireOrAttach(ctx, "ver-session", time.Second, func() (*Host, error) {
+		return NewHost(HostConfig{SessionID: "ver-session", Version: "0.16.2"})
+	})
+	if err != nil || link.Mode != ModeHost || link.Host == nil {
+		t.Fatalf("acquire host: link=%+v err=%v", link, err)
+	}
+	defer link.Host.Close()
+	if link.Descriptor.Version != "0.16.2" || link.Descriptor.PID != os.Getpid() {
+		t.Fatalf("host descriptor = %+v", link.Descriptor)
+	}
+
+	peer, err := AcquireOrAttach(ctx, "ver-session", time.Second, func() (*Host, error) {
+		t.Fatal("peer should attach instead of creating a host")
+		return nil, nil
+	})
+	if err != nil || peer.Mode != ModeClient || peer.Client == nil {
+		t.Fatalf("attach peer: link=%+v err=%v", peer, err)
+	}
+	if peer.Client.HostVersion() != "0.16.2" || peer.Client.HostPID() != os.Getpid() {
+		t.Fatalf("peer host info = (%q, %d), want (%q, %d)", peer.Client.HostVersion(), peer.Client.HostPID(), "0.16.2", os.Getpid())
+	}
+
+	// Legacy host omitting version keeps HostVersion empty while still reporting HostPID.
+	legacy, err := AcquireOrAttach(ctx, "legacy-session", time.Second, func() (*Host, error) {
+		return NewHost(HostConfig{SessionID: "legacy-session"})
+	})
+	if err != nil || legacy.Mode != ModeHost || legacy.Host == nil {
+		t.Fatalf("acquire legacy host: link=%+v err=%v", legacy, err)
+	}
+	defer legacy.Host.Close()
+	legacyPeer, err := AcquireOrAttach(ctx, "legacy-session", time.Second, func() (*Host, error) {
+		t.Fatal("legacy peer should attach")
+		return nil, nil
+	})
+	if err != nil || legacyPeer.Mode != ModeClient || legacyPeer.Client == nil {
+		t.Fatalf("attach legacy peer: link=%+v err=%v", legacyPeer, err)
+	}
+	if legacyPeer.Client.HostVersion() != "" || legacyPeer.Client.HostPID() != os.Getpid() {
+		t.Fatalf("legacy peer host info = (%q, %d), want (%q, %d)", legacyPeer.Client.HostVersion(), legacyPeer.Client.HostPID(), "", os.Getpid())
+	}
+}

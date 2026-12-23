@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
-const Version = "0.16.1"
+const Version = "0.16.2"
 
 var newModelClient = model.NewClient
 

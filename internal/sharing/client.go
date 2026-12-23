@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 
 	"github.com/king-ly01/lyon-business/internal/model"
@@ -17,17 +18,50 @@ import (
 )
 
 type AttachClient struct {
-	ActorID    string
-	desc       Descriptor
-	mu         sync.Mutex
-	totalUsage model.Usage
+	ActorID     string
+	desc        Descriptor
+	mu          sync.Mutex
+	totalUsage  model.Usage
+	hostVersion string
+	hostPID     int
 }
 
 func NewAttachClient(desc Descriptor) *AttachClient {
-	return &AttachClient{ActorID: rand.Text(), desc: desc}
+	return &AttachClient{
+		ActorID:     rand.Text(),
+		desc:        desc,
+		hostVersion: strings.TrimSpace(desc.Version),
+		hostPID:     desc.PID,
+	}
 }
 
 func (c *AttachClient) Descriptor() Descriptor { return c.desc }
+
+func (c *AttachClient) setHostInfo(version string, pid int) {
+	c.mu.Lock()
+	if v := strings.TrimSpace(version); v != "" {
+		c.hostVersion = v
+	}
+	if pid > 0 {
+		c.hostPID = pid
+	}
+	c.mu.Unlock()
+}
+
+// HostVersion returns the version reported by the live sharing host, or empty
+// if the host predates version reporting.
+func (c *AttachClient) HostVersion() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hostVersion
+}
+
+// HostPID returns the PID reported by the live sharing host.
+func (c *AttachClient) HostPID() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.hostPID
+}
 
 func (c *AttachClient) setTotalUsage(u model.Usage) {
 	c.mu.Lock()
@@ -98,6 +132,7 @@ func (c *AttachClient) State(ctx context.Context) (*StateSnapshot, error) {
 	if err := json.NewDecoder(body).Decode(&s); err != nil {
 		return nil, err
 	}
+	c.setHostInfo(s.HostVersion, s.HostPID)
 	if s.TotalUsage != nil {
 		c.setTotalUsage(*s.TotalUsage)
 	}

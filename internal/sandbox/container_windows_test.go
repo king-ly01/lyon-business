@@ -432,7 +432,13 @@ func TestPinDirectoryRefusesALink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Rename(dir, dir+"-moved"); err == nil {
+		_ = os.Rename(dir+"-moved", dir)
+		windows.CloseHandle(h)
+		t.Fatal("a pinned directory was renamed")
+	}
 	if err := os.Remove(dir); err == nil {
+		windows.CloseHandle(h)
 		t.Fatal("a pinned directory was removed")
 	}
 	windows.CloseHandle(h)

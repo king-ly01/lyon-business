@@ -50,8 +50,11 @@ func AcquireOrAttach(ctx context.Context, sessionID string, probeTimeout time.Du
 				return ErrHostLockHeld
 			}
 			client := NewAttachClient(d)
-			if snap != nil && snap.TotalUsage != nil {
-				client.setTotalUsage(*snap.TotalUsage)
+			if snap != nil {
+				client.setHostInfo(snap.HostVersion, snap.HostPID)
+				if snap.TotalUsage != nil {
+					client.setTotalUsage(*snap.TotalUsage)
+				}
 			}
 			link = Link{Mode: ModeClient, Client: client, Descriptor: d}
 			return nil

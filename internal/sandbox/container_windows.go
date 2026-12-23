@@ -668,7 +668,7 @@ func setWorkspaceAccess(path string, sid *windows.SID, mode windows.ACCESS_MODE)
 	const flags = windows.DACL_SECURITY_INFORMATION | windows.UNPROTECTED_DACL_SECURITY_INFORMATION
 	var walk func(path string) error
 	walk = func(path string) error {
-		h, info, err := openPinned(path, windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES)
+		h, info, err := openPinned(path, windows.FILE_READ_DATA|windows.READ_CONTROL|windows.WRITE_DAC|windows.FILE_READ_ATTRIBUTES)
 		if err != nil {
 			return fmt.Errorf("open workspace entry %s: %w", path, err)
 		}
@@ -773,8 +773,16 @@ func pinAncestors(path string) (release func(), err error) {
 // delete sharing: while the handle is open nothing can rename, remove or replace
 // the entry, so every later open of the path is this directory. The caller closes
 // the handle.
+//
+// NTFS only enforces dwShareMode (blocking DELETE/rename/remove) when DesiredAccess
+// requests data or execute/traverse access (FILE_LIST_DIRECTORY or FILE_TRAVERSE);
+// metadata-only handles (FILE_READ_ATTRIBUTES alone) are ignored by IoSetShareAccess
+// on modern Windows, allowing a leaf directory to be renamed or unlinked while open.
 func pinDirectory(path string) (windows.Handle, error) {
-	h, info, err := openPinned(path, windows.FILE_READ_ATTRIBUTES)
+	h, info, err := openPinned(path, windows.FILE_LIST_DIRECTORY|windows.FILE_READ_ATTRIBUTES)
+	if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+		h, info, err = openPinned(path, windows.FILE_TRAVERSE|windows.FILE_READ_ATTRIBUTES)
+	}
 	if err != nil {
 		return 0, fmt.Errorf("open %s: %w", path, err)
 	}

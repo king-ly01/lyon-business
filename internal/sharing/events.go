@@ -49,6 +49,7 @@ type PendingQuestion struct {
 type StateSnapshot struct {
 	SessionID       string           `json:"session_id"`
 	HostPID         int              `json:"host_pid"`
+	HostVersion     string           `json:"host_version,omitempty"`
 	Busy            bool             `json:"busy"`
 	PendingApproval *PendingApproval `json:"pending_approval,omitempty"`
 	PendingQuestion *PendingQuestion `json:"pending_question,omitempty"`

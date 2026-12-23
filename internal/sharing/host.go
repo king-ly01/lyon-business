@@ -34,6 +34,7 @@ type TurnRequest struct {
 
 type HostConfig struct {
 	SessionID    string
+	Version      string
 	OnTurn       func(ctx context.Context, req TurnRequest)
 	OnCancel     func()
 	OnCompact    func(ctx context.Context, actor string) (before, after int, err error)
@@ -73,10 +74,11 @@ func NewHost(cfg HostConfig) (*Host, error) {
 	if err != nil {
 		return nil, err
 	}
+	ver := strings.TrimSpace(cfg.Version)
 	ctx, cancel := context.WithCancel(context.Background())
 	h := &Host{cfg: cfg, ctx: ctx, cancel: cancel,
-		desc:  Descriptor{SessionID: cfg.SessionID, PID: os.Getpid(), Addr: ln.Addr().String(), Token: hex.EncodeToString(key[:]), StartedAt: time.Now().UTC()},
-		state: StateSnapshot{SessionID: cfg.SessionID, HostPID: os.Getpid()},
+		desc:  Descriptor{SessionID: cfg.SessionID, PID: os.Getpid(), Version: ver, Addr: ln.Addr().String(), Token: hex.EncodeToString(key[:]), StartedAt: time.Now().UTC()},
+		state: StateSnapshot{SessionID: cfg.SessionID, HostPID: os.Getpid(), HostVersion: ver},
 		queue: make(chan TurnRequest, 16), subs: make(map[chan []byte]struct{}), pending: make(map[string]*pending),
 		workDone: make(chan struct{})}
 	mux := http.NewServeMux()
