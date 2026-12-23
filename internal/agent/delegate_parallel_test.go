@@ -19,13 +19,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/skills"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/skills"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 type slowReadTestTool struct {
@@ -101,7 +101,7 @@ func worktreeTempEntries(t *testing.T) map[string]bool {
 	}
 	out := make(map[string]bool)
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), "lyonex-wt-") {
+		if strings.HasPrefix(entry.Name(), "lyon-business-wt-") {
 			out[entry.Name()] = true
 		}
 	}
@@ -307,7 +307,7 @@ func TestTurnSessionCacheKey(t *testing.T) {
 	if err := json.Unmarshal(fs.requestBody(0), &body); err != nil {
 		t.Fatal(err)
 	}
-	if got := body["prompt_cache_key"]; got != "lyonex:"+e.cacheScope() || !strings.HasPrefix(e.cacheScope(), "ws:") {
+	if got := body["prompt_cache_key"]; got != "lyon-business:"+e.cacheScope() || !strings.HasPrefix(e.cacheScope(), "ws:") {
 		t.Fatalf("prompt_cache_key = %v", got)
 	}
 }
@@ -676,7 +676,7 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 
 		wtDir := worktreeFieldValue(toolMsg.Content, "Worktree:")
 		branch := worktreeFieldValue(toolMsg.Content, "Branch:")
-		if wtDir == "" || !strings.HasPrefix(branch, "lyonex-wt-") {
+		if wtDir == "" || !strings.HasPrefix(branch, "lyon-business-wt-") {
 			t.Fatalf("invalid preserved metadata: wtDir=%q branch=%q", wtDir, branch)
 		}
 
@@ -685,8 +685,8 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 			t.Errorf("preserved worktree feature.txt = %q, err=%v; want feature-body-marker", string(data), err)
 		}
 		commitMsg := runGitTest(t, "-C", ws, "log", "-1", "--pretty=%s", branch)
-		if commitMsg != "lyonex worktree changes" {
-			t.Errorf("branch %s top commit = %q, want %q", branch, commitMsg, "lyonex worktree changes")
+		if commitMsg != "lyon-business worktree changes" {
+			t.Errorf("branch %s top commit = %q, want %q", branch, commitMsg, "lyon-business worktree changes")
 		}
 		if committed, err := exec.Command("git", "-C", ws, "show", branch+":feature.txt").Output(); err != nil || string(committed) != "feature-body-marker" {
 			t.Errorf("branch %s feature.txt = %q, err=%v", branch, string(committed), err)
@@ -753,7 +753,7 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 		if count != 1 {
 			t.Errorf("git worktree list has %d worktrees, want 1:\n%s", count, worktreeList)
 		}
-		if branches := runGitTest(t, "-C", ws, "branch", "--list", "lyonex-wt-*"); branches != "" {
+		if branches := runGitTest(t, "-C", ws, "branch", "--list", "lyon-business-wt-*"); branches != "" {
 			t.Errorf("temporary worktree branches not deleted: %q", branches)
 		}
 		for entry := range worktreeTempEntries(t) {
@@ -817,7 +817,7 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 
 		wtDir := worktreeFieldValue(toolMsg.Content, "Worktree:")
 		branch := worktreeFieldValue(toolMsg.Content, "Branch:")
-		if wtDir == "" || !strings.HasPrefix(branch, "lyonex-wt-") {
+		if wtDir == "" || !strings.HasPrefix(branch, "lyon-business-wt-") {
 			t.Fatalf("invalid preserved metadata after cancel: wtDir=%q branch=%q\n%s", wtDir, branch, toolMsg.Content)
 		}
 		data, readErr := os.ReadFile(filepath.Join(wtDir, "partial.txt"))
@@ -888,7 +888,7 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 		if count != 1 {
 			t.Errorf("git worktree list has %d worktrees after clean cancel, want 1:\n%s", count, worktreeList)
 		}
-		if branches := runGitTest(t, "-C", ws, "branch", "--list", "lyonex-wt-*"); branches != "" {
+		if branches := runGitTest(t, "-C", ws, "branch", "--list", "lyon-business-wt-*"); branches != "" {
 			t.Errorf("clean canceled worktree branches not deleted: %q", branches)
 		}
 		for entry := range worktreeTempEntries(t) {
@@ -952,7 +952,7 @@ func TestEngineDelegateWorktreeMode(t *testing.T) {
 
 		wtDir := worktreeFieldValue(toolMsg.Content, "Worktree:")
 		branch := worktreeFieldValue(toolMsg.Content, "Branch:")
-		if wtDir == "" || !strings.HasPrefix(branch, "lyonex-wt-") {
+		if wtDir == "" || !strings.HasPrefix(branch, "lyon-business-wt-") {
 			t.Fatalf("invalid preserved metadata: wtDir=%q branch=%q", wtDir, branch)
 		}
 		data, readErr := os.ReadFile(filepath.Join(wtDir, "saved.txt"))
@@ -1378,7 +1378,7 @@ const policyDenial = "Tool execution denied by permission policy."
 
 func writeGlobalPolicy(t *testing.T, body string) {
 	t.Helper()
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "permissions.json")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "permissions.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1963,7 +1963,7 @@ func TestConcurrentDelegateWaves(t *testing.T) {
 			msg := findToolMessage(t, e, id)
 			wtDir := worktreeFieldValue(msg.Content, "Worktree:")
 			branch := worktreeFieldValue(msg.Content, "Branch:")
-			if wtDir == "" || !strings.HasPrefix(branch, "lyonex-wt-") {
+			if wtDir == "" || !strings.HasPrefix(branch, "lyon-business-wt-") {
 				t.Fatalf("%s missing preserved metadata:\n%s", id, msg.Content)
 			}
 			branches[branch] = true
@@ -2370,9 +2370,9 @@ func TestDelegateBatchTasks(t *testing.T) {
 		if runGitTest(t, "-C", wt, "rev-parse", "HEAD") != runGitTest(t, "-C", ws, "rev-parse", "HEAD") || strings.TrimSpace(runGitTest(t, "-C", wt, "status", "--porcelain")) != "?? salvaged.txt" {
 			t.Fatal("failed worktree was staged or committed")
 		}
-		branches := runGitTest(t, "-C", ws, "branch", "--list", "lyonex-wt-*")
+		branches := runGitTest(t, "-C", ws, "branch", "--list", "lyon-business-wt-*")
 		if strings.TrimSpace(branches) == "" {
-			t.Errorf("expected preserved lyonex-wt-* branch after non-cancel error")
+			t.Errorf("expected preserved lyon-business-wt-* branch after non-cancel error")
 		}
 	})
 
@@ -2547,7 +2547,7 @@ func (corruptWorktreeGitTool) Execute(_ context.Context, _ json.RawMessage, env 
 	if err := os.WriteFile(filepath.Join(env.Workspace, "saved.txt"), []byte("wip-data"), 0o644); err != nil {
 		return "", err
 	}
-	if err := os.WriteFile(filepath.Join(env.Workspace, ".git"), []byte("gitdir: /nonexistent-lyonex-gitdir\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(env.Workspace, ".git"), []byte("gitdir: /nonexistent-lyon-business-gitdir\n"), 0o644); err != nil {
 		return "", err
 	}
 	return "corrupted", nil

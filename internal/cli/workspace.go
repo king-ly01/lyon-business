@@ -9,11 +9,11 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 func (a *app) cmdMemory(cmd, arg string) error {
@@ -147,7 +147,7 @@ func (a *app) cmdFork(title string) error {
 	a.clearScreen()
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_forked", meta.ID))
 	color := a.term != nil && a.term.Color()
-	renderSessionReplay(a.stdout, a.lang, msgs, color)
+	renderSessionReplay(a.stdout, a.lang, msgs, color, a)
 	a.joinSessionSharing()
 	return nil
 }
@@ -211,7 +211,7 @@ func (a *app) cmdPin(item string, remove bool) error {
 
 func (a *app) cmdExport(target string) error {
 	if target == "" {
-		target = "lyonex-session-" + a.engine.SessionID + ".md"
+		target = "lyon-business-session-" + a.engine.SessionID + ".md"
 	}
 	if filepath.IsAbs(target) {
 		return errors.New("use a workspace-relative path")
@@ -221,7 +221,7 @@ func (a *app) cmdExport(target string) error {
 		return err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "# Lyonex session %s\n\nModel: %s\n", a.engine.SessionID, a.engine.CurrentModel())
+	fmt.Fprintf(&b, "# Lyon Business session %s\n\nModel: %s\n", a.engine.SessionID, a.engine.CurrentModel())
 	for _, m := range a.engine.Messages {
 		fmt.Fprintf(&b, "\n## %s", m.Role)
 		if m.Name != "" {

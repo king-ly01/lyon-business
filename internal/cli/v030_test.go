@@ -25,20 +25,20 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 func TestV030WorkspaceTrustE2E(t *testing.T) {
 	ws, cfgDir, _ := e2eSetupEnv(t, "en")
-	if _, err := os.Stat(filepath.Join(cfgDir, "lyonex", "trusted.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(filepath.Join(cfgDir, "lyon-business", "trusted.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("trusted.json exists before any trust action: %v", err)
 	}
 	canonical, err := filepath.EvalSymlinks(ws)
@@ -108,7 +108,7 @@ func TestV030WorkspaceTrustE2E(t *testing.T) {
 
 func TestV030WorkspacePolicyE2E(t *testing.T) {
 	ws, cfg, _ := setupEnv(t, "en")
-	project := filepath.Join(ws, ".lyonex", "permissions.json")
+	project := filepath.Join(ws, ".lyon-business", "permissions.json")
 	writeConfigFile(t, project, `{"mode":"auto","sandbox":"off","rules":{"read":"ask","write":"allow","shell":"allow"}}`)
 	status := func(script string, want ...string) {
 		t.Helper()
@@ -119,7 +119,7 @@ func TestV030WorkspacePolicyE2E(t *testing.T) {
 		}
 	}
 	status("/status\r", "Trust: untrusted", "Mode: auto", "Sandbox: workspace-write", "Permissions: read=ask write=ask shell=ask")
-	writeConfigFile(t, filepath.Join(cfg, "lyonex", "permissions.json"), `{"sandbox":"read-only","rules":{"shell":"deny"}}`)
+	writeConfigFile(t, filepath.Join(cfg, "lyon-business", "permissions.json"), `{"sandbox":"read-only","rules":{"shell":"deny"}}`)
 	status("/status\r/trust allow\r/status\r/trust revoke\r/status\r",
 		"Trust: untrusted", "Sandbox: read-only", "Permissions: read=ask write=deny shell=deny",
 		"Trust: trusted", "Sandbox: read-only", "Permissions: read=ask write=deny shell=deny",
@@ -179,12 +179,12 @@ func TestV030CLISandboxRefusesWithoutLandlock(t *testing.T) {
 
 func TestV030LiveWALE2E(t *testing.T) {
 	ws, cfg, data := setupEnv(t, "en")
-	dir := filepath.Join(data, "lyonex", "sessions")
+	dir := filepath.Join(data, "lyon-business", "sessions")
 	id := v030CleanSession(t, dir, ws)
 	wal := filepath.Join(dir, id+".wal.jsonl")
 	snapshot := filepath.Join(ws, "snapshot")
 	t.Setenv("TEST_WAL", wal)
-	writeConfigFile(t, filepath.Join(cfg, "lyonex", "hooks.json"),
+	writeConfigFile(t, filepath.Join(cfg, "lyon-business", "hooks.json"),
 		`{"pre_tool":[{"matcher":"list_dir","command":"cat \"$TEST_WAL\" > snapshot"}]}`)
 	srv := newCLIChatServer(t,
 		sseHandler("", "", []model.ToolCall{toolCall("live", "list_dir", `{"path":"."}`)}),
@@ -265,11 +265,11 @@ func TestV030CDHooksWorkspaceSyncE2E(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "hooks.log")
 	globalScript := v030WriteHookScript(t, "global", logPath)
 	projectScript := v030WriteHookScript(t, "project", logPath)
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "hooks.json"),
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "hooks.json"),
 		fmt.Sprintf(`{"pre_tool":[{"matcher":"list_dir","command":%q}]}`, globalScript))
-	writeConfigFile(t, filepath.Join(ws1, ".lyonex", "hooks.json"),
+	writeConfigFile(t, filepath.Join(ws1, ".lyon-business", "hooks.json"),
 		fmt.Sprintf(`{"pre_tool":[{"matcher":"write_file","command":%q}]}`, projectScript))
-	writeConfigFile(t, filepath.Join(ws2, ".lyonex", "hooks.json"), `{not json`)
+	writeConfigFile(t, filepath.Join(ws2, ".lyon-business", "hooks.json"), `{not json`)
 
 	handlers := make([]http.HandlerFunc, 0, 11)
 	for i := 1; i <= 3; i++ {
@@ -310,7 +310,7 @@ func TestV030CDHooksWorkspaceSyncE2E(t *testing.T) {
 	if strings.Contains(out, "[project]") {
 		t.Errorf("stale project hook still listed after /cd:\n%s", out)
 	}
-	if !strings.Contains(stderr, "warning: parse "+filepath.Join(ws2, ".lyonex", "hooks.json")) {
+	if !strings.Contains(stderr, "warning: parse "+filepath.Join(ws2, ".lyon-business", "hooks.json")) {
 		t.Errorf("stderr missing /cd hooks warning:\n%s", stderr)
 	}
 	if strings.Count(stderr, "warning: parse ") != 1 || strings.Contains(stderr, "warning: load hooks") {
@@ -331,7 +331,7 @@ func TestV030CDHooksWorkspaceSyncE2E(t *testing.T) {
 	if out != "started\n" {
 		t.Errorf("headless stdout = %q, want %q", out, "started\n")
 	}
-	if !strings.Contains(stderr, "warning: load hooks: parse "+filepath.Join(ws2, ".lyonex", "hooks.json")) || strings.Count(stderr, "warning: load hooks") != 1 {
+	if !strings.Contains(stderr, "warning: load hooks: parse "+filepath.Join(ws2, ".lyon-business", "hooks.json")) || strings.Count(stderr, "warning: load hooks") != 1 {
 		t.Errorf("stderr = %q, want exactly one startup hooks warning", stderr)
 	}
 	wantLog += "global pwd=" + ws2 + " ws=" + ws2 + "\n"
@@ -342,7 +342,7 @@ func TestV030CDHooksWorkspaceSyncE2E(t *testing.T) {
 
 func TestV030AutoCompactTokenBudgetAndFallbackE2E(t *testing.T) {
 	ws, _, data := setupEnv(t, "en")
-	dir := filepath.Join(data, "lyonex", "sessions")
+	dir := filepath.Join(data, "lyon-business", "sessions")
 	id := v030CleanSession(t, dir, ws)
 	read := func(name string, size int) http.HandlerFunc {
 		text := name + "-head" + strings.Repeat("界", size) + name + "-tail"
@@ -487,7 +487,7 @@ func TestV030MCPHTTPImagesE2E(t *testing.T) {
 		fmt.Fprintf(w, "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":%s}\n\n", req.ID, result)
 	}))
 	t.Cleanup(mcpSrv.Close)
-	const bearerEnv = "LYONEX_V030_MCP_BEARER"
+	const bearerEnv = "LYON_BUSINESS_V030_MCP_BEARER"
 	t.Setenv(bearerEnv, bearer)
 	endpoint, err := url.Parse(mcpSrv.URL + "/mcp")
 	if err != nil {
@@ -497,7 +497,7 @@ func TestV030MCPHTTPImagesE2E(t *testing.T) {
 	if err := permissions.TrustWorkspace(ws); err != nil {
 		t.Fatal(err)
 	}
-	writeConfigFile(t, filepath.Join(ws, ".lyonex", "mcp.json"), fmt.Sprintf(
+	writeConfigFile(t, filepath.Join(ws, ".lyon-business", "mcp.json"), fmt.Sprintf(
 		`{"mcpServers":{"vision":{"url":%q,"bearer_env":%q,"headers":{%q:%q}}}}`,
 		endpoint.String(), bearerEnv, "X-Test", header))
 
@@ -512,7 +512,7 @@ func TestV030MCPHTTPImagesE2E(t *testing.T) {
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws},
 		"take snapshot\r\r/mcps\r\r/status\r/exit\r")
 	assertNoForbiddenCLI(t, out)
-	files, err := filepath.Glob(filepath.Join(dataDir, "lyonex", "sessions", "*.jsonl"))
+	files, err := filepath.Glob(filepath.Join(dataDir, "lyon-business", "sessions", "*.jsonl"))
 	if err != nil || len(files) == 0 {
 		t.Fatalf("session files: %v, %v", files, err)
 	}
@@ -753,7 +753,7 @@ type v030RecoveryScenario struct {
 func v030CheckRecovery(t *testing.T, sc v030RecoveryScenario) {
 	t.Helper()
 	ws, _, dataDir := e2eSetupEnv(t, "en")
-	fx := v030Fixture{ws: ws, sessionsDir: filepath.Join(dataDir, "lyonex", "sessions")}
+	fx := v030Fixture{ws: ws, sessionsDir: filepath.Join(dataDir, "lyon-business", "sessions")}
 	fx.controlID = v030CleanSession(t, fx.sessionsDir, fx.ws)
 	fx.crashedID, fx.walPath = v030CrashedSession(t, fx.sessionsDir, fx.ws)
 	stat := make(chan error, 1)
@@ -842,7 +842,7 @@ func v030InOrder(out string, wants ...string) bool {
 
 func v030TrustedWorkspaces(t *testing.T, cfgDir string) []string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(cfgDir, "lyonex", "trusted.json"))
+	data, err := os.ReadFile(filepath.Join(cfgDir, "lyon-business", "trusted.json"))
 	if err != nil {
 		t.Fatalf("read trusted.json: %v", err)
 	}
@@ -953,7 +953,7 @@ func v030FindMessage(body map[string]any, role string, contains ...string) (stri
 func v030WriteHookScript(t *testing.T, label, logPath string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), label+".sh")
-	script := fmt.Sprintf("#!/bin/sh\necho \"%s pwd=$PWD ws=$LYONEX_WORKSPACE\" >> '%s'\n", label, logPath)
+	script := fmt.Sprintf("#!/bin/sh\necho \"%s pwd=$PWD ws=$LYON_BUSINESS_WORKSPACE\" >> '%s'\n", label, logPath)
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatalf("write hook script: %v", err)
 	}
@@ -1046,7 +1046,7 @@ func TestV030LandlockFailClosedE2E(t *testing.T) {
 
 func TestV030BackgroundTaskCapE2E(t *testing.T) {
 	ws, _, _ := e2eSetupEnv(t, "en")
-	const marker = "lyonex-v030-cap"
+	const marker = "lyon-business-v030-cap"
 	command := "sleep 300.1234 # " + marker
 	args := fmt.Sprintf(`{"command":%q}`, command)
 	limit := tools.MaxBackgroundTasks
@@ -1285,7 +1285,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const bearerEnv = "LYONEX_V030_REMOTE_BEARER"
+	const bearerEnv = "LYON_BUSINESS_V030_REMOTE_BEARER"
 	token, session := "v030-bearer-"+rand.Text(), rand.Text()
 	t.Setenv(bearerEnv, token)
 	var mu sync.Mutex
@@ -1354,11 +1354,11 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 		}
 	}))
 	t.Cleanup(mcpSrv.Close)
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "permissions.json"), `{"rules":{"mcp":"allow"}}`)
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "permissions.json"), `{"rules":{"mcp":"allow"}}`)
 	if err := permissions.TrustWorkspace(ws); err != nil {
 		t.Fatal(err)
 	}
-	writeConfigFile(t, filepath.Join(ws, ".lyonex", "mcp.json"), fmt.Sprintf(
+	writeConfigFile(t, filepath.Join(ws, ".lyon-business", "mcp.json"), fmt.Sprintf(
 		`{"mcpServers":{"remote":{"url":%q,"bearer_env":%q,"headers":{"X-Client":"v030"}}}}`, mcpSrv.URL+"/mcp", bearerEnv))
 
 	srv := newCLIChatServer(t,
@@ -1386,7 +1386,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyonex", "version": "0.15.3"},
+		"clientInfo": map[string]any{"name": "lyon-business", "version": "0.16.0"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{
@@ -1587,7 +1587,7 @@ func TestLocalUnavailableSessionApproval(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the turn to finish", func() bool {
-		return strings.Count(out.String(), "lyonex> ") >= 2 && strings.Contains(out.String(), "done")
+		return strings.Count(out.String(), "lyon-business> ") >= 2 && strings.Contains(out.String(), "done")
 	})
 	if _, err := io.WriteString(pw, "/exit\r"); err != nil {
 		t.Fatal(err)

@@ -11,14 +11,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 // scriptedChatServer answers chat completions one request at a time: each
@@ -112,7 +112,7 @@ func (s *scriptedChatServer) letGo() {
 func TestBusyModelSwitchAppliesToNextMessageOnly(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
 	t.Setenv("LYONEX_NO_BG_REFRESH", "1")
-	t.Setenv("LYONEX_TEST_API_KEY", "key-a")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "key-a")
 	t.Setenv("LYONEX_OTHER_API_KEY", "key-b")
 
 	// Steps 0 and 2 ask for a tool so the turn goes on to a second request.
@@ -128,7 +128,7 @@ func TestBusyModelSwitchAppliesToNextMessageOnly(t *testing.T) {
 		return "done other\n", nil
 	})
 	pf := &config.ProfilesFile{Active: "test", Profiles: []config.Profile{
-		{Name: "test", Provider: "custom", BaseURL: srvA.URL(), Model: "old", API: "chat", APIKeyEnv: "LYONEX_TEST_API_KEY"},
+		{Name: "test", Provider: "custom", BaseURL: srvA.URL(), Model: "old", API: "chat", APIKeyEnv: "LYON_BUSINESS_TEST_API_KEY"},
 		{Name: "other", Provider: "custom", BaseURL: srvB.URL(), Model: "alpha", API: "chat", APIKeyEnv: "LYONEX_OTHER_API_KEY"},
 		{Name: "nokey", Provider: "custom", BaseURL: srvB.URL(), Model: "x", API: "chat", APIKeyEnv: "LYONEX_MISSING_KEY"},
 	}}

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 func TestModelRouteAccountIsolationAndRefresh(t *testing.T) {
@@ -29,8 +29,8 @@ func TestModelRouteAccountIsolationAndRefresh(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	a := v040Profile("a", srv.URL, "a-default", "LYONEX_TEST_API_KEY")
-	b := v040Profile("b", srv.URL, "b-default", "LYONEX_TEST_API_KEY_B")
+	a := v040Profile("a", srv.URL, "a-default", "LYON_BUSINESS_TEST_API_KEY")
+	b := v040Profile("b", srv.URL, "b-default", "LYON_BUSINESS_TEST_API_KEY_B")
 	vendor := v040Profile("vendor", srv.URL+"/vendor", "id", "")
 	v040SaveProfiles(t, "vendor", vendor, a, b)
 	if _, err := config.ReplaceModels(a.ModelScope(), "custom", "a", []config.CachedModelInfo{{ID: "retired"}}, false); err != nil {

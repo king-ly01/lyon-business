@@ -17,8 +17,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 func isolateToolDirs(t *testing.T) {
@@ -754,7 +754,7 @@ func TestReadFileGlobalSkillAllowlist(t *testing.T) {
 		return strings.ReplaceAll(strings.ReplaceAll(path, home, homeLink), xdg, xdgLink)
 	}
 	for i, dir := range []string{
-		filepath.Join(xdg, "lyonex", "skills"),
+		filepath.Join(xdg, "lyon-business", "skills"),
 		filepath.Join(home, ".agents", "skills"),
 		filepath.Join(home, ".codex", "skills"),
 		filepath.Join(home, ".claude", "skills"),
@@ -881,7 +881,7 @@ func TestLoadSkillToolCompatGlobalSkills(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
 	global := map[string]string{
-		"config-skill": skillFixture(t, filepath.Join(xdg, "lyonex", "skills"), "config-skill", "body"),
+		"config-skill": skillFixture(t, filepath.Join(xdg, "lyon-business", "skills"), "config-skill", "body"),
 		"agents-skill": skillFixture(t, filepath.Join(home, ".agents", "skills"), "agents-skill", "body"),
 		"codex-skill":  skillFixture(t, filepath.Join(home, ".codex", "skills"), "codex-skill", "body"),
 		"claude-skill": skillFixture(t, filepath.Join(home, ".claude", "skills"), "claude-skill", "body"),
@@ -905,7 +905,7 @@ func TestLoadSkillToolCompatGlobalSkills(t *testing.T) {
 	// Same names in the workspace win over the global copies, project scope first.
 	env.Workspace = ws
 	project := map[string]string{
-		"codex-skill":  skillFixture(t, filepath.Join(ws, ".lyonex", "skills"), "codex-skill", "project body"),
+		"codex-skill":  skillFixture(t, filepath.Join(ws, ".lyon-business", "skills"), "codex-skill", "project body"),
 		"claude-skill": skillFixture(t, filepath.Join(ws, ".agents", "skills"), "claude-skill", "project body"),
 	}
 	for name, path := range project {
@@ -1668,7 +1668,7 @@ func TestWebFetchTool(t *testing.T) {
 <script type="text/javascript">console.log("secret_script");</script>
 </head>
 <body>
-<h1>Hello Lyonex</h1>
+<h1>Hello Lyon Business</h1>
 <noscript>js disabled text</noscript>
 <p>Welcome &amp; enjoy &lt;testing&gt;.</p>
 <script>alert("xss")</script>
@@ -1694,7 +1694,7 @@ func TestWebFetchTool(t *testing.T) {
 	if err != nil {
 		t.Fatalf("WebFetchTool fetch HTML: %v", err)
 	}
-	if !strings.Contains(text, "Test Page") || !strings.Contains(text, "Hello Lyonex") || !strings.Contains(text, "Welcome & enjoy <testing>.") {
+	if !strings.Contains(text, "Test Page") || !strings.Contains(text, "Hello Lyon Business") || !strings.Contains(text, "Welcome & enjoy <testing>.") {
 		t.Errorf("missing expected extracted text:\n%s", text)
 	}
 	for _, forbidden := range []string{"secret_script", "color: red", "alert", "js disabled text", "<script", "<style", "<h1>"} {

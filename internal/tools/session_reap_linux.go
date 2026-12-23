@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 	"golang.org/x/sys/unix"
 )
 
@@ -20,7 +20,7 @@ const (
 	sessionDirFlags     = unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 )
 
-var sessionName = regexp.MustCompile(`^lyonex-session-[0-9]{1,10}$`)
+var sessionName = regexp.MustCompile(`^lyon-business-session-[0-9]{1,10}$`)
 
 // Birth time distinguishes reused inodes after a crash. On filesystems that
 // cannot supply it, leave cleanup to the live owner's directory handle.

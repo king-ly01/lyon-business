@@ -5,8 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -62,7 +62,7 @@ func resolveWritePath(workspace, target string) (string, error) {
 	switch name {
 	case "permissions.json", "permission-rules.json", "auto-approve", "trusted.json":
 		dir := filepath.Dir(p)
-		if strings.EqualFold(strings.TrimRight(filepath.Base(dir), " ."), ".lyonex") {
+		if strings.EqualFold(strings.TrimRight(filepath.Base(dir), " ."), ".lyon-business") {
 			return "", errors.New("permission settings cannot be changed by file tools")
 		}
 		cfg, err := config.ConfigDir()
@@ -297,7 +297,7 @@ func (w *WorkspaceRoot) createTemp(name string) (*os.File, string, error) {
 		if _, err := rand.Read(rnd[:]); err != nil {
 			return nil, "", err
 		}
-		tmpName := filepath.Join(dir, ".lyonex-write-"+hex.EncodeToString(rnd[:]))
+		tmpName := filepath.Join(dir, ".lyon-business-write-"+hex.EncodeToString(rnd[:]))
 		f, err := w.root.OpenFile(tmpName, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			if errors.Is(err, os.ErrExist) {
@@ -336,7 +336,7 @@ func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, ".lyonex-write-*")
+	tmp, err := os.CreateTemp(dir, ".lyon-business-write-*")
 	if err != nil {
 		return err
 	}

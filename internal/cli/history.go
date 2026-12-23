@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 type undoRecord struct {
@@ -145,7 +145,7 @@ func patchTargets(patch string) []string {
 	return paths
 }
 
-const memoryPath = ".lyonex/memory.json"
+const memoryPath = ".lyon-business/memory.json"
 
 func (t *turnFiles) capture(name string, raw json.RawMessage) {
 	var args struct{ Path, Patch string }

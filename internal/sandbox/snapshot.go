@@ -350,6 +350,8 @@ var snapshotExcludedNames = map[string]bool{
 	".config":                              true,
 	".kube":                                true,
 	".gnupg-private-keys-v1.d":             true,
+	".lyon-business":                       true,
+	".lyon-business-tmp":                   true,
 	".lyonex":                              true,
 	".lyonex-tmp":                          true,
 	".ssh":                                 true,
@@ -383,7 +385,7 @@ var snapshotExcludedNames = map[string]bool{
 // snapshotExcludedSuffixes match private key and keystore files by extension.
 var snapshotExcludedSuffixes = []string{".pem", ".key", ".p12", ".pfx", ".pkcs12", ".jks", ".keystore", ".kdbx", ".ppk", ".keytab"}
 
-// snapshotExcluded reports whether an entry named name is left out: .git, .lyonex,
+// snapshotExcluded reports whether an entry named name is left out: .git, .lyon-business,
 // every .env variant, the names in snapshotExcludedNames and the suffixes in
 // snapshotExcludedSuffixes.
 func snapshotExcluded(name string) bool {

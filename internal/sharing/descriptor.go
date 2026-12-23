@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 // ErrHostLockHeld means another live process owns the session's host lock.

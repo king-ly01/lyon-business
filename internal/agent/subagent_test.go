@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func TestDelegateRepair(t *testing.T) {
@@ -270,7 +270,7 @@ func TestDelegateWritableIsolatedWrite(t *testing.T) {
 			if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != 1 {
 				t.Fatalf("subagent records = %d, err=%v\n%s", len(rows), err, raw)
 			}
-			if rows[0].WorktreePath != report.WorktreePath || !strings.HasPrefix(rows[0].Branch, "lyonex-wt-") || rows[0].Status != tc.wantStatus {
+			if rows[0].WorktreePath != report.WorktreePath || !strings.HasPrefix(rows[0].Branch, "lyon-business-wt-") || rows[0].Status != tc.wantStatus {
 				t.Fatalf("subagent record = %+v, want worktree_path %q status %q", rows[0], report.WorktreePath, tc.wantStatus)
 			}
 		})

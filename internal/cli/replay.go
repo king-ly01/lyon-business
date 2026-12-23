@@ -8,8 +8,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 // marshalCompactJSON encodes v as compact single-line JSON without escaping
@@ -24,7 +25,7 @@ func marshalCompactJSON(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-func renderSessionReplay(out io.Writer, lang string, msgs []model.Message, color bool) {
+func renderSessionReplay(out io.Writer, lang string, msgs []model.Message, color bool, app *app) {
 	if out == nil || len(msgs) == 0 {
 		return
 	}
@@ -50,24 +51,14 @@ func renderSessionReplay(out io.Writer, lang string, msgs []model.Message, color
 				fmt.Fprintf(out, "you> %s\n", text)
 			}
 		case "assistant":
-			thinking := m.LyonThinking
-			if strings.TrimSpace(thinking) == "" {
-				thinking = m.ReasoningContent
+			var term *ui.Terminal
+			show := false
+			if app != nil {
+				term = app.term
+				show = app.showThinkingEnabled()
 			}
-			if strings.TrimSpace(thinking) != "" {
-				header := "  thinking:"
-				if color {
-					header = "\x1b[2m  thinking:\x1b[0m"
-				}
-				fmt.Fprintln(out, header)
-				for _, line := range strings.Split(strings.TrimRight(thinking, "\n"), "\n") {
-					if color {
-						fmt.Fprintf(out, "\x1b[2m    %s\x1b[0m\n", line)
-					} else {
-						fmt.Fprintf(out, "    %s\n", line)
-					}
-				}
-			}
+			thinking, answer := ui.ReplaySections(term, lang, m, show)
+			fmt.Fprint(out, thinking)
 			for _, tc := range m.ToolCalls {
 				args := formatReplayArgs(tc.Function.Arguments)
 				if color {
@@ -76,12 +67,9 @@ func renderSessionReplay(out io.Writer, lang string, msgs []model.Message, color
 					fmt.Fprintf(out, "  [tool] %s(%s)\n", tc.Function.Name, args)
 				}
 			}
-			if strings.TrimSpace(m.Content) != "" {
-				if color {
-					fmt.Fprintf(out, "\x1b[1massistant>\x1b[0m %s\n", m.Content)
-				} else {
-					fmt.Fprintf(out, "assistant> %s\n", m.Content)
-				}
+			if answer != "" {
+				fmt.Fprintln(out, "assistant>")
+				fmt.Fprint(out, answer)
 			}
 		case "tool":
 			name := strings.TrimSpace(m.Name)

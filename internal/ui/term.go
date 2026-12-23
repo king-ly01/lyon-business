@@ -51,6 +51,8 @@ const (
 	KeyEnd
 	KeyPageUp
 	KeyPageDown
+	KeyScrollUp
+	KeyScrollDown
 	KeyPaste
 )
 
@@ -447,6 +449,22 @@ func (d *keyDecoder) readBracketedPaste() string {
 }
 
 func csiKeyEvent(params string, final byte) KeyEvent {
+	if len(params) > 0 && params[0] == '<' {
+		// SGR mouse (\x1b[<button;col;row M/m): only the wheel is a key.
+		button := params[1:]
+		if i := strings.IndexByte(button, ';'); i >= 0 {
+			button = button[:i]
+		}
+		if final == 'M' {
+			switch button {
+			case "64":
+				return KeyEvent{Kind: KeyScrollUp}
+			case "65":
+				return KeyEvent{Kind: KeyScrollDown}
+			}
+		}
+		return KeyEvent{Kind: KeyUnknown}
+	}
 	switch final {
 	case 'A':
 		return KeyEvent{Kind: KeyUp}
@@ -655,6 +673,7 @@ type Terminal struct {
 	taskProgress   string
 	statusReady    string
 	screenRows     int
+	transcript     *transcript
 	in             io.Reader
 	out            io.Writer
 	inFD           uintptr
@@ -667,6 +686,8 @@ type Terminal struct {
 	dec            *keyDecoder
 	buf            *bufio.Reader
 	writeMu        sync.Mutex
+	classic        bool
+	dockHeight     int
 	stateMu        sync.Mutex
 	setTTYMu       sync.Mutex
 	rawMu          sync.Mutex
@@ -1013,11 +1034,13 @@ func (t *Terminal) readPlainLine() (string, bool, error) {
 // RenderState tracks an inline block of lines printed relative to the cursor
 // so only those lines are erased and rewritten.
 type RenderState struct {
-	t       *Terminal
-	mu      sync.Mutex
-	lines   int
-	curRow  int
-	started bool
+	t          *Terminal
+	mu         sync.Mutex
+	lines      int
+	curRow     int
+	curCol     int
+	cols       int
+	lineWidths []int
 }
 
 func NewRenderState(t *Terminal) *RenderState {
@@ -1030,30 +1053,37 @@ func (rs *RenderState) Lines() int {
 	return rs.lines
 }
 
+func wrappedRows(width, cols int) int {
+	if width <= 0 || cols <= 0 {
+		return 1
+	}
+	return 1 + (width-1)/cols
+}
+
 func (rs *RenderState) eraseLocked() error {
 	if rs.t == nil || rs.lines == 0 {
-		rs.lines = 0
-		rs.curRow = 0
-		rs.started = false
 		return nil
 	}
+	// The terminal may have reflowed the block since the last frame. Only
+	// rows above the editing cursor contribute to the distance back to its top.
+	curCols, curRows := rs.t.Size()
+	up := 0
+	for _, width := range rs.lineWidths[:rs.curRow] {
+		up += wrappedRows(width, curCols)
+	}
+	if curCols < rs.cols {
+		up += wrappedRows(rs.curCol+1, curCols) - 1
+	}
 	var b strings.Builder
-	if rs.curRow < rs.lines-1 {
-		down := rs.lines - 1 - rs.curRow
-		b.WriteString("\x1b[")
-		b.WriteString(itoa(down))
-		b.WriteByte('B')
+	if up = min(up, curRows-1); up > 0 {
+		b.WriteString("\x1b[" + itoa(up) + "A")
 	}
-	b.WriteString("\r\x1b[2K")
-	for i := 1; i < rs.lines; i++ {
-		b.WriteString("\x1b[1A\r\x1b[2K")
-	}
+	b.WriteString("\r\x1b[J")
 	if rs.t.Color() {
 		b.WriteString("\x1b[0m")
 	}
-	rs.lines = 0
-	rs.curRow = 0
-	rs.started = false
+	rs.lines, rs.curRow, rs.curCol, rs.cols = 0, 0, 0, 0
+	rs.lineWidths = rs.lineWidths[:0]
 	return rs.t.writeString(b.String())
 }
 
@@ -1087,16 +1117,22 @@ func (rs *RenderState) RenderWithCursor(lines []string, cursorRow, cursorCol int
 	if err := rs.eraseLocked(); err != nil {
 		return err
 	}
+	rs.cols, _ = rs.t.Size()
+	cursorCol = min(cursorCol, rs.cols-1)
+	up := -1 // writing ends on the last physical row
 	for i, line := range lines {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
 		b.WriteString(line)
+		width := cells(StripANSI(line))
+		rs.lineWidths = append(rs.lineWidths, width)
+		if i >= cursorRow {
+			up += wrappedRows(width, rs.cols)
+		}
 	}
-	if cursorRow < len(lines)-1 {
-		b.WriteString("\x1b[")
-		b.WriteString(itoa(len(lines) - 1 - cursorRow))
-		b.WriteByte('A')
+	if up > 0 {
+		b.WriteString("\x1b[" + itoa(up) + "A")
 	}
 	b.WriteByte('\r')
 	if cursorCol > 0 {
@@ -1106,7 +1142,7 @@ func (rs *RenderState) RenderWithCursor(lines []string, cursorRow, cursorCol int
 	}
 	rs.lines = len(lines)
 	rs.curRow = cursorRow
-	rs.started = true
+	rs.curCol = cursorCol
 	return rs.t.writeString(b.String())
 }
 
@@ -1159,5 +1195,16 @@ func (t *Terminal) SetDisplay(key, value string) {
 		t.density = value
 	} else {
 		t.theme = value
+	}
+}
+
+func (t *Terminal) CopyMode() bool { t.stateMu.Lock(); defer t.stateMu.Unlock(); return !t.classic }
+func (t *Terminal) SetCopyMode(clean bool) {
+	t.stateMu.Lock()
+	t.classic = !clean
+	active := t.screenRows != 0
+	t.stateMu.Unlock()
+	if active {
+		t.setMouse(clean)
 	}
 }

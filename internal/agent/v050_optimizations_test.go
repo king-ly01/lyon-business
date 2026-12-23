@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 func TestInlineBareWorkspaceFiles(t *testing.T) {

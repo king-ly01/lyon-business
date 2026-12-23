@@ -15,11 +15,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/store"
 )
 
 func TestV020SandboxCLIFlagPermissionsAndGlobalStrictness(t *testing.T) {
@@ -77,11 +77,11 @@ func TestV020SandboxCLIFlagPermissionsAndGlobalStrictness(t *testing.T) {
 	}
 
 	// Verify persisted files.
-	projRaw, err := os.ReadFile(filepath.Join(ws, ".lyonex", "permissions.json"))
+	projRaw, err := os.ReadFile(filepath.Join(ws, ".lyon-business", "permissions.json"))
 	if err != nil || !strings.Contains(string(projRaw), `"sandbox": "off"`) {
 		t.Fatalf("project permissions.json = (%q, %v)", string(projRaw), err)
 	}
-	globRaw, err := os.ReadFile(filepath.Join(cfgDir, "lyonex", "permissions.json"))
+	globRaw, err := os.ReadFile(filepath.Join(cfgDir, "lyon-business", "permissions.json"))
 	if err != nil || !strings.Contains(string(globRaw), `"sandbox": "read-only"`) {
 		t.Fatalf("global permissions.json = (%q, %v)", string(globRaw), err)
 	}
@@ -102,8 +102,8 @@ func TestV020HooksAgentsPluginsAndMCPs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	lyonexDir := filepath.Join(ws, ".lyonex")
-	if err := os.MkdirAll(filepath.Join(lyonexDir, "agents"), 0o700); err != nil {
+	LyonBusinessDir := filepath.Join(ws, ".lyon-business")
+	if err := os.MkdirAll(filepath.Join(LyonBusinessDir, "agents"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	hooksJSON := `{
@@ -114,17 +114,17 @@ func TestV020HooksAgentsPluginsAndMCPs(t *testing.T) {
 			{"matcher": "read_file", "command": "echo post-check", "timeout_ms": 2000, "disabled": true}
 		]
 	}`
-	if err := os.WriteFile(filepath.Join(lyonexDir, "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(LyonBusinessDir, "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	agentMD := "---\nname: reviewer\ndescription: Careful reviewer\nmodel: review-model\nmode: readonly\ntools: [read_file, grep_search]\n---\nINSPECT_PROMPT_MARKER\n"
-	if err := os.WriteFile(filepath.Join(lyonexDir, "agents", "reviewer.md"), []byte(agentMD), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(LyonBusinessDir, "agents", "reviewer.md"), []byte(agentMD), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	configureVisionMCP(t, ws)
 	// Add a disabled server alongside vision so Disabled state is covered.
-	mcpRaw, err := os.ReadFile(filepath.Join(lyonexDir, "mcp.json"))
+	mcpRaw, err := os.ReadFile(filepath.Join(LyonBusinessDir, "mcp.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +134,7 @@ func TestV020HooksAgentsPluginsAndMCPs(t *testing.T) {
 	}
 	mcpCfg.MCPServers["disabled_srv"] = config.MCPServerConfig{Command: "/nonexistent", Disabled: true}
 	updatedMCP, _ := json.MarshalIndent(mcpCfg, "", "  ")
-	if err := os.WriteFile(filepath.Join(lyonexDir, "mcp.json"), updatedMCP, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(LyonBusinessDir, "mcp.json"), updatedMCP, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -162,8 +162,8 @@ func TestV020HooksAgentsPluginsAndMCPs(t *testing.T) {
 		"reviewer [project] mode=readonly model=review-model tools=read_file, grep_search",
 		"Careful reviewer",
 		"INSPECT_PROMPT_MARKER",
-		"Lyonex native extensions",
-		"Lyonex extensions reloaded",
+		"Lyon Business native extensions",
+		"Lyon Business extensions reloaded",
 		"disabled_srv: connected=false disabled=true tools=0",
 		"vision: connected=true disabled=false tools=1",
 		"connected (1 tools) [stdio]",
@@ -182,10 +182,10 @@ func TestV020MemoryRememberForget(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
 	script := "/remember style Use gofmt always\r" +
 		"/memory gofmt\r" +
-		"/remember\rarch\rPure Go stdlib\rgo, core\r" +
+		"/remember\r\rarch\rPure Go stdlib\rgo, core\r" +
 		"/memory\r" +
 		"/forget style\r" +
-		"/forget\r\r" +
+		"/forget\r\r\r" +
 		"/memory\r/exit\r"
 
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, script)
@@ -325,7 +325,7 @@ func TestV020PinUnpinExportAndWorktrees(t *testing.T) {
 	configureProfile(t, srv.URL(), "pin-model")
 
 	script := "hello\r" +
-		"/pin\r" +
+		"/pin\r\r" +
 		"/pin notes:keep\r" +
 		"/unpin notes:keep\r" +
 		"/export docs/chat.md\r" +
@@ -422,14 +422,14 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 
-	fakeBin := filepath.Join(t.TempDir(), "lyonex-bin")
+	fakeBin := filepath.Join(t.TempDir(), "lyon-business-bin")
 	if err := os.WriteFile(fakeBin, []byte("old-binary"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	executablePath = func() (string, error) { return fakeBin, nil }
 
-	assetName := "lyonex-" + runtime.GOOS + "-" + runtime.GOARCH
-	newBinary := []byte("#!/bin/sh\necho new-lyonex-0.15.4\n")
+	assetName := "lyon-business-" + runtime.GOOS + "-" + runtime.GOARCH
+	newBinary := []byte("#!/bin/sh\necho new-lyon-business-0.16.1\n")
 	goodSum := sha256.Sum256(newBinary)
 	goodHex := hex.EncodeToString(goodSum[:])
 
@@ -440,7 +440,7 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 		case "/latest":
 			w.Header().Set("Content-Type", "application/json")
 			fmt.Fprintf(w, `{
-				"tag_name": "v0.15.4",
+				"tag_name": "v0.16.1",
 				"assets": [
 					{"name": %q, "size": %d, "browser_download_url": %q},
 					{"name": "SHA256SUMS", "size": %d, "browser_download_url": %q}
@@ -483,9 +483,9 @@ func TestV020UpdateCheckAndApply(t *testing.T) {
 		t.Fatalf("apply exit=%d stderr=%q\n%s", code, stderr, out)
 	}
 	for _, want := range []string{
-		"Update available: 0.15.3 -> 0.15.4",
+		"Update available: 0.16.0 -> 0.16.1",
 		"Verified SHA256 " + goodHex,
-		"Updated Lyonex 0.15.3 -> 0.15.4",
+		"Updated Lyon Business 0.16.0 -> 0.16.1",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)

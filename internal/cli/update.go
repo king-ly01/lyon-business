@@ -19,10 +19,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/i18n"
 )
 
-var releaseAPIURL = "https://api.github.com/repos/king-ly01/lyonex/releases/latest"
+var releaseAPIURL = "https://api.github.com/repos/king-ly01/lyon-business/releases/latest"
 var executablePath = os.Executable
 
 const (
@@ -160,7 +160,7 @@ func (a *app) startAsyncUpdateApply() {
 			a.enqueueNotice(strings.TrimRight(out.String(), "\n"))
 			return
 		}
-		fmt.Fprintf(&out, "Updated Lyonex %s -> %s. Restart Lyonex to use the new version.", Version, latest)
+		fmt.Fprintf(&out, "Updated Lyon Business %s -> %s. Restart Lyon Business to use the new version.", Version, latest)
 		a.enqueueNotice(strings.TrimRight(out.String(), "\n"))
 	}()
 }
@@ -181,7 +181,7 @@ func (a *app) startAsyncInstallConfirmed(latest string, binary, sums githubAsset
 			a.enqueueNotice(strings.TrimRight(out.String(), "\n"))
 			return
 		}
-		fmt.Fprintf(&out, "Updated Lyonex %s -> %s. Restart Lyonex to use the new version.", Version, latest)
+		fmt.Fprintf(&out, "Updated Lyon Business %s -> %s. Restart Lyon Business to use the new version.", Version, latest)
 		a.enqueueNotice(strings.TrimRight(out.String(), "\n"))
 	}()
 }
@@ -208,14 +208,14 @@ func (a *app) checkReleaseMeta(ctx context.Context, out io.Writer) (githubReleas
 	fmt.Fprintf(out, "Latest release: %s (installed %s)\n", rel.TagName, Version)
 	switch slices.Compare(version, installed) {
 	case 0:
-		fmt.Fprintln(out, "Lyonex is up to date.")
+		fmt.Fprintln(out, "Lyon Business is up to date.")
 		return rel, latest, githubAsset{}, githubAsset{}, true, nil
 	case -1:
 		fmt.Fprintf(out, "Installed %s is newer than release %s.\n", Version, latest)
 		return rel, latest, githubAsset{}, githubAsset{}, true, nil
 	}
 
-	assetName := "lyonex-" + runtime.GOOS + "-" + runtime.GOARCH
+	assetName := "lyon-business-" + runtime.GOOS + "-" + runtime.GOARCH
 	if runtime.GOOS == "windows" {
 		assetName += ".exe"
 	}
@@ -266,7 +266,7 @@ func (a *app) updateRelease(ctx context.Context, apply bool) error {
 	if err := a.installReleaseTo(ctx, a.stdout, binary, sums); err != nil {
 		return err
 	}
-	fmt.Fprintf(a.stdout, "Updated Lyonex %s -> %s. Restart Lyonex to use the new version.\n", Version, latest)
+	fmt.Fprintf(a.stdout, "Updated Lyon Business %s -> %s. Restart Lyon Business to use the new version.\n", Version, latest)
 	return nil
 }
 
@@ -295,7 +295,7 @@ func (a *app) installReleaseTo(ctx context.Context, out io.Writer, binary, sums 
 		return fmt.Errorf("SHA256SUMS has no entry for %s", binary.Name)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(exePath), ".lyonex-update-*")
+	tmp, err := os.CreateTemp(filepath.Dir(exePath), ".lyon-business-update-*")
 	if err != nil {
 		return fmt.Errorf("stage update next to %s: %w", exePath, err)
 	}
@@ -376,7 +376,7 @@ func releaseGet(ctx context.Context, url, accept string, timeout time.Duration, 
 		return 0, err
 	}
 	req.Header.Set("Accept", accept)
-	req.Header.Set("User-Agent", "lyonex/"+Version)
+	req.Header.Set("User-Agent", "lyon-business/"+Version)
 	client := newUpdateHTTPClient()
 	defer client.CloseIdleConnections()
 	resp, err := client.Do(req)

@@ -118,7 +118,7 @@ func TestCLIParityExecutionArgs(t *testing.T) {
 
 func TestCLIParityVersion(t *testing.T) {
 	setupEnv(t, "zh-CN")
-	want := fmt.Sprintf("Lyonex %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
+	want := fmt.Sprintf("Lyon Business %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 	for _, flag := range []string{"-V", "-v", "--version"} {
 		var out, stderr bytes.Buffer
 		opts, code, done := parseFlags([]string{flag}, &out, &stderr)
@@ -131,12 +131,12 @@ func TestCLIParityVersion(t *testing.T) {
 func TestCLIParityHelp(t *testing.T) {
 	for _, tc := range []struct{ lang, flag, title, session, warning, sandbox, mode string }{
 		{
-			"zh-CN", "--help", "Lyonex · Go 终端与编程助手", "按 ID 或前缀恢复会话",
+			"zh-CN", "--help", "Lyon Business · Go 终端与编程助手", "按 ID 或前缀恢复会话",
 			"仅在当前进程中自动允许写入、Shell、网络和 MCP 工具。不禁用沙箱，也不覆盖 --plan。", "设置文件系统沙箱策略",
 			"accept-edits 自动批准待询问的写入，不覆盖拒绝",
 		},
 		{
-			"en", "-h", "Lyonex " + Version + " - AI coding agent CLI", "Resume a session by ID or prefix",
+			"en", "-h", "Lyon Business " + Version + " - AI coding agent CLI", "Resume a session by ID or prefix",
 			"for this process only. Does not disable the sandbox or override --plan.", "Set the filesystem sandbox policy",
 			"accept-edits approves writes unless denied",
 		},
@@ -149,7 +149,7 @@ func TestCLIParityHelp(t *testing.T) {
 				t.Fatalf("%s: code=%d done=%v stderr=%s", tc.flag, code, done, &stderr)
 			}
 			help := out.String()
-			prefix := tc.title + "\n\nUsage: lyonex [OPTIONS] [MODE]\n\n"
+			prefix := tc.title + "\n\nUsage: lyon-business [OPTIONS] [MODE]\n\n"
 			if !strings.HasPrefix(help, prefix) {
 				t.Fatalf("unexpected help header:\n%s", help)
 			}

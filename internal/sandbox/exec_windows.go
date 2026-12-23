@@ -5,7 +5,7 @@ package sandbox
 import (
 	"os/exec"
 
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 )
 
 // DetectABI reports why no filesystem sandbox can be selected. A restricted token only

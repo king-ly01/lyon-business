@@ -77,7 +77,7 @@ esac
 		url  string
 		want string
 	}{
-		{"https://api.github.com/repos/king-ly01/lyonex/releases/latest", "http://proxy.example.com:8443"},
+		{"https://api.github.com/repos/king-ly01/lyon-business/releases/latest", "http://proxy.example.com:8443"},
 		{"http://example.com/archive", "http://proxy.example.com:8080"},
 		{"https://files.internal/pkg", ""},
 		{"https://localhost:8443/local", ""},
@@ -159,13 +159,13 @@ esac
 	oldURL := releaseAPIURL
 	t.Cleanup(func() { releaseAPIURL = oldURL })
 	// Non-loopback host that would fail DNS if the GNOME proxy were not used.
-	releaseAPIURL = "http://release.invalid/repos/king-ly01/lyonex/releases/latest"
+	releaseAPIURL = "http://release.invalid/repos/king-ly01/lyon-business/releases/latest"
 
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/update apply\r/exit\r")
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q\n%s", code, stderr, out)
 	}
-	if proxyHits.Load() != 1 || !strings.Contains(out, "Lyonex is up to date.") {
+	if proxyHits.Load() != 1 || !strings.Contains(out, "Lyon Business is up to date.") {
 		t.Fatalf("expected request routed via GNOME system proxy: hits=%d out=%q", proxyHits.Load(), out)
 	}
 }

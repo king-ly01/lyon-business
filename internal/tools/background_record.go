@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/logging"
-	"github.com/king-ly01/lyonex/internal/osport"
-	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyon-business/internal/logging"
+	"github.com/king-ly01/lyon-business/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/store"
 )
 
 type backgroundRecord struct {

@@ -9,11 +9,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 func TestSessionReapAfterKill(t *testing.T) {
-	const child = "LYONEX_TEST_REAP_CHILD"
+	const child = "LYON_BUSINESS_TEST_REAP_CHILD"
 	if ws := os.Getenv(child); ws != "" && os.Getenv("XDG_CONFIG_HOME") == filepath.Join(ws, "..", "config") {
 		p, err := NewTaskManager().sessionTemp(tempKey{ws, "child", ws})
 		if err != nil {
@@ -121,7 +121,7 @@ func TestSessionReapAfterKill(t *testing.T) {
 	must(os.Symlink(proof+".saved", proof))
 	check(path, false)
 	must(os.Remove(proof))
-	must(os.WriteFile(filepath.Join(path, ".lyonex-session"), data, 0600))
+	must(os.WriteFile(filepath.Join(path, ".lyon-business-session"), data, 0600))
 	age(path)
 	check(path, false) // no external receipt
 	must(os.Rename(proof+".saved", proof))
@@ -148,7 +148,7 @@ func TestSessionReapStore(t *testing.T) {
 	if sessionStore(ws) != nil {
 		t.Fatal("trusted workspace config")
 	}
-	if _, err := os.Stat(filepath.Join(ws, "lyonex")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(ws, "lyon-business")); !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_CONFIG_HOME", xdg)

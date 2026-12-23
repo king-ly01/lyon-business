@@ -112,16 +112,16 @@ func TestDiscoverProjectOverridesGlobal(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 
-	// Project skill in .lyonex/skills overrides global config skill.
-	writeFile(t, filepath.Join(workspace, ".lyonex", "skills", "shared", "SKILL.md"),
+	// Project skill in .lyon-business/skills overrides global config skill.
+	writeFile(t, filepath.Join(workspace, ".lyon-business", "skills", "shared", "SKILL.md"),
 		"---\nname: shared\ndescription: project version\n---\nproject body\n")
 	// Project .agents skill is also discovered.
 	writeFile(t, filepath.Join(workspace, ".agents", "skills", "agents-only", "SKILL.md"),
 		"---\nname: agents-only\ndescription: from agents\n---\nagents body\n")
 	// Global config skill with same name as project skill loses.
-	writeFile(t, filepath.Join(xdg, "lyonex", "skills", "shared", "SKILL.md"),
+	writeFile(t, filepath.Join(xdg, "lyon-business", "skills", "shared", "SKILL.md"),
 		"---\nname: shared\ndescription: global version\n---\nglobal body\n")
-	writeFile(t, filepath.Join(xdg, "lyonex", "skills", "global-only", "SKILL.md"),
+	writeFile(t, filepath.Join(xdg, "lyon-business", "skills", "global-only", "SKILL.md"),
 		"---\nname: global-only\ndescription: global unique\n---\nglobal unique body\n")
 	// Global home .agents skill is discovered too.
 	writeFile(t, filepath.Join(home, ".agents", "skills", "home-skill", "SKILL.md"),
@@ -206,25 +206,25 @@ func TestGlobalDir(t *testing.T) {
 			name: "default under HOME when XDG_CONFIG_HOME is empty",
 			home: home,
 			xdg:  "",
-			want: filepath.Join(home, ".config", "lyonex", "skills"),
+			want: filepath.Join(home, ".config", "lyon-business", "skills"),
 		},
 		{
 			name: "default under HOME when XDG_CONFIG_HOME is blank",
 			home: home,
 			xdg:  "  \t",
-			want: filepath.Join(home, ".config", "lyonex", "skills"),
+			want: filepath.Join(home, ".config", "lyon-business", "skills"),
 		},
 		{
 			name: "custom XDG_CONFIG_HOME wins over HOME",
 			home: home,
 			xdg:  xdg,
-			want: filepath.Join(xdg, "lyonex", "skills"),
+			want: filepath.Join(xdg, "lyon-business", "skills"),
 		},
 		{
 			name: "literal fallback when neither config nor home resolves",
 			home: "",
 			xdg:  "",
-			want: "~/.config/lyonex/skills",
+			want: "~/.config/lyon-business/skills",
 		},
 	}
 
@@ -247,10 +247,10 @@ func TestProjectDir(t *testing.T) {
 		workspace string
 		want      string
 	}{
-		{name: "workspace", workspace: ws, want: filepath.Join(ws, ".lyonex", "skills")},
-		{name: "blank padded workspace", workspace: "  " + ws + "\n", want: filepath.Join(ws, ".lyonex", "skills")},
-		{name: "empty workspace", workspace: "", want: ".lyonex/skills"},
-		{name: "whitespace only workspace", workspace: " \t ", want: ".lyonex/skills"},
+		{name: "workspace", workspace: ws, want: filepath.Join(ws, ".lyon-business", "skills")},
+		{name: "blank padded workspace", workspace: "  " + ws + "\n", want: filepath.Join(ws, ".lyon-business", "skills")},
+		{name: "empty workspace", workspace: "", want: ".lyon-business/skills"},
+		{name: "whitespace only workspace", workspace: " \t ", want: ".lyon-business/skills"},
 	}
 
 	for _, tt := range tests {
@@ -303,7 +303,7 @@ func TestCompatGlobalDirs(t *testing.T) {
 			name: "default global dir under HOME, then the shared vendor dirs",
 			home: home,
 			want: []string{
-				filepath.Join(home, ".config", "lyonex", "skills"),
+				filepath.Join(home, ".config", "lyon-business", "skills"),
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
@@ -314,7 +314,7 @@ func TestCompatGlobalDirs(t *testing.T) {
 			home: home,
 			xdg:  xdg,
 			want: []string{
-				filepath.Join(xdg, "lyonex", "skills"),
+				filepath.Join(xdg, "lyon-business", "skills"),
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
@@ -324,7 +324,7 @@ func TestCompatGlobalDirs(t *testing.T) {
 			name: "no HOME keeps only the XDG global dir, never the literal ~ fallback",
 			home: "",
 			xdg:  xdg,
-			want: []string{filepath.Join(xdg, "lyonex", "skills")},
+			want: []string{filepath.Join(xdg, "lyon-business", "skills")},
 		},
 		{
 			name: "neither HOME nor XDG_CONFIG_HOME yields no directories",
@@ -354,9 +354,9 @@ func TestCompatGlobalDirs(t *testing.T) {
 // skillRoots lists every directory Discover scans, highest priority first.
 func skillRoots(workspace, home, xdg string) []string {
 	return []string{
-		filepath.Join(workspace, ".lyonex", "skills"),
+		filepath.Join(workspace, ".lyon-business", "skills"),
 		filepath.Join(workspace, ".agents", "skills"),
-		filepath.Join(xdg, "lyonex", "skills"),
+		filepath.Join(xdg, "lyon-business", "skills"),
 		filepath.Join(home, ".agents", "skills"),
 		filepath.Join(home, ".codex", "skills"),
 		filepath.Join(home, ".claude", "skills"),
@@ -751,7 +751,7 @@ func TestFormatPromptCatalog99GlobalSkillsCappedAt2KiB(t *testing.T) {
 	projectSkill := Skill{
 		Name:        "project-workflow",
 		Description: "Project-specific workflow instructions that must stay full",
-		Path:        "/workspace/.lyonex/skills/project-workflow/SKILL.md",
+		Path:        "/workspace/.lyon-business/skills/project-workflow/SKILL.md",
 		Body:        "Always run unit tests and go vet before replying.",
 		Scope:       ScopeProject,
 	}

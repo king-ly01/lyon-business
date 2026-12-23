@@ -12,10 +12,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
-const memoryRelPath = ".lyonex/memory.json"
+const memoryRelPath = ".lyon-business/memory.json"
+const legacyMemoryRelPath = ".lyonex/memory.json"
 
 var memoryFileMu sync.Mutex
 
@@ -26,7 +27,7 @@ type MemoryEntry struct {
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
-// memoryFile is the project memory inside .lyonex/memory.json, reached only
+// memoryFile is the project memory inside .lyon-business/memory.json, reached only
 // through the workspace root: reads and the atomic rewrite both stay inside
 // the workspace whatever a swapped path component points at.
 type memoryFile struct {
@@ -37,6 +38,15 @@ type memoryFile struct {
 
 func openMemory(workspace string) (*memoryFile, error) {
 	p, err := ResolveSafePath(workspace, memoryRelPath)
+	if err == nil {
+		if _, statErr := os.Stat(p); statErr != nil {
+			if lp, lerr := ResolveSafePath(workspace, legacyMemoryRelPath); lerr == nil {
+				if _, lstatErr := os.Stat(lp); lstatErr == nil {
+					p = lp
+				}
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -95,7 +105,7 @@ type RememberTool struct{}
 func (t *RememberTool) Name() string                       { return "remember" }
 func (t *RememberTool) Capability() permissions.Capability { return permissions.CapWrite }
 func (t *RememberTool) Description() string {
-	return "Save, update, or delete a persistent project memory entry inside .lyonex/memory.json."
+	return "Save, update, or delete a persistent project memory entry inside .lyon-business/memory.json."
 }
 func (t *RememberTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
@@ -200,7 +210,7 @@ type RecallMemoryTool struct{}
 func (t *RecallMemoryTool) Name() string                       { return "recall_memory" }
 func (t *RecallMemoryTool) Capability() permissions.Capability { return permissions.CapRead }
 func (t *RecallMemoryTool) Description() string {
-	return "Read or search persistent project memories stored in .lyonex/memory.json."
+	return "Read or search persistent project memories stored in .lyon-business/memory.json."
 }
 func (t *RecallMemoryTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{

@@ -12,10 +12,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 const (
@@ -304,7 +304,10 @@ func (e *Engine) compact(ctx context.Context, opts compactOptions) (beforeCount 
 	split := splitRecentIndex(e.Messages)
 	if split <= 0 {
 		if beforeCount > 2 {
-			split = beforeCount - 2
+			// The fallback keeps the same group rule as the main split: an
+			// assistant's calls, and the signed blocks riding on them, stay
+			// with their results.
+			split = keepFrom(e.Messages, beforeCount-2)
 		} else {
 			split = beforeCount
 		}
@@ -358,8 +361,20 @@ func (e *Engine) compact(ctx context.Context, opts compactOptions) (beforeCount 
 // compaction. It backs off so the kept part never starts with an orphaned tool
 // result or an image-only user message.
 func splitRecentIndex(msgs []model.Message) int {
-	split := len(msgs) - compactRecentMessages
-	for split > 1 && (msgs[split].Role == "tool" || (msgs[split].Role == "user" && len(msgs[split].ContentParts) > 0)) {
+	return keepFrom(msgs, len(msgs)-compactRecentMessages)
+}
+
+// keepFrom backs a split off to the start of the group it would cut: a tool
+// result is never kept without the assistant turn that asked for it, and the
+// kept part never starts with an image-only user message. A native replay
+// envelope rides on that assistant turn, so the group is what keeps it
+// meaningful for the wire that produced it.
+func keepFrom(msgs []model.Message, split int) int {
+	// The window may open on an assistant turn or a plain user turn, never
+	// inside a tool group: a tool result, or a user turn carrying parts,
+	// belongs to the assistant that issued the calls, and an intervening
+	// system message does not end that group.
+	for split > 1 && (msgs[split].Role == "tool" || msgs[split].Role == "system" || (msgs[split].Role == "user" && len(msgs[split].ContentParts) > 0)) {
 		split--
 	}
 	return split
@@ -494,7 +509,9 @@ func (e *Engine) compactTimeout() time.Duration {
 
 // prepareCompactOlder clones older and shrinks bulky tool outputs, tool call
 // arguments, reasoning, local thinking, and image payloads before constructing
-// the compaction prompt without mutating the caller's message slice.
+// the compaction prompt without mutating the caller's message slice. The
+// native envelope goes with the reasoning: the transcript is plain text, and
+// a signed block must never reach a wire other than the one that signed it.
 func prepareCompactOlder(older []model.Message) []model.Message {
 	if len(older) == 0 {
 		return nil
@@ -507,6 +524,7 @@ func prepareCompactOlder(older []model.Message) []model.Message {
 		m.ReasoningSource = ""
 		m.LyonThinking = ""
 		m.LyonElapsedMS = 0
+		m.Native = nil
 		if m.Role == "tool" {
 			toolsSeen++
 			limit := compactToolOutputMaxBytes

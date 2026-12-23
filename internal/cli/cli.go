@@ -19,25 +19,25 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/logging"
-	"github.com/king-ly01/lyonex/internal/mcp"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/skills"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/telemetry"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/logging"
+	"github.com/king-ly01/lyon-business/internal/mcp"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/skills"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/telemetry"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
-const Version = "0.15.3"
+const Version = "0.16.0"
 
 var newModelClient = model.NewClient
 
@@ -66,6 +66,9 @@ type cliOptions struct {
 	Profile                        string
 	BaseURL                        string
 	API                            string
+	APISet                         bool
+	APIVersion                     string
+	AWSRegion                      string
 	Effort                         string
 	Resume                         string
 	Continue                       bool
@@ -78,6 +81,8 @@ type cliOptions struct {
 	MaxToolCalls                   int
 	RuntimeInfo                    bool
 	Doctor                         bool
+	Install                        bool
+	InstallDir                     string
 	ListModels                     bool
 	Probe                          bool
 	Vision                         bool
@@ -90,6 +95,7 @@ type cliOptions struct {
 }
 
 type app struct {
+	clipboard         func(string) string
 	opts              cliOptions
 	term              *ui.Terminal
 	docked            bool
@@ -518,7 +524,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 	if opts.DetachedTurn {
 		lock, err := adoptDetachedLock()
 		if err != nil {
-			fmt.Fprintln(stderr, err)
+			ui.PrintError(stderr, err.Error())
 			return 1
 		}
 		defer lock.Close()
@@ -531,21 +537,21 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 	if opts.PromptStdin {
 		data, err := io.ReadAll(io.LimitReader(os.Stdin, 4<<20+1))
 		if err != nil || len(data) > 4<<20 || !utf8.Valid(data) || strings.TrimSpace(string(data)) == "" {
-			fmt.Fprintln(stderr, "--prompt-stdin requires a nonempty UTF-8 message up to 4 MiB")
+			ui.PrintError(stderr, "--prompt-stdin requires a nonempty UTF-8 message up to 4 MiB")
 			return 2
 		}
 		opts.Prompt = string(data)
 	}
 	if opts.ListRuns || opts.FollowRun != "" || opts.CancelRun != "" {
 		if err := runControl(opts, stdout); err != nil {
-			fmt.Fprintln(stderr, err)
+			ui.PrintError(stderr, err.Error())
 			return 1
 		}
 		return 0
 	}
 	workspace, err := resolveWorkspace(opts.Workdir)
 	if err != nil && !opts.Doctor {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		fmt.Fprintf(ui.ErrorWriter(stderr), "error: %v\n", err)
 		return 1
 	}
 
@@ -564,18 +570,18 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 		if opts.Doctor {
 			return printRuntimeInfo(opts, workspace, nil, stdout, stderr)
 		}
-		fmt.Fprintf(stderr, "error: initialize permissions: %v\n", err)
+		ui.PrintError(stderr, "error: initialize permissions: "+err.Error())
 		return 1
 	}
 
 	if opts.Detach || opts.DetachedTurn {
 		if perms.EffectiveSandbox() == sandbox.ModeOff || perms.GlobalAutoApprove() {
-			fmt.Fprintln(stderr, "detached runs require sandbox and local approvals")
+			ui.PrintError(stderr, "detached runs require sandbox and local approvals")
 			return 2
 		}
 		if opts.Detach {
 			if err := runControl(opts, stdout); err != nil {
-				fmt.Fprintln(stderr, err)
+				ui.PrintError(stderr, err.Error())
 				return 1
 			}
 			return 0
@@ -586,7 +592,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 			if opts.Doctor {
 				return printRuntimeInfo(opts, workspace, perms, stdout, stderr)
 			}
-			fmt.Fprintln(stderr, err)
+			ui.PrintError(stderr, err.Error())
 			return 1
 		}
 	}
@@ -598,19 +604,31 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 		telemetry.SpawnDailyPing(Version)
 	}
 	lang := config.StartupLanguage()
-	profile, apiKey, configured := config.SelectedConnection(opts.Profile, opts.BaseURL, opts.Model, opts.API)
+	profile, apiKey, configured, err := config.ResolveConnectionWithRegion(opts.Profile, opts.BaseURL, opts.Model, opts.API, opts.AWSRegion)
+	if err != nil {
+		ui.PrintError(stderr, err.Error())
+		return 1
+	}
 	if !configured && strings.TrimSpace(profile.BaseURL) != "" && strings.TrimSpace(profile.Model) != "" {
-		fmt.Fprintln(stderr, errModelCredential)
+		ui.PrintError(stderr, errModelCredential.Error())
 		return 1
 	}
 	var client *model.Client
 	if configured {
-		client = modelClient(profile, apiKey, lang)
+		tuning, err := opts.tuning(profile)
+		if err != nil {
+			ui.PrintError(stderr, err.Error())
+			return 1
+		}
+		if client, err = buildModelClient(profile, apiKey, lang, tuning); err != nil {
+			ui.PrintError(stderr, err.Error())
+			return 1
+		}
 	}
 
 	st, err := store.Open()
 	if err != nil {
-		fmt.Fprintf(stderr, "error: open session store: %v\n", err)
+		ui.PrintError(stderr, "error: open session store: "+err.Error())
 		return 1
 	}
 
@@ -642,12 +660,12 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 
 	meta, _, err := resolveInitialSession(st, workspace, profile.Model, opts.Resume, opts.Continue)
 	if err != nil {
-		fmt.Fprintf(stderr, "error: %v\n", err)
+		fmt.Fprintf(ui.ErrorWriter(stderr), "error: %v\n", err)
 		return 1
 	}
 	interactiveTTY := !opts.PromptSet && term.FullScreen()
 	printSession := func(id string) {
-		fmt.Fprintf(stderr, "Session ID: %s · Resume: lyonex --resume %s -p \"continue\"\n", id, id)
+		fmt.Fprintf(stderr, "Session ID: %s · Resume: lyon-business --resume %s -p \"continue\"\n", id, id)
 	}
 	if !interactiveTTY {
 		printSession(meta.ID)
@@ -696,7 +714,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 	a := &app{
 		opts:            opts,
 		term:            term,
-		stdout:          stdout,
+		stdout:          ui.NewTranscriptWriter(term, stdout),
 		stderr:          stderr,
 		lang:            lang,
 		workspace:       workspace,
@@ -738,8 +756,9 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 }
 
 func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool) {
+	stderr = ui.ErrorWriter(stderr)
 	var opts cliOptions
-	fs := flag.NewFlagSet("lyonex", flag.ContinueOnError)
+	fs := flag.NewFlagSet("lyon-business", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {}
 
@@ -772,7 +791,9 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.StringVar(&opts.Model, "m", "", "model override")
 	fs.StringVar(&opts.Model, "model", "", "model override")
 	fs.StringVar(&opts.BaseURL, "base-url", "", "base URL override")
-	fs.StringVar(&opts.API, "api", "", "API mode override (chat or responses)")
+	fs.StringVar(&opts.API, "api", "", "API protocol override (chat, responses, anthropic, gemini, azure, azure-responses, ollama, bedrock, or auto)")
+	fs.StringVar(&opts.APIVersion, "api-version", "", "Azure API version override (YYYY-MM-DD with an optional -preview suffix)")
+	fs.StringVar(&opts.AWSRegion, "aws-region", "", "AWS region for Bedrock (signing region; names the runtime root without a base URL). Also read from LYON_BUSINESS_AWS_REGION, AWS_REGION, AWS_DEFAULT_REGION")
 	fs.StringVar(&opts.Effort, "effort", "", "reasoning effort (none, low, medium, high)")
 	fs.StringVar(&opts.Resume, "s", "", "resume session by ID or prefix")
 	fs.StringVar(&opts.Resume, "session", "", "resume session by ID or prefix")
@@ -800,6 +821,8 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	fs.Func("fallback-model", "ordered comma-separated fallback model IDs", func(raw string) error { opts.Fallback = strings.Split(raw, ","); return nil })
 	fs.BoolVar(&opts.RuntimeInfo, "runtime-info", false, "print local runtime settings and exit")
 	fs.BoolVar(&opts.Doctor, "doctor", false, "check workspace, sandbox, permissions, audit storage, model config and desktop environment, then exit (exit 1 on any FAIL)")
+	fs.BoolVar(&opts.Install, "install", false, "copy this executable into the user bin directory, add it to PATH and exit (also: lyon-business install [--dir <path>])")
+	fs.StringVar(&opts.InstallDir, "dir", "", "install directory for install (default: ~/.local/bin)")
 	fs.StringVar(&opts.Quality, "quality", "standard", "quality (fast, standard, thorough)")
 	fs.StringVar(&opts.Verify, "verify", "auto", "verification (auto, game, visual, e2e, code)")
 	fs.BoolVar(&opts.StrictVerify, "strict-verify", false, "require a PASS verdict for exit code 0 (-p only)")
@@ -812,6 +835,10 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 	parseErr := fs.Parse(args)
 	if parseErr == nil && (fs.Arg(0) == "inline" || fs.Arg(0) == "alternate") {
 		opts.Inline = fs.Arg(0) == "inline"
+		parseErr = fs.Parse(fs.Args()[1:])
+	}
+	if parseErr == nil && fs.Arg(0) == "install" {
+		opts.Install = true
 		parseErr = fs.Parse(fs.Args()[1:])
 	}
 	if parseErr != nil {
@@ -833,7 +860,31 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		if f.Name == "p" || f.Name == "prompt" {
 			opts.PromptSet = true
 		}
+		if f.Name == "api" {
+			opts.APISet = true
+		}
 	})
+	if opts.APISet {
+		// The selector is trimmed and lowercased; a blank or unknown value
+		// is refused here with fixed text, before anything reads a profile.
+		opts.API = strings.ToLower(strings.TrimSpace(opts.API))
+		if opts.API == "" {
+			fmt.Fprintln(stderr, "--api requires a protocol label or auto")
+			return opts, 2, true
+		}
+		if !model.ValidSelector(opts.API) {
+			fmt.Fprintln(stderr, model.ErrUnknownAPI)
+			return opts, 2, true
+		}
+	}
+	if opts.APIVersion != "" && !model.ValidAPIVersion(opts.APIVersion) {
+		fmt.Fprintln(stderr, "invalid --api-version: want a date YYYY-MM-DD with an optional -preview suffix")
+		return opts, 2, true
+	}
+	if opts.AWSRegion != "" && !model.ValidAWSRegion(opts.AWSRegion) {
+		fmt.Fprintln(stderr, "invalid --aws-region: want an AWS region such as us-east-1")
+		return opts, 2, true
+	}
 
 	if opts.PromptStdin {
 		if opts.PromptSet || opts.ListModels {
@@ -921,8 +972,21 @@ func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool)
 		opts.Effort = norm
 	}
 	if opts.Version {
-		fmt.Fprintf(stdout, "Lyonex %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
+		fmt.Fprintf(stdout, "Lyon Business %s (%s/%s)\n", Version, runtime.GOOS, runtime.GOARCH)
 		return opts, 0, true
+	}
+	if opts.Install {
+		exe, err := executablePath()
+		if err != nil {
+			fmt.Fprintf(stderr, "cannot locate the running executable: %v\n", err)
+			return opts, 1, true
+		}
+		code, _ := installSelf(exe, opts.InstallDir, stdout, stderr)
+		return opts, code, true
+	}
+	if opts.InstallDir != "" {
+		fmt.Fprintln(stderr, "--dir requires install")
+		return opts, 2, true
 	}
 	if opts.CompactBytes < 0 {
 		fmt.Fprintln(stderr, "--compact-bytes must be non-negative")
@@ -1000,8 +1064,8 @@ func printHelp(w io.Writer) {
 		fmt.Fprintf(w, "%s%s\n          %s\n", indent, spec, text(zh, en))
 	}
 
-	fmt.Fprintln(w, text("Lyonex · Go 终端与编程助手", fmt.Sprintf("Lyonex %s - AI coding agent CLI", Version)))
-	fmt.Fprintln(w, "\nUsage: lyonex [OPTIONS] [MODE]\n\nArguments:")
+	fmt.Fprintln(w, text("Lyon Business · Go 终端与编程助手", fmt.Sprintf("Lyon Business %s - AI coding agent CLI", Version)))
+	fmt.Fprintln(w, "\nUsage: lyon-business [OPTIONS] [MODE]\n\nArguments:")
 	fmt.Fprintf(w, "  [MODE]  %s [default: alternate] [possible values: alternate, inline]\n", text("inline 使用原生滚动历史，不进入备用屏幕", "Use inline for native scrollback without the alternate screen"))
 	fmt.Fprintln(w, "\nOptions:")
 	option("-s, --session <SESSION>", "按 ID 或前缀恢复会话 [aliases: -r, --resume]", "Resume a session by ID or prefix [aliases: -r, --resume]")
@@ -1016,7 +1080,9 @@ func printHelp(w io.Writer) {
 	option("--quality <fast|standard|thorough>", "设置质量级别（默认 standard）", "Set quality (default: standard)")
 	option("--verify <auto|game|visual|e2e|code>", "选择验证方式（默认 auto）", "Select verification (default: auto)")
 	option("--strict-verify", "仅用于 -p，验证结果不是 PASS 时以状态码 1 退出", "With -p, exit 1 unless the engine verdict is PASS")
-	option("--api <chat|responses>", "指定 API 模式", "Override the API mode")
+	option("--api <chat|responses|anthropic|gemini|azure|azure-responses|ollama|bedrock|auto>", "指定 API 协议（auto 按端点和模型选择）", "Override the API protocol (auto reads the endpoint and model)")
+	option("--api-version <YYYY-MM-DD[-preview]>", "指定 Azure API 版本（默认由协议决定）", "Override the Azure API version (the protocol default otherwise)")
+	option("--aws-region <REGION>", "指定 Bedrock 的 AWS 区域（无 base URL 时据此推导运行时根地址）", "AWS region for Bedrock: the signing region, and the runtime root when no base URL is given")
 	option("--allow-read", "允许读取工具，无需确认", "Allow read tools without asking")
 	option("--allow-write", "允许写入工具，无需确认", "Allow write tools without asking")
 	option("--allow-shell", "允许 Shell 工具，无需确认", "Allow shell tools without asking")
@@ -1038,6 +1104,7 @@ func printHelp(w io.Writer) {
 	option("--max-read-calls <N>", "限制探索性读取次数（0 表示禁止，省略则使用默认限制）", "Limit exploration reads (0 blocks all; omit for the default limit)")
 	option("--runtime-info", "离线显示本地运行设置并退出，支持 --output-format json", "Show local runtime settings offline and exit (supports --output-format json)")
 	option("--doctor", "检查工作区、沙箱、权限、审计存储、模型配置和桌面环境后退出；任一项 FAIL 则退出码为 1，支持 --output-format json", "Check workspace, sandbox, permissions, audit storage, model config and desktop env, then exit (exit 1 on any FAIL; supports --output-format json)")
+	option("install [--dir <PATH>]", "把当前可执行文件复制到用户 bin 目录（默认 ~/.local/bin）并加入 PATH 后退出；Windows 写入 HKCU\\Environment\\Path", "Copy this executable into the user bin directory (default ~/.local/bin), add it to PATH and exit; Windows updates HKCU\\Environment\\Path")
 	option("--list-models", "列出已配置和缓存的模型并退出，支持 --json", "List configured and cached models and exit (supports --json)")
 	option("--probe", "与 --list-models 一起测试模型可用性（缓存 24 小时，可能产生费用）", "Test availability with --list-models (24h cache; charges may apply)")
 	option("--vision", "与 --list-models --probe 一起用随机图片测试视觉能力（独立缓存 24 小时，可能产生费用）", "Test a random image with --list-models --probe (separate 24h cache; charges may apply)")
@@ -1053,7 +1120,7 @@ func printHelp(w io.Writer) {
 	fmt.Fprintln(w, text("\n交互命令：", "\nInteractive commands:"))
 	fmt.Fprintln(w, text("  /permissions once [cancel]  强制审批下一条命令；按 5 仅本次无沙箱执行（如可用）", "  /permissions once [cancel]  Review the next command; press 5 to run unsandboxed once when available"))
 	fmt.Fprintln(w, `  /help /connect /models /effort /thinking /permissions /trust /language /mode
-  /new /sessions /resume /theme /density /compact /diff /cd /tasks /skills /clear /doctor /status /exit
+  /new /sessions /resume /theme /density /copy-mode /copy /compact /diff /cd /tasks /skills /clear /doctor /status /exit
   /hooks /agents /mcps (/mcp) /swarm /plugins /workflow /memory /remember /forget
   /undo /redo /fork /pin /unpin /export /worktrees /update
   /btw /rename /handoff /timeline /context /usage /add-dir /boost /review
@@ -1160,7 +1227,7 @@ func (a *app) runHeadless(prompt string) int {
 	if sessionID := strings.TrimSpace(a.engine.SessionID); sessionID != "" {
 		releaseLock, err := sharing.AcquireHostLock(sessionID)
 		if err != nil {
-			fmt.Fprintf(a.stderr, "error: session %s: %v\n", sessionID, err)
+			fmt.Fprintf(ui.ErrorWriter(a.stderr), "error: session %s: %v\n", sessionID, err)
 			return 1
 		}
 		defer func() { _ = releaseLock() }()
@@ -1172,7 +1239,7 @@ func (a *app) runHeadless(prompt string) int {
 
 		msgs, recovered, rev, err := a.store.RecoverWALWithRevision(sessionID)
 		if err != nil {
-			fmt.Fprintf(a.stderr, "error: load session %q: %v\n", sessionID, err)
+			fmt.Fprintf(ui.ErrorWriter(a.stderr), "error: load session %q: %v\n", sessionID, err)
 			return 1
 		}
 		if len(recovered) > 0 {
@@ -1228,6 +1295,7 @@ func (a *app) runHeadless(prompt string) int {
 		})
 	}
 	hooks := agent.Hooks{
+		ThinkingVisible: func() bool { return false }, // Headless channels are not interactive thinking history.
 		OnThinkingDelta: func(delta string) {
 			if outFmt == "stream-json" {
 				if delta != "" {
@@ -1384,10 +1452,10 @@ func (a *app) runHeadless(prompt string) int {
 		}
 		var quotaErr *model.QuotaError
 		if errors.As(err, &quotaErr) {
-			fmt.Fprintln(a.stderr, quotaErr.Error())
+			ui.PrintError(a.stderr, quotaErr.Error())
 			return 1
 		}
-		fmt.Fprintln(a.stderr, err.Error())
+		ui.PrintError(a.stderr, err.Error())
 		return 1
 	}
 	if res == nil {
@@ -1420,7 +1488,7 @@ func (a *app) runHeadless(prompt string) int {
 		}
 	}
 	if res.StopReason != "" {
-		fmt.Fprintf(a.stderr, "[lyonex] %s: incomplete; resume with lyonex -s %s -p \"continue\"\n", res.StopReason, a.engine.SessionID)
+		fmt.Fprintf(a.stderr, "[lyon-business] %s: incomplete; resume with lyon-business -s %s -p \"continue\"\n", res.StopReason, a.engine.SessionID)
 		return 1
 	}
 	if a.opts.StrictVerify && res.Verification != "PASS" {
@@ -1492,7 +1560,7 @@ func (a *app) runInteractive() int {
 
 	link, msgs, recovered, rev, err := a.electSessionHost(a.engine.SessionID)
 	if err != nil {
-		fmt.Fprintf(a.stderr, "error: session %s: %v\n", a.engine.SessionID, err)
+		fmt.Fprintf(ui.ErrorWriter(a.stderr), "error: session %s: %v\n", a.engine.SessionID, err)
 		return 1
 	}
 	a.engine.Messages = msgs
@@ -1517,7 +1585,7 @@ func (a *app) runInteractive() int {
 		fmt.Fprintln(a.stdout, "Notice: "+notice)
 	}
 	if len(a.engine.Messages) > 0 {
-		renderSessionReplay(a.stdout, a.lang, a.engine.Messages, a.term.Color())
+		renderSessionReplay(a.stdout, a.lang, a.engine.Messages, a.term.Color(), a)
 	}
 	// From here the banner and replay are redrawn whenever the fullscreen grid
 	// changes; an inline terminal keeps its scrollback and is left alone.
@@ -1559,7 +1627,7 @@ func (a *app) runInteractive() int {
 				promptCancel()
 			}
 		}()
-		label := "lyonex> "
+		label := "lyon-business> "
 		if a.term.FullScreen() {
 			label = "› "
 			a.redrawScreen()
@@ -1578,7 +1646,7 @@ func (a *app) runInteractive() int {
 		}
 		draft = ""
 		if err != nil {
-			fmt.Fprintln(a.stderr, err.Error())
+			ui.PrintError(a.stderr, err.Error())
 			return 1
 		}
 		if eof {
@@ -1758,11 +1826,9 @@ func (a *app) applyPendingModel() {
 	a.recordSessionModel(pending.model)
 }
 
-// redrawScreen repaints the banner and the session replay on the fullscreen
-// grid after it changed size, with the banner cut to the new width. It runs
-// before the prompt reads again, so the dock repaints itself right after.
+// Reflow the retained styled transcript, not a reconstruction from model history.
 func (a *app) redrawScreen() {
-	if !a.term.FullScreen() {
+	if !a.term.InAltScreen() {
 		return
 	}
 	cols, rows := a.term.Size()
@@ -1770,15 +1836,7 @@ func (a *app) redrawScreen() {
 		return
 	}
 	a.screenCols, a.screenRows = cols, rows
-	a.term.Repaint(func() {
-		fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))
-		if notice := a.untrustedProjectNotice(); notice != "" {
-			fmt.Fprintln(a.stdout, "Notice: "+notice)
-		}
-		if len(a.engine.Messages) > 0 {
-			renderSessionReplay(a.stdout, a.lang, a.engine.Messages, a.term.Color())
-		}
-	})
+	a.term.ReflowTranscript()
 }
 
 func (a *app) bannerInfo() ui.BannerInfo {

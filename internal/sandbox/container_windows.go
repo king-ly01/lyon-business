@@ -37,10 +37,10 @@ const (
 	// containerTempName is the private TEMP directory, created inside the
 	// workspace so the workspace grant already covers it and nothing else is
 	// touched. It is removed when the launch ends.
-	containerTempName = ".lyonex-tmp"
+	containerTempName = ".lyon-business-tmp"
 	// containerProfilePrefix names the AppContainer profiles this backend creates;
 	// the suffix is random, so no two launches share a profile or its SID.
-	containerProfilePrefix = "lyonex.sandbox."
+	containerProfilePrefix = "lyon-business.sandbox."
 	// containerDrainGrace bounds the wait for the streams once the tree is gone.
 	containerDrainGrace = 10 * time.Second
 	// containerKillWait bounds the wait for a terminated process to report its code.
@@ -830,7 +830,7 @@ func newAppContainerProfile() (*appContainerProfile, error) {
 	if err != nil {
 		return nil, err
 	}
-	sid, err := createAppContainerProfile(name, name, "Lyonex sandbox profile, deleted after one command")
+	sid, err := createAppContainerProfile(name, name, "Lyon Business sandbox profile, deleted after one command")
 	if err != nil {
 		return nil, err
 	}

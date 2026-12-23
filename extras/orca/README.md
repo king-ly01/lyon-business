@@ -4,7 +4,7 @@
 
 ```text
 /absolute/node /absolute/lyon-acp.mjs /absolute/lyon
-/absolute/node /absolute/lyon-acp.mjs /absolute/lyonex
+/absolute/node /absolute/lyon-acp.mjs /absolute/lyon-business
 "C:\Program Files\nodejs\node.exe" "C:\Apps\lyon-acp.mjs" "C:\Apps\lyon.exe"
 ```
 

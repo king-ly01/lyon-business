@@ -8,11 +8,11 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 func (a *app) bannerTools() string {

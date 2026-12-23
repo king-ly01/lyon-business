@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 // Both tests below deliver a real SIGINT to the test process. os.Process.Signal

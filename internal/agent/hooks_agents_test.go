@@ -8,18 +8,18 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func TestEngineHooksPreBlockAndPostNote(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ws := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(ws, ".lyonex"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hooksJSON := `{
@@ -30,7 +30,7 @@ func TestEngineHooksPreBlockAndPostNote(t *testing.T) {
 			{"matcher": "read_file", "command": "echo 'post_hook_seen'"}
 		]
 	}`
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(ws, "note.txt"), []byte("hello"), 0o644); err != nil {

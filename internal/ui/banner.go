@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/i18n"
 	"github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
 )
@@ -23,18 +23,26 @@ type BannerInfo struct {
 
 var palette = [][5]int{{70, 83, 107, 60, 90}, {149, 163, 188, 146, 90}, {243, 246, 255, 255, 97}, {101, 242, 208, 86, 96}, {130, 168, 255, 111, 94}, {167, 139, 250, 141, 95}, {244, 114, 182, 212, 95}, {112, 227, 168, 79, 92}, {255, 208, 128, 222, 93}, {255, 133, 147, 210, 91}, {181, 154, 255, 141, 95}, {98, 221, 251, 81, 96}, {210, 219, 235, 189, 37}}
 
+func trueColor() bool {
+	ct := strings.ToLower(os.Getenv("COLORTERM"))
+	return ct == "truecolor" || ct == "24bit" || strings.Contains(os.Getenv("TERM"), "direct") || os.Getenv("WT_SESSION") != ""
+}
+
 func tint(s string, p [5]int, color bool) string {
+	return styledTint(s, p, color, "", "")
+}
+
+func styledTint(s string, p [5]int, color bool, attributes, ansiAttributes string) string {
 	if !color || s == "" {
 		return s
 	}
-	ct, term := os.Getenv("COLORTERM"), os.Getenv("TERM")
-	if ct == "truecolor" || ct == "24bit" || strings.Contains(term, "direct") {
-		return fmt.Sprintf("\033[38;2;%d;%d;%dm%s\033[0m", p[0], p[1], p[2], s)
+	if trueColor() {
+		return fmt.Sprintf("\033[%s38;2;%d;%d;%dm%s\033[0m", attributes, p[0], p[1], p[2], s)
 	}
-	if strings.Contains(term, "256") {
-		return fmt.Sprintf("\033[38;5;%dm%s\033[0m", p[3], s)
+	if strings.Contains(os.Getenv("TERM"), "256") {
+		return fmt.Sprintf("\033[%s38;5;%dm%s\033[0m", attributes, p[3], s)
 	}
-	return fmt.Sprintf("\033[%dm%s\033[0m", p[4], s)
+	return fmt.Sprintf("\033[%s%dm%s\033[0m", ansiAttributes, p[4], s)
 }
 func paint(s string, i int, color bool) string { return tint(s, palette[i], color) }
 
@@ -111,13 +119,13 @@ func RenderBanner(info BannerInfo, color bool) string {
 	mini := w < 76 || info.Density == "compact"
 	version := info.Version
 	if version == "" {
-		version = "0.15.3"
+		version = "0.16.0"
 	}
 	// The frame follows the grid, leaving a column of margin on each side.
 	n := w - 2
-	title := "Lyonex " + version + " · Go / "
+	title := "Lyon Business " + version + " · Go / "
 	if info.Docked {
-		title = "Lyonex " + bannerText(version) + " / "
+		title = "Lyon Business " + bannerText(version) + " / "
 	}
 	if sigil {
 		title += "SIGIL"
@@ -188,7 +196,7 @@ func RenderBanner(info BannerInfo, color bool) string {
 			if info.Docked {
 				lines = [5]string{"AI Coding Agent", model, middle(path, 26), "mode: " + bannerText(info.Mode) + " · tools: " + bannerText(info.Tools), ""}
 			} else {
-				lines = [5]string{"AI Coding Agent", model, middle(path, 26), "Lyonex · Go", fmt.Sprintf("%s · MCP: %d · Skills: %d", info.API, info.MCPCount, info.SkillCount)}
+				lines = [5]string{"AI Coding Agent", model, middle(path, 26), "Lyon Business · Go", fmt.Sprintf("%s · MCP: %d · Skills: %d", info.API, info.MCPCount, info.SkillCount)}
 			}
 			for i, a := range art {
 				row(a, gap+lines[i], false)

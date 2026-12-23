@@ -197,7 +197,7 @@ func TestNetworkDenyOffNeedsNoFilesystemBackend(t *testing.T) {
 		t.Fatalf("off with deny must bootstrap the filter: %v", cmd.Args)
 	}
 
-	outside, err := os.MkdirTemp("/var/tmp", "lyonex-net-off-*")
+	outside, err := os.MkdirTemp("/var/tmp", "lyon-business-net-off-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +409,7 @@ func (s *echoServers) assertNoHit(t *testing.T, what string) {
 // loopback reachable, and the test process serving on loopback is itself untouched.
 func TestNetworkDenyBlocksLoopbackUDPAndChildren(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	unixDir, err := os.MkdirTemp("/tmp", "lyonex-net-unix-*")
+	unixDir, err := os.MkdirTemp("/tmp", "lyon-business-net-unix-*")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -16,24 +16,24 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 const testPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2ZQAAAABJRU5ErkJggg=="
 
 func TestHelperMCPServer(t *testing.T) {
-	if os.Getenv("GO_LYONEX_TEST_MCP_SERVER") != "1" {
+	if os.Getenv("GO_LYON_BUSINESS_TEST_MCP_SERVER") != "1" {
 		return
 	}
-	if marker := os.Getenv("GO_LYONEX_TEST_MCP_MARKER"); marker != "" {
+	if marker := os.Getenv("GO_LYON_BUSINESS_TEST_MCP_MARKER"); marker != "" {
 		if err := os.WriteFile(marker, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	framed := os.Getenv("GO_LYONEX_TEST_MCP_FRAMING") == "lsp"
+	framed := os.Getenv("GO_LYON_BUSINESS_TEST_MCP_FRAMING") == "lsp"
 	writer := bufio.NewWriter(os.Stdout)
 	writeMessage := func(v any) {
 		data, err := json.Marshal(v)
@@ -71,7 +71,7 @@ func TestHelperMCPServer(t *testing.T) {
 
 		switch req.Method {
 		case "initialize":
-			if os.Getenv("GO_LYONEX_TEST_MCP_INIT_FAIL") == "1" {
+			if os.Getenv("GO_LYON_BUSINESS_TEST_MCP_INIT_FAIL") == "1" {
 				fmt.Fprintln(os.Stderr, "helper init failed on request")
 				writeMessage(map[string]any{
 					"jsonrpc": "2.0",
@@ -83,7 +83,7 @@ func TestHelperMCPServer(t *testing.T) {
 				})
 				continue
 			}
-			if os.Getenv("GO_LYONEX_TEST_MCP_SEND_PING") == "1" {
+			if os.Getenv("GO_LYON_BUSINESS_TEST_MCP_SEND_PING") == "1" {
 				writeMessage(map[string]any{
 					"jsonrpc": "2.0",
 					"id":      "server-ping-1",
@@ -97,7 +97,7 @@ func TestHelperMCPServer(t *testing.T) {
 					"protocolVersion": "2024-11-05",
 					"capabilities":    map[string]any{},
 					"serverInfo": map[string]any{
-						"name":    "lyonex-test",
+						"name":    "lyon-business-test",
 						"version": "0.1.0",
 					},
 				},
@@ -198,7 +198,7 @@ func TestHelperMCPServer(t *testing.T) {
 		}
 	}
 
-	if os.Getenv("GO_LYONEX_TEST_MCP_HANG") == "1" {
+	if os.Getenv("GO_LYON_BUSINESS_TEST_MCP_HANG") == "1" {
 		for {
 			time.Sleep(time.Hour)
 		}
@@ -212,7 +212,7 @@ func helperServerConfig(t *testing.T, extraEnv map[string]string) config.MCPServ
 		t.Fatalf("os.Executable: %v", err)
 	}
 	env := map[string]string{
-		"GO_LYONEX_TEST_MCP_SERVER": "1",
+		"GO_LYON_BUSINESS_TEST_MCP_SERVER": "1",
 	}
 	for k, v := range extraEnv {
 		env[k] = v
@@ -227,7 +227,7 @@ func helperServerConfig(t *testing.T, extraEnv map[string]string) config.MCPServ
 func TestUntrustedMCPStart(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	marker := filepath.Join(t.TempDir(), "started")
-	cfg := helperServerConfig(t, map[string]string{"GO_LYONEX_TEST_MCP_MARKER": marker})
+	cfg := helperServerConfig(t, map[string]string{"GO_LYON_BUSINESS_TEST_MCP_MARKER": marker})
 	opts := StartOptions{Scope: "project"}
 	if c, err := StartClientWithOptions(t.Context(), "blocked", cfg, opts); c != nil || !errors.Is(err, ErrUntrustedProjectMCP) {
 		t.Fatalf("client = %v, err = %v", c, err)
@@ -258,7 +258,7 @@ func TestStartAllWithTrust(t *testing.T) {
 	project := map[string]config.MCPServerConfig{
 		"shared": remote.config(),
 		"remote": remote.config(),
-		"local":  helperServerConfig(t, map[string]string{"GO_LYONEX_TEST_MCP_MARKER": marker}),
+		"local":  helperServerConfig(t, map[string]string{"GO_LYON_BUSINESS_TEST_MCP_MARKER": marker}),
 		"off":    {Disabled: true},
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
@@ -404,7 +404,7 @@ func TestClientLSPFraming(t *testing.T) {
 	defer cancel()
 
 	c, err := StartClient(ctx, "lsp", helperServerConfig(t, map[string]string{
-		"GO_LYONEX_TEST_MCP_FRAMING": "lsp",
+		"GO_LYON_BUSINESS_TEST_MCP_FRAMING": "lsp",
 	}))
 	if err != nil {
 		t.Fatalf("StartClient: %v", err)
@@ -439,7 +439,7 @@ func TestClientPingFromServer(t *testing.T) {
 	defer cancel()
 
 	c, err := StartClient(ctx, "ping", helperServerConfig(t, map[string]string{
-		"GO_LYONEX_TEST_MCP_SEND_PING": "1",
+		"GO_LYON_BUSINESS_TEST_MCP_SEND_PING": "1",
 	}))
 	if err != nil {
 		t.Fatalf("StartClient with server ping: %v", err)
@@ -458,7 +458,7 @@ func TestManagerStartAllAndRegisterTools(t *testing.T) {
 	servers := map[string]config.MCPServerConfig{
 		"good":     helperServerConfig(t, nil),
 		"disabled": {Command: "/nonexistent/disabled", Disabled: true},
-		"bad":      {Command: "/nonexistent/lyonex-mcp-missing"},
+		"bad":      {Command: "/nonexistent/lyon-business-mcp-missing"},
 	}
 
 	m, errs := StartAll(ctx, servers)
@@ -548,7 +548,7 @@ func TestCloseKillsProcessGroup(t *testing.T) {
 	defer cancel()
 
 	c, err := StartClient(ctx, "hang", helperServerConfig(t, map[string]string{
-		"GO_LYONEX_TEST_MCP_HANG": "1",
+		"GO_LYON_BUSINESS_TEST_MCP_HANG": "1",
 	}))
 	if err != nil {
 		t.Fatalf("StartClient: %v", err)
@@ -581,7 +581,7 @@ func TestStartClientInitializeErrorIncludesStderrTail(t *testing.T) {
 	defer cancel()
 
 	_, err := StartClient(ctx, "noisy", helperServerConfig(t, map[string]string{
-		"GO_LYONEX_TEST_MCP_INIT_FAIL": "1",
+		"GO_LYON_BUSINESS_TEST_MCP_INIT_FAIL": "1",
 	}))
 	want := `mcp server "noisy" initialize: mcp error -1: helper initialize refused (stderr: helper init failed on request)`
 	if err == nil || err.Error() != want {
@@ -698,5 +698,19 @@ func TestToolTimeoutPrecedence(t *testing.T) {
 	t.Setenv("LYON_MCP_TOOL_TIMEOUT", "11")
 	if c.toolTimeout("video") != 11*time.Second {
 		t.Fatal("global")
+	}
+}
+
+func TestMergeEnvStripsProviderCredentialsUnlessOverridden(t *testing.T) {
+	base := config.WithoutProviderCredentials([]string{"PATH=/bin", "OPENAI_API_KEY=sk-leak", "ANTHROPIC_API_KEY=sk-ant"})
+	got := mergeEnv(base, map[string]string{"MCP_TOKEN": "x", "OPENAI_API_KEY": "sk-explicit"})
+	want := []string{"PATH=/bin", "MCP_TOKEN=x", "OPENAI_API_KEY=sk-explicit"}
+	if strings.Join(got, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("env = %v", got)
+	}
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "OPENAI_API_KEY=") && kv != "OPENAI_API_KEY=sk-explicit" {
+			t.Fatalf("inherited credential survived: %s", kv)
+		}
 	}
 }

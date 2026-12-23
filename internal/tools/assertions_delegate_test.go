@@ -29,9 +29,9 @@ func TestVerifyDelegateRequiresAnArtifactAssertion(t *testing.T) {
 		name   string
 		checks []string
 	}{
-		{"process_running only", []string{`{"kind":"process_running","name":"lyonex-no-such-process-9f3a","expected":false}`}},
+		{"process_running only", []string{`{"kind":"process_running","name":"lyon-business-no-such-process-9f3a","expected":false}`}},
 		{"window_title only", []string{`{"kind":"window_title","pattern":"."}`}},
-		{"both signals", []string{`{"kind":"process_running","name":"lyonex-no-such-process-9f3a","expected":false}`, `{"kind":"window_title","pattern":"."}`}},
+		{"both signals", []string{`{"kind":"process_running","name":"lyon-business-no-such-process-9f3a","expected":false}`, `{"kind":"window_title","pattern":"."}`}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			failures, err := VerifyDelegate(ws, parse(tc.checks...))
@@ -47,7 +47,7 @@ func TestVerifyDelegateRequiresAnArtifactAssertion(t *testing.T) {
 	// Beside an artifact check the signals count for what they are: one that
 	// passes adds no failure, and the artifact check closes the requirement.
 	failures, err := VerifyDelegate(ws, parse(
-		`{"kind":"process_running","name":"lyonex-no-such-process-9f3a","expected":false}`,
+		`{"kind":"process_running","name":"lyon-business-no-such-process-9f3a","expected":false}`,
 		`{"kind":"file_exists","path":"out.txt","expected":false}`,
 	))
 	if err != nil || len(failures) != 0 {

@@ -14,17 +14,17 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/store"
 )
 
 const e2eTestPNGBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2ZQAAAABJRU5ErkJggg=="
 
 // TestE2EHelperMCPServer acts as a self-contained stdio MCP server when invoked by TestE2EMCPStdioImageMultimodal.
 func TestE2EHelperMCPServer(t *testing.T) {
-	if os.Getenv("LYONEX_E2E_MCP_HELPER") != "1" {
+	if os.Getenv("LYON_BUSINESS_E2E_MCP_HELPER") != "1" {
 		return
 	}
 
@@ -299,9 +299,9 @@ func TestE2EHeadlessMultiStepNativeTools(t *testing.T) {
 	if err != nil || string(planData) != "alpha-beta" {
 		t.Errorf("notes/plan.txt = (%q, %v), want alpha-beta", string(planData), err)
 	}
-	memData, err := os.ReadFile(filepath.Join(ws, ".lyonex", "memory.json"))
+	memData, err := os.ReadFile(filepath.Join(ws, ".lyon-business", "memory.json"))
 	if err != nil || !strings.Contains(string(memData), "Always verify E2E") {
-		t.Errorf(".lyonex/memory.json = (%q, %v)", string(memData), err)
+		t.Errorf(".lyon-business/memory.json = (%q, %v)", string(memData), err)
 	}
 	assertNoForbiddenCLI(t, stdout+stderr)
 }
@@ -321,7 +321,7 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 	runGitForE2E(t, ws, "commit", "-m", "initial commit")
 
 	// Prepare workspace skill for /skills.
-	skillDir := filepath.Join(ws, ".lyonex", "skills", "e2e-skill")
+	skillDir := filepath.Join(ws, ".lyon-business", "skills", "e2e-skill")
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +494,7 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 		"zh-TW (繁體中文)",
 		"e2e-skill",
 		"E2E check helper",
-		"Lyonex Status",
+		"Lyon Business Status",
 		"Language: zh-TW",
 		"Model: e2e-beta",
 		"Permissions: read=allow write=allow shell=allow web=deny mcp=ask",
@@ -510,11 +510,11 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 	if gotLang := config.LoadLanguage(); gotLang != "zh-TW" {
 		t.Errorf("persisted language = %q, want zh-TW", gotLang)
 	}
-	projPerm, err := os.ReadFile(filepath.Join(ws, ".lyonex", "permissions.json"))
+	projPerm, err := os.ReadFile(filepath.Join(ws, ".lyon-business", "permissions.json"))
 	if err != nil || !strings.Contains(string(projPerm), `"write": "allow"`) {
 		t.Errorf("project permissions.json = (%q, %v)", string(projPerm), err)
 	}
-	globPerm, err := os.ReadFile(filepath.Join(cfgDir, "lyonex", "permissions.json"))
+	globPerm, err := os.ReadFile(filepath.Join(cfgDir, "lyon-business", "permissions.json"))
 	if err != nil || !strings.Contains(string(globPerm), `"shell": "allow"`) {
 		t.Errorf("global permissions.json = (%q, %v)", string(globPerm), err)
 	}
@@ -551,7 +551,7 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 		"Language: zh-TW (繁體中文)",
 		"Permissions: read=allow write=allow shell=allow web=ask mcp=ask",
 		// The notice speaks zh-TW, the language in effect when /language en was typed.
-		"介面語言已切換為: en (English)。重新啟動 Lyonex 後全部介面生效。",
+		"介面語言已切換為: en (English)。重新啟動 Lyon Business 後全部介面生效。",
 		"Goodbye!",
 	} {
 		if !strings.Contains(out2, want) {
@@ -688,7 +688,7 @@ func TestE2EApprovalPopupNavigationAndRecoverableError(t *testing.T) {
 	if !strings.Contains(afterFirst, "4. Always allow this exact command globally (4)") || !strings.Contains(afterFirst, "\"echo should-not-run\"") {
 		t.Errorf("shell approval must offer the global rule for the exact command:\n%s", afterFirst)
 	}
-	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "permission-rules.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "permission-rules.json")); !os.IsNotExist(err) {
 		t.Errorf("a denied call saved a rule: %v", err)
 	}
 	if !strings.Contains(out, "Completed with session write and recovered error.") {
@@ -715,7 +715,7 @@ func configureVisionMCP(t *testing.T, ws string) {
 				Command: exe,
 				Args:    []string{"-test.run=^TestE2EHelperMCPServer$"},
 				Env: map[string]string{
-					"LYONEX_E2E_MCP_HELPER": "1",
+					"LYON_BUSINESS_E2E_MCP_HELPER": "1",
 				},
 			},
 		},
@@ -724,10 +724,10 @@ func configureVisionMCP(t *testing.T, ws string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(ws, ".lyonex"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "mcp.json"), cfgBytes, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "mcp.json"), cfgBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

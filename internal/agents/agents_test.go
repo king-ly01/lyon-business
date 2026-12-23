@@ -84,8 +84,8 @@ func TestDiscoverProjectOverridesGlobal(t *testing.T) {
 	workspace := t.TempDir()
 	xdg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", xdg)
-	project := filepath.Join(workspace, ".lyonex", "agents", "local.md")
-	global := filepath.Join(xdg, "lyonex", "agents")
+	project := filepath.Join(workspace, ".lyon-business", "agents", "local.md")
+	global := filepath.Join(xdg, "lyon-business", "agents")
 	writeFile(t, project, "---\nname: Reviewer\n---\nproject")
 	writeFile(t, filepath.Join(global, "reviewer.md"), "global")
 	writeFile(t, filepath.Join(global, "writer.md"), "write")
@@ -110,7 +110,7 @@ func TestDiscoverDefaultHomeConfigDir(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", home)
 
-	globalFile := filepath.Join(home, ".config", "lyonex", "agents", "auditor.md")
+	globalFile := filepath.Join(home, ".config", "lyon-business", "agents", "auditor.md")
 	writeFile(t, globalFile, "---\nmode: readonly\n---\naudit")
 
 	got, err := Discover(workspace)
@@ -204,19 +204,19 @@ func TestDiscoverLyonAndLyonexPriority(t *testing.T) {
 		t.Setenv("XDG_CONFIG_HOME", xdg)
 		t.Setenv("HOME", filepath.Join(root, "home"))
 
-		// 1. <ws>/.lyonex/agents (highest priority)
-		writeFile(t, filepath.Join(workspace, ".lyonex", "agents", "shared.md"), "---\nname: Shared\neffort: high\n---\nfrom-project-lyonex")
-		writeFile(t, filepath.Join(workspace, ".lyonex", "agents", "p1.md"), "only-project-lyonex")
+		// 1. <ws>/.lyon-business/agents (highest priority)
+		writeFile(t, filepath.Join(workspace, ".lyon-business", "agents", "shared.md"), "---\nname: Shared\neffort: high\n---\nfrom-project-lyon-business")
+		writeFile(t, filepath.Join(workspace, ".lyon-business", "agents", "p1.md"), "only-project-lyon-business")
 
 		// 2. <ws>/.lyon/agents
 		writeFile(t, filepath.Join(workspace, ".lyon", "agents", "shared.md"), "---\nname: shared\n---\nfrom-project-lyon")
 		writeFile(t, filepath.Join(workspace, ".lyon", "agents", "lyon-override.md"), "---\nname: LyonOverride\neffort: med\n---\nfrom-project-lyon")
 		writeFile(t, filepath.Join(workspace, ".lyon", "agents", "p2.md"), "only-project-lyon")
 
-		// 3. <xdg>/lyonex/agents
-		writeFile(t, filepath.Join(xdg, "lyonex", "agents", "lyon-override.md"), "---\nname: lyonoverride\n---\nfrom-global-lyonex")
-		writeFile(t, filepath.Join(xdg, "lyonex", "agents", "g-shared.md"), "---\nname: GShared\n---\nfrom-global-lyonex")
-		writeFile(t, filepath.Join(xdg, "lyonex", "agents", "g1.md"), "only-global-lyonex")
+		// 3. <xdg>/lyon-business/agents
+		writeFile(t, filepath.Join(xdg, "lyon-business", "agents", "lyon-override.md"), "---\nname: lyonoverride\n---\nfrom-global-lyon-business")
+		writeFile(t, filepath.Join(xdg, "lyon-business", "agents", "g-shared.md"), "---\nname: GShared\n---\nfrom-global-lyon-business")
+		writeFile(t, filepath.Join(xdg, "lyon-business", "agents", "g1.md"), "only-global-lyon-business")
 
 		// 4. <xdg>/lyon/agents (lowest priority)
 		writeFile(t, filepath.Join(xdg, "lyon", "agents", "g-shared.md"), "---\nname: gshared\n---\nfrom-global-lyon")
@@ -240,15 +240,15 @@ func TestDiscoverLyonAndLyonexPriority(t *testing.T) {
 				t.Errorf("agent %q = %+v, want prompt=%q scope=%q effort=%q", name, a, wantPrompt, wantScope, wantEffort)
 			}
 		}
-		check("shared", "from-project-lyonex", ScopeProject, "high")
-		check("p1", "only-project-lyonex", ScopeProject, "")
+		check("shared", "from-project-lyon-business", ScopeProject, "high")
+		check("p1", "only-project-lyon-business", ScopeProject, "")
 		check("lyonoverride", "from-project-lyon", ScopeProject, "medium")
 		check("p2", "only-project-lyon", ScopeProject, "")
-		check("gshared", "from-global-lyonex", ScopeGlobal, "")
-		check("g1", "only-global-lyonex", ScopeGlobal, "")
+		check("gshared", "from-global-lyon-business", ScopeGlobal, "")
+		check("g1", "only-global-lyon-business", ScopeGlobal, "")
 		check("g2", "only-global-lyon", ScopeGlobal, "low")
 
-		// Empty workspace discovers only global directories (lyonex/agents > lyon/agents).
+		// Empty workspace discovers only global directories (lyon-business/agents > lyon/agents).
 		globalOnly, err := Discover("")
 		if err != nil {
 			t.Fatal(err)
@@ -256,7 +256,7 @@ func TestDiscoverLyonAndLyonexPriority(t *testing.T) {
 		if len(globalOnly) != 4 {
 			t.Fatalf("len(globalOnly) = %d, want 4: %+v", len(globalOnly), globalOnly)
 		}
-		if a, ok := Find(globalOnly, "lyonoverride"); !ok || a.SystemPrompt != "from-global-lyonex" || a.Scope != ScopeGlobal {
+		if a, ok := Find(globalOnly, "lyonoverride"); !ok || a.SystemPrompt != "from-global-lyon-business" || a.Scope != ScopeGlobal {
 			t.Errorf("empty workspace lyonoverride = %+v, ok=%v", a, ok)
 		}
 		if a, ok := Find(globalOnly, "g2"); !ok || a.SystemPrompt != "only-global-lyon" || a.Scope != ScopeGlobal {

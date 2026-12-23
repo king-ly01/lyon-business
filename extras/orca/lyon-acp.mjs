@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
 const binary = process.argv[2]
-if (!binary || !isAbsolute(binary)) throw Error('Expected an absolute Lyon or Lyonex executable path')
+if (!binary || !isAbsolute(binary)) throw Error('Expected an absolute Lyon or Lyon Business executable path')
 const options = process.argv.slice(3)
 const flags = new Set()
 while (['--allow-read', '--legacy-argv'].includes(options[0])) flags.add(options.shift())
@@ -122,7 +122,12 @@ function alive(pid) {
 
 function signal(pid, name) {
   try { process.kill(pid, name) }
-  catch (err) { if (err.code !== 'ESRCH') throw err }
+  // ESRCH: already gone. EPERM: nothing here that is ours to signal, which is
+  // also what a group whose members have all exited says on macOS until they are
+  // reaped (XNU's killpg1 walks past zombies and reports the empty walk as EPERM),
+  // the state a backend is in while its last lines are read. Either way there is
+  // nothing left to stop, and no error may replace the turn's own outcome.
+  catch (err) { if (err.code !== 'ESRCH' && err.code !== 'EPERM') throw err }
 }
 
 // Every process below `pid` right now, whatever process group it is in.

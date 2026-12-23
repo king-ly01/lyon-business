@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 // CachedModelInfo represents a model entry stored in the supplier model cache.
@@ -426,6 +428,18 @@ func (p Profile) ModelScope() string {
 	key, ok := p.ModelCredential()
 	if !ok {
 		return ""
+	}
+	return p.ModelScopeForKey(key)
+}
+
+// ModelScopeForKey is ModelScope for a credential the caller has already
+// resolved, so a listing is stored under the scope it was read with.
+func (p Profile) ModelScopeForKey(key string) string {
+	// A native listing is bound to the protocol identity as a whole, so a
+	// switch of protocol, version, region or auth mode on the same endpoint
+	// starts a new inventory; the legacy key stays with the compatible wires.
+	if api, err := model.ResolveAPI(p.API, p.BaseURL, p.Model); err == nil && api.Native() {
+		return model.NativeScope(api, p.BaseURL, p.Options(), key)
 	}
 	return ModelScope(p.BaseURL, key)
 }

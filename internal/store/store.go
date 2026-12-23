@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"io"
 	"os"
 	"path/filepath"
@@ -18,8 +18,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 type SessionMeta struct {
@@ -50,7 +50,7 @@ type Store struct {
 
 func (s *Store) Dir() string { return s.dir }
 
-// Open opens the session store under $XDG_DATA_HOME/lyonex/sessions.
+// Open opens the session store under $XDG_DATA_HOME/lyon-business/sessions.
 func Open() (*Store, error) {
 	dataDir, err := config.DataDir()
 	if err != nil {

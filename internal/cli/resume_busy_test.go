@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 type lockedBuffer struct {
@@ -44,7 +44,7 @@ func TestResumeAndSessionsSwitchWhileTurnActive(t *testing.T) {
 	for _, cmdPrefix := range []string{"/resume ", "/sessions "} {
 		t.Run(strings.TrimSpace(cmdPrefix), func(t *testing.T) {
 			ws, _, _ := setupEnv(t, "en")
-			t.Setenv("LYONEX_NO_BG_REFRESH", "1")
+			t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "1")
 
 			st, err := store.Open()
 			if err != nil {
@@ -178,7 +178,7 @@ func TestResumeAndSessionsSwitchWhileTurnActive(t *testing.T) {
 
 func TestResumeInvalidIDDoesNotCancelActiveTurn(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
-	t.Setenv("LYONEX_NO_BG_REFRESH", "1")
+	t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "1")
 
 	st, err := store.Open()
 	if err != nil {
@@ -336,7 +336,7 @@ func settleTurns(t *testing.T, a *app) {
 func busyApp(t *testing.T, out *lockedBuffer, release chan struct{}) (*app, *io.PipeWriter, *store.SessionMeta, func(), func()) {
 	t.Helper()
 	ws, _, _ := setupEnv(t, "en")
-	t.Setenv("LYONEX_NO_BG_REFRESH", "1")
+	t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "1")
 	st, err := store.Open()
 	if err != nil {
 		t.Fatalf("store.Open: %v", err)
@@ -461,7 +461,7 @@ func TestBusyNewParksTurnAndFreesThePromptAtOnce(t *testing.T) {
 		t.Fatalf("background turns = %d, want 1", a.backgroundTurns())
 	}
 	got := out.String()
-	for _, want := range []string{"Previous task moved to background.", "Started new session:", "Lyonex "} {
+	for _, want := range []string{"Previous task moved to background.", "Started new session:", "Lyon Business "} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
@@ -531,7 +531,7 @@ func TestBusyForkCopiesSavedHistoryAndResetsUndo(t *testing.T) {
 		t.Errorf("fork store = %+v", saved)
 	}
 	got := out.String()
-	for _, want := range []string{"Forked session:", "you> long running prompt", "Lyonex "} {
+	for _, want := range []string{"Forked session:", "you> long running prompt", "Lyon Business "} {
 		if !strings.Contains(got, want) {
 			t.Errorf("output missing %q:\n%s", want, got)
 		}
@@ -544,7 +544,7 @@ func TestBusyForkCopiesSavedHistoryAndResetsUndo(t *testing.T) {
 
 func TestBusyKeysKeepApprovalOwnershipAndHandOtherTextToThePrompt(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
-	t.Setenv("LYONEX_NO_BG_REFRESH", "1")
+	t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "1")
 	st, err := store.Open()
 	if err != nil {
 		t.Fatal(err)

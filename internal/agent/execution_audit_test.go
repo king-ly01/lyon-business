@@ -13,11 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func auditedEngine(t *testing.T, allow bool) (*Engine, string) {
@@ -178,7 +178,7 @@ func TestAuditVerifyAndReadRules(t *testing.T) {
 	if a.verdict() != "PASS" {
 		t.Fatal(a.checklist())
 	}
-	putFile(t, filepath.Join(e.Workspace, ".lyonex", "permission-rules.json"), `{"deny":["read_file(secret)"]}`)
+	putFile(t, filepath.Join(e.Workspace, ".lyon-business", "permission-rules.json"), `{"deny":["read_file(secret)"]}`)
 	for id, raw := range map[string]string{"mixed": strings.Replace(args, `}]`, `},{"kind":"file_exists","path":"secret"}]`, 1), "top": strings.Replace(args, `"checks"`, `"path":"secret","checks"`, 1)} {
 		if out := call(id, manage, raw); out.Status != ToolBlocked || strings.Contains(out.Output, "business_verified") {
 			t.Fatal(out)
@@ -286,7 +286,7 @@ func TestUnsandboxedSessionPolicy(t *testing.T) {
 	t.Setenv(sandbox.NetworkEnv, "invalid")
 	blocked()
 	t.Setenv(sandbox.NetworkEnv, "")
-	rules := filepath.Join(e.Workspace, ".lyonex", "permission-rules.json")
+	rules := filepath.Join(e.Workspace, ".lyon-business", "permission-rules.json")
 	putFile(t, rules, `{"ask":["command_prefix(echo)"]}`)
 	blocked()
 	putFile(t, rules, `{"deny":["command_prefix(echo)"]}`)
@@ -317,7 +317,7 @@ func TestWorkingSandboxGlobalAuto(t *testing.T) {
 	if out := shellArgsCall(t, ctx, e, &tools.ShellTool{}, escalationArgs); out.Status != ToolBlocked || !prompted {
 		t.Fatal(out)
 	}
-	dir, err := os.MkdirTemp("/var/tmp", "lyonex-outside-")
+	dir, err := os.MkdirTemp("/var/tmp", "lyon-business-outside-")
 	if err != nil {
 		t.Skip(err)
 	}

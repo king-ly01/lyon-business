@@ -23,11 +23,11 @@ func openNotes(root string, write bool) (*os.File, error) {
 	}
 	defer unix.Close(parent)
 	if write {
-		if err := unix.Mkdirat(parent, ".lyonex", 0700); err != nil && err != unix.EEXIST {
+		if err := unix.Mkdirat(parent, ".lyon-business", 0700); err != nil && err != unix.EEXIST {
 			return nil, err
 		}
 	}
-	dir, err := unix.Openat(parent, ".lyonex", dirFlags, 0)
+	dir, err := unix.Openat(parent, ".lyon-business", dirFlags, 0)
 	if err != nil {
 		return nil, err
 	}

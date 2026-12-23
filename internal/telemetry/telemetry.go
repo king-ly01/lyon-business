@@ -2,8 +2,8 @@
 // a random UUID v4 installation id plus at most one non-blocking ping per UTC day
 // carrying {install_id, app, version, os, arch}. Prompts, paths and keys are never sent.
 //
-// Nothing is generated, written or sent unless LYON_TELEMETRY=1 (or LYONEX_TELEMETRY=1) opts in;
-// LYONEX_NO_TELEMETRY=1, LYON_NO_TELEMETRY=1, DO_NOT_TRACK=1 or CI=1 always win over the opt-in.
+// Nothing is generated, written or sent unless LYON_TELEMETRY=1 (or LYON_BUSINESS_TELEMETRY=1) opts in;
+// LYON_BUSINESS_NO_TELEMETRY=1, LYON_NO_TELEMETRY=1, DO_NOT_TRACK=1 or CI=1 always win over the opt-in.
 // Pings go only to an absolute https endpoint and never follow redirects.
 package telemetry
 
@@ -22,17 +22,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 // DefaultEndpoint is the optional build-time heartbeat URL, for example
-// -ldflags "-X github.com/king-ly01/lyonex/internal/telemetry.DefaultEndpoint=https://…".
-// It is used only while neither LYONEX_TELEMETRY_URL nor LYON_TELEMETRY_URL is set, and only
+// -ldflags "-X github.com/king-ly01/lyon-business/internal/telemetry.DefaultEndpoint=https://…".
+// It is used only while neither LYON_BUSINESS_TELEMETRY_URL nor LYON_TELEMETRY_URL is set, and only
 // when it is an absolute https URL; anything else disables pings.
 var DefaultEndpoint = "https://stat.ai-union.club/lyon-telemetry/v1/ping"
 
 const (
-	appName       = "lyonex"
+	appName       = "lyon-business"
 	installIDFile = "installation_id"
 	stateFile     = "telemetry-state.json"
 	pingTimeout   = 2 * time.Second
@@ -98,14 +98,14 @@ func SpawnDailyPing(version string) {
 }
 
 // optedIn reports whether the user explicitly enabled telemetry with LYON_TELEMETRY=1 or
-// LYONEX_TELEMETRY=1 (only the exact value 1). Opt-outs and CI are checked first and always win.
+// LYON_BUSINESS_TELEMETRY=1 (only the exact value 1). Opt-outs and CI are checked first and always win.
 func optedIn() bool {
-	for _, key := range []string{"LYONEX_NO_TELEMETRY", "LYON_NO_TELEMETRY", "DO_NOT_TRACK", "CI"} {
+	for _, key := range []string{"LYON_BUSINESS_NO_TELEMETRY", "LYON_NO_TELEMETRY", "DO_NOT_TRACK", "CI"} {
 		if isTruthy(os.Getenv(key)) {
 			return false
 		}
 	}
-	for _, key := range []string{"LYON_TELEMETRY", "LYONEX_TELEMETRY"} {
+	for _, key := range []string{"LYON_TELEMETRY", "LYON_BUSINESS_TELEMETRY"} {
 		if strings.TrimSpace(os.Getenv(key)) == "1" {
 			return true
 		}
@@ -121,12 +121,12 @@ func isTruthy(raw string) bool {
 	return false
 }
 
-// endpoint returns the address to ping, or "" when pings are disabled. LYONEX_TELEMETRY_URL,
+// endpoint returns the address to ping, or "" when pings are disabled. LYON_BUSINESS_TELEMETRY_URL,
 // then LYON_TELEMETRY_URL, then DefaultEndpoint: the first one that is set decides alone, and an
 // explicit override that is empty, malformed, http or carries credentials disables pings instead
 // of falling back to the default address.
 func endpoint() string {
-	for _, key := range []string{"LYONEX_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
+	for _, key := range []string{"LYON_BUSINESS_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
 		if raw, ok := os.LookupEnv(key); ok {
 			return httpsEndpoint(raw)
 		}

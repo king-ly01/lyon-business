@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func shellOnceEngine(t *testing.T, opts permissions.CLIOverrides) *Engine {
@@ -47,7 +47,7 @@ const escalationArgs = `{"command":"echo ran >> marker","sandbox_permissions":"r
 
 func TestMandatoryCommandReview(t *testing.T) {
 	e := shellOnceEngine(t, permissions.CLIOverrides{})
-	dir := filepath.Join(e.Workspace, ".lyonex")
+	dir := filepath.Join(e.Workspace, ".lyon-business")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

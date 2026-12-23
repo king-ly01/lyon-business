@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 // Circuit breaker thresholds for repeated identical failures and consecutive

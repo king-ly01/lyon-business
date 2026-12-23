@@ -99,7 +99,7 @@ func runTrialWorker(ctx context.Context, command string, result *trialResult) (c
 	if _, err = NetworkFromEnv(); err != nil {
 		return -1, err
 	}
-	root, err := os.MkdirTemp("", "lyonex-trial-")
+	root, err := os.MkdirTemp("", "lyon-business-trial-")
 	if err != nil {
 		return -1, err
 	}

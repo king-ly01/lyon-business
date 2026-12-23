@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/hooks"
 )
 
 func setup(t *testing.T) (workspace, global, project string) {
@@ -22,7 +22,7 @@ func setup(t *testing.T) (workspace, global, project string) {
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	workspace = t.TempDir()
-	return workspace, filepath.Join(xdg, "lyonex", "hooks.json"), filepath.Join(workspace, ".lyonex", "hooks.json")
+	return workspace, filepath.Join(xdg, "lyon-business", "hooks.json"), filepath.Join(workspace, ".lyon-business", "hooks.json")
 }
 
 func write(t *testing.T, path, data string) {
@@ -105,7 +105,7 @@ func TestLiveProjectTrust(t *testing.T) {
 		t.Fatalf("untrusted reload did not drop project rules: %+v", pre)
 	}
 	other := t.TempDir()
-	write(t, filepath.Join(other, ".lyonex", "hooks.json"), `{`)
+	write(t, filepath.Join(other, ".lyon-business", "hooks.json"), `{`)
 	trusted = true
 	if err := m.ReloadWithTrust(other, true); err == nil || m.Workspace() != ws || m.ProjectAllowed() {
 		t.Fatal("failed reload changed manager state")
@@ -159,7 +159,7 @@ func TestLoadAndReload(t *testing.T) {
 	}
 	pre, post = m.Rules()
 	next := t.TempDir()
-	bad := filepath.Join(next, ".lyonex", "hooks.json")
+	bad := filepath.Join(next, ".lyon-business", "hooks.json")
 	write(t, global, `{}`)
 	write(t, bad, `{`)
 	if _, err := hooks.Load(next); err == nil || !strings.Contains(err.Error(), "parse "+bad+":") {
@@ -183,8 +183,8 @@ func TestLoadAndReload(t *testing.T) {
 func TestGlobalHookWorkspace(t *testing.T) {
 	ws, global, _ := setup(t)
 	write(t, global, `{
-		"pre_tool":[{"command":"printf '%s' \"$LYONEX_WORKSPACE\" > pre"}],
-		"post_tool":[{"command":"pwd -P; echo \"$LYONEX_WORKSPACE\""}]
+		"pre_tool":[{"command":"printf '%s' \"$LYON_BUSINESS_WORKSPACE\" > pre"}],
+		"post_tool":[{"command":"pwd -P; echo \"$LYON_BUSINESS_WORKSPACE\""}]
 	}`)
 	check := func(m *hooks.Manager, dir string) {
 		t.Helper()
@@ -212,7 +212,7 @@ func TestGlobalHookWorkspace(t *testing.T) {
 	}
 	check(m, next)
 	bad := t.TempDir()
-	write(t, filepath.Join(bad, ".lyonex", "hooks.json"), `{`)
+	write(t, filepath.Join(bad, ".lyon-business", "hooks.json"), `{`)
 	if err := m.Reload(bad); err == nil {
 		t.Fatal("expected project parse error")
 	}
@@ -231,7 +231,7 @@ func TestConcurrentReload(t *testing.T) {
 	ws, _, project := setup(t)
 	other := t.TempDir()
 	write(t, project, `{"pre_tool":[{"command":"a"}],"post_tool":[{"command":"a"}]}`)
-	write(t, filepath.Join(other, ".lyonex", "hooks.json"), `{"pre_tool":[{"command":"b"}],"post_tool":[{"command":"b"}]}`)
+	write(t, filepath.Join(other, ".lyon-business", "hooks.json"), `{"pre_tool":[{"command":"b"}],"post_tool":[{"command":"b"}]}`)
 	m := load(t, ws)
 	for name, dir := range map[string]string{"a": ws, "b": other} {
 		t.Run(name, func(t *testing.T) {
@@ -268,7 +268,7 @@ func TestReloadEmptyWorkspace(t *testing.T) {
 	write(t, global, `{"pre_tool":[{"command":"echo global"}]}`)
 	write(t, project, `{"pre_tool":[{"command":"echo project"}]}`)
 	t.Chdir(t.TempDir())
-	write(t, filepath.Join(".lyonex", "hooks.json"), `{"pre_tool":[{"command":"echo cwd"}]}`)
+	write(t, filepath.Join(".lyon-business", "hooks.json"), `{"pre_tool":[{"command":"echo cwd"}]}`)
 	m := load(t, ws)
 	if pre, _ := m.Rules(); len(pre) != 2 {
 		t.Fatalf("expected global+project rules, got %+v", pre)
@@ -290,7 +290,7 @@ func TestLoadWithoutConfigDir(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("HOME", "")
-	write(t, filepath.Join(ws, ".lyonex", "hooks.json"), `{"pre_tool":[{"command":"echo local"}]}`)
+	write(t, filepath.Join(ws, ".lyon-business", "hooks.json"), `{"pre_tool":[{"command":"echo local"}]}`)
 	m := load(t, ws)
 	pre, _ := m.Rules()
 	if len(pre) != 1 || pre[0].Scope != hooks.ScopeProject || pre[0].Command != "echo local" {
@@ -330,11 +330,11 @@ func checkInput(t *testing.T, ws string, want map[string]any) {
 
 func TestRunPreTool(t *testing.T) {
 	ws, _, project := setup(t)
-	for _, key := range []string{"LYONEX_HOOK_EVENT", "LYONEX_TOOL_NAME", "LYONEX_WORKSPACE"} {
+	for _, key := range []string{"LYON_BUSINESS_HOOK_EVENT", "LYON_BUSINESS_TOOL_NAME", "LYON_BUSINESS_WORKSPACE"} {
 		t.Setenv(key, "stale")
 	}
 	write(t, project, `{"pre_tool":[
-		{"command":"cat > input; echo \"$LYONEX_HOOK_EVENT $LYONEX_TOOL_NAME $LYONEX_WORKSPACE\" > env"},
+		{"command":"cat > input; echo \"$LYON_BUSINESS_HOOK_EVENT $LYON_BUSINESS_TOOL_NAME $LYON_BUSINESS_WORKSPACE\" > env"},
 		{"matcher":"write","command":"echo '  denied  ' >&2; exit 2"},
 		{"matcher":"write","command":"touch unexpected"}
 	]}`)
@@ -447,7 +447,7 @@ func TestPreToolCancelKillsChild(t *testing.T) {
 func TestRunPostTool(t *testing.T) {
 	ws, _, project := setup(t)
 	write(t, project, `{"post_tool":[
-		{"command":"cat > input; echo \"  $LYONEX_HOOK_EVENT $LYONEX_TOOL_NAME $LYONEX_WORKSPACE  \""},
+		{"command":"cat > input; echo \"  $LYON_BUSINESS_HOOK_EVENT $LYON_BUSINESS_TOOL_NAME $LYON_BUSINESS_WORKSPACE  \""},
 		{"command":"echo problem >&2; exit 2"},
 		{"command":"echo '  '"},
 		{"command":"echo after >&2"}

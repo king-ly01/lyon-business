@@ -21,16 +21,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 const (
 	testTokenEnv    = "TEST_MCP_TOKEN"
 	testToken       = "runtime-only-value"
 	testHeaderName  = "X-Test-Header"
-	testHeaderValue = "lyonex-test-header-value"
+	testHeaderValue = "lyon-business-test-header-value"
 )
 
 var (
@@ -247,7 +247,7 @@ func requestResult(method string, params json.RawMessage) any {
 		return map[string]any{
 			"protocolVersion": p.ProtocolVersion,
 			"capabilities":    map[string]any{},
-			"serverInfo":      map[string]any{"name": "lyonex-test", "version": "0.0.0"},
+			"serverInfo":      map[string]any{"name": "lyon-business-test", "version": "0.0.0"},
 		}
 	case "tools/list":
 		return map[string]any{"tools": richToolList()}
@@ -296,10 +296,10 @@ func toolResult(name string, args json.RawMessage) map[string]any {
 }
 
 func TestHelperRichMCPServer(t *testing.T) {
-	if os.Getenv("GO_LYONEX_TEST_MCP_RICH") != "1" {
+	if os.Getenv("GO_LYON_BUSINESS_TEST_MCP_RICH") != "1" {
 		return
 	}
-	noise := os.Getenv("GO_LYONEX_TEST_MCP_RICH_NOISE") == "true"
+	noise := os.Getenv("GO_LYON_BUSINESS_TEST_MCP_RICH_NOISE") == "true"
 	out := bufio.NewWriter(os.Stdout)
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -328,8 +328,8 @@ func richServerConfig(t *testing.T, noise bool) config.MCPServerConfig {
 		Command: exe,
 		Args:    []string{"-test.run=^TestHelperRichMCPServer$"},
 		Env: map[string]string{
-			"GO_LYONEX_TEST_MCP_RICH":       "1",
-			"GO_LYONEX_TEST_MCP_RICH_NOISE": strconv.FormatBool(noise),
+			"GO_LYON_BUSINESS_TEST_MCP_RICH":       "1",
+			"GO_LYON_BUSINESS_TEST_MCP_RICH_NOISE": strconv.FormatBool(noise),
 		},
 	}
 }
@@ -603,8 +603,8 @@ func TestClientHTTPSessionAndHeaders(t *testing.T) {
 			if err := json.Unmarshal(reqs[0].msg.Params, &init); err != nil {
 				t.Fatalf("parse initialize params: %v", err)
 			}
-			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyonex" || init.ClientInfo.Version != "0.15.3" {
-				t.Errorf("initialize params = %+v, want protocolVersion, lyonex and version 0.15.3", init)
+			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyon-business" || init.ClientInfo.Version != "0.16.0" {
+				t.Errorf("initialize params = %+v, want protocolVersion, lyon-business and version 0.16.0", init)
 			}
 		})
 	}
@@ -707,7 +707,7 @@ func TestStartClientHTTPValidation(t *testing.T) {
 			t.Errorf("empty token: client=%v err=%v, want an error", c, err)
 		}
 
-		const unsetEnv = "LYONEX_TEST_MCP_TOKEN_UNSET"
+		const unsetEnv = "LYON_BUSINESS_TEST_MCP_TOKEN_UNSET"
 		t.Setenv(unsetEnv, "x")
 		_ = os.Unsetenv(unsetEnv)
 		cfg := f.config()

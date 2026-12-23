@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 // Status values recorded in a WALEntry. WALStatusInterrupted is synthetic: it

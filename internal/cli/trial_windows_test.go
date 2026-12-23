@@ -4,10 +4,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 func TestTrialOnlyLocalHostCanReview(t *testing.T) {

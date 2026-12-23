@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 type probeResult struct {
@@ -41,13 +40,7 @@ type listedModel struct {
 }
 
 func (m listedModel) probeAPI() string {
-	if m.profile.AutoAPI {
-		return model.Protocol("", m.Model)
-	}
-	if m.profile.API != "" {
-		return m.profile.API
-	}
-	return cmp.Or(strings.TrimSpace(os.Getenv("LYONEX_API")), model.Protocol("", m.Model))
+	return effectiveAPI(m.profile, m.Model)
 }
 
 func (m listedModel) key() string {
@@ -240,7 +233,7 @@ func probeOne(row listedModel, vision bool) string {
 	defer cancel()
 	row.profile.API = row.probeAPI()
 	client := (&app{lang: "en"}).clientFor(row.profile).CloneWithMaxRetries(0)
-	if client == nil || (row.scope != "" && config.ModelScope(client.BaseURL, client.APIKey) != row.scope) {
+	if client == nil || (row.scope != "" && row.profile.ModelScopeForKey(client.APIKey) != row.scope) {
 		return "missing_key"
 	}
 	var err error
@@ -291,5 +284,5 @@ func suggestAlternative(w io.Writer, p config.Profile, fallback []string) {
 	if candidate != "" {
 		fmt.Fprintf(w, "Try --model %s. ", candidate)
 	}
-	fmt.Fprintln(w, "Check quota and authentication, or find another model with lyonex --list-models --probe.")
+	fmt.Fprintln(w, "Check quota and authentication, or find another model with lyon-business --list-models --probe.")
 }

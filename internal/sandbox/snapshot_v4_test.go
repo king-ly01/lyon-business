@@ -16,7 +16,7 @@ import (
 
 func TestApplyMixedRoundTrip(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
-	snapshotWriteTree(t, src, map[string]string{"z": "old", "dir/m": "a", "keep": "ok", ".env": "secret", ".lyonex-tmp/x": "tmp", "dir/.git/x": "private"})
+	snapshotWriteTree(t, src, map[string]string{"z": "old", "dir/m": "a", "keep": "ok", ".env": "secret", ".lyon-business-tmp/x": "tmp", "dir/.git/x": "private"})
 	base := make(map[string]BaselineEntry)
 	if err := copySnapshotWithBaseline(t.Context(), src, dst, defaultSnapshotLimits(), base); err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestApplyRejectUnsafeTree(t *testing.T) {
 			}
 		})
 	}
-	for _, path := range []string{".env.local", "nested/.git/x", ".lyonex-tmp/x", "x/secret.PEM", strings.Repeat("a/", 64) + "x"} {
+	for _, path := range []string{".env.local", "nested/.git/x", ".lyon-business-tmp/x", "x/secret.PEM", strings.Repeat("a/", 64) + "x"} {
 		dst := t.TempDir()
 		snapshotWriteTree(t, dst, map[string]string{path: "bad"})
 		if ops, err := buildApplyDiff(t.Context(), dst, nil); err == nil || ops != nil {

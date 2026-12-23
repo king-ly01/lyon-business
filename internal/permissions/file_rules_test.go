@@ -19,7 +19,7 @@ func writeFileRules(t *testing.T, dir, body string) {
 }
 
 func TestFileRuleDecisions(t *testing.T) {
-	cfg := filepath.Join(isolateConfig(t), "lyonex")
+	cfg := filepath.Join(isolateConfig(t), "lyon-business")
 	ws := t.TempDir()
 	m, err := NewManager(ws, CLIOverrides{})
 	if err != nil {
@@ -33,7 +33,7 @@ func TestFileRuleDecisions(t *testing.T) {
 	}
 	// Command rules keep working next to path rules.
 	writeFileRules(t, cfg, `{"allow":["command_prefix(echo)"],"deny":["read_file(~/.ssh/id_rsa)"]}`)
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"deny":["read_file(.env)","write_file(secrets/../lock.txt)","command(git clean -fd)"],"ask":["list_dir(secrets/)","edit_file(src/generated)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"deny":["read_file(.env)","write_file(secrets/../lock.txt)","command(git clean -fd)"],"ask":["list_dir(secrets/)","edit_file(src/generated)"]}`)
 	if d, _, err := m.EvaluateCommand("shell", "echo ok"); err != nil || d != Allow {
 		t.Fatalf("echo: %q %v", d, err)
 	}
@@ -103,26 +103,26 @@ func TestFileRuleDecisions(t *testing.T) {
 	if err := m.CheckSnapshotReads(); err == nil || !errors.Is(err, ErrSnapshotReads) || !strings.Contains(err.Error(), "read_file("+filepath.Join("~", ".ssh", "id_rsa")+")") {
 		t.Fatalf("snapshot reads: %v", err)
 	}
-	writeFileRules(t, cfg, `{"deny":["write_file(~/.config/lyonex/permissions.json)"]}`)
+	writeFileRules(t, cfg, `{"deny":["write_file(~/.config/lyon-business/permissions.json)"]}`)
 	if err := m.CheckSnapshotReads(); err == nil || !strings.Contains(err.Error(), "deny read_file(.env) in") {
 		t.Fatalf("project read: %v", err)
 	}
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"deny":["write_file(lock.txt)"],"ask":["edit_file(src/generated)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"deny":["write_file(lock.txt)"],"ask":["edit_file(src/generated)"]}`)
 	if err := m.CheckSnapshotReads(); err != nil {
 		t.Fatalf("write rules only: %v", err)
 	}
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"ask":["list_dir(secrets)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"ask":["list_dir(secrets)"]}`)
 	if err := m.CheckSnapshotReads(); err == nil || !strings.Contains(err.Error(), "ask list_dir(secrets)") {
 		t.Fatalf("list ask: %v", err)
 	}
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"deny":["view_image(logo.png)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"deny":["view_image(logo.png)"]}`)
 	if err := m.CheckSnapshotReads(); err == nil || !strings.Contains(err.Error(), "deny view_image(logo.png)") {
 		t.Fatalf("view ask: %v", err)
 	}
 }
 
 func TestFileRuleInvalidFiles(t *testing.T) {
-	cfg := filepath.Join(isolateConfig(t), "lyonex")
+	cfg := filepath.Join(isolateConfig(t), "lyon-business")
 	ws := t.TempDir()
 	m, err := NewManager(ws, CLIOverrides{})
 	if err != nil {
@@ -151,7 +151,7 @@ func TestFileRuleInvalidFiles(t *testing.T) {
 	}
 	// The global file is clear again; a broken project file still fails closed.
 	writeFileRules(t, cfg, `{"deny":["write_file(lock.txt)"]}`)
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"deny":["read_file(.env)"}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"deny":["read_file(.env)"}`)
 	if d, _, err := m.EvaluateFile("write_file", []string{filepath.Join(ws, "x")}); err == nil || d != Deny {
 		t.Fatalf("project: %q %v", d, err)
 	}
@@ -159,7 +159,7 @@ func TestFileRuleInvalidFiles(t *testing.T) {
 		t.Fatalf("project snapshot: %v", err)
 	}
 	// A project file cannot turn its rules off with allow either.
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"allow":["read_file(.env)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"allow":["read_file(.env)"]}`)
 	if _, _, err := m.EvaluateFile("read_file", []string{filepath.Join(ws, ".env")}); err == nil {
 		t.Fatal("project allow accepted")
 	}
@@ -202,7 +202,7 @@ func TestFilePathKey(t *testing.T) {
 	// Rules follow the same comparison.
 	isolateConfig(t)
 	ws := t.TempDir()
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"deny":["read_file(Secret.txt)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"deny":["read_file(Secret.txt)"]}`)
 	m, err := NewManager(ws, CLIOverrides{})
 	if err != nil {
 		t.Fatal(err)

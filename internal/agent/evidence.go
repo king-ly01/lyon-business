@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 var (

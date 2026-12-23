@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyon-business/internal/store"
 )
 
 const spillDefaultLimit = 80

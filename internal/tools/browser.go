@@ -11,7 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"io"
 	"net"
 	"net/http"
@@ -29,7 +29,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 const (
@@ -214,7 +214,7 @@ func (t *BrowserTool) ensureStartedLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	userDataDir, err := os.MkdirTemp("", "lyonex-browser-*")
+	userDataDir, err := os.MkdirTemp("", "lyon-business-browser-*")
 	if err != nil {
 		return fmt.Errorf("create browser profile dir: %w", err)
 	}
@@ -264,7 +264,7 @@ func (t *BrowserTool) ensureStartedLocked(ctx context.Context) error {
 		}
 		if !found {
 			if sandboxFailure {
-				errCh <- errors.New("no usable browser sandbox: select a supported browser with LYONEX_CHROME_BIN")
+				errCh <- errors.New("no usable browser sandbox: select a supported browser with LYON_BUSINESS_CHROME_BIN")
 			} else if err := scanner.Err(); err != nil {
 				errCh <- fmt.Errorf("read browser stderr: %w", err)
 			} else {
@@ -736,7 +736,7 @@ func (t *BrowserTool) execScreenshotLocked(ctx context.Context, env *Env, safePa
 }
 
 // validateBrowserURL enforces http/https scheme and SSRF protection unless
-// LYONEX_BROWSER_ALLOW_LOCALHOST=1 is set.
+// LYON_BUSINESS_BROWSER_ALLOW_LOCALHOST=1 is set.
 func validateBrowserURL(ctx context.Context, rawURL string) (*url.URL, error) {
 	trimmed := strings.TrimSpace(rawURL)
 	if trimmed == "" {
@@ -752,7 +752,7 @@ func validateBrowserURL(ctx context.Context, rawURL string) (*url.URL, error) {
 	if u.Hostname() == "" {
 		return nil, errors.New("URL host is required")
 	}
-	if os.Getenv("LYONEX_BROWSER_ALLOW_LOCALHOST") != "1" {
+	if osport.Getenv("BROWSER_ALLOW_LOCALHOST") != "1" {
 		if err := checkHostSafe(ctx, u.Hostname()); err != nil {
 			return nil, err
 		}
@@ -762,14 +762,14 @@ func validateBrowserURL(ctx context.Context, rawURL string) (*url.URL, error) {
 
 func discoverChromeBinary() (string, error) {
 	home, _ := os.UserHomeDir()
-	return discoverChromeBinaryWithEnv(os.Getenv("LYONEX_CHROME_BIN"), home, exec.LookPath)
+	return discoverChromeBinaryWithEnv(osport.Getenv("CHROME_BIN"), home, exec.LookPath)
 }
 
 func discoverChromeBinaryWithEnv(envBin, home string, lookPath func(string) (string, error)) (string, error) {
 	if p := strings.TrimSpace(envBin); p != "" {
 		info, err := os.Stat(p)
 		if err != nil || info.IsDir() {
-			return "", fmt.Errorf("LYONEX_CHROME_BIN %q is not a valid executable file", p)
+			return "", fmt.Errorf("LYON_BUSINESS_CHROME_BIN %q is not a valid executable file", p)
 		}
 		return p, nil
 	}
@@ -815,7 +815,7 @@ func discoverChromeBinaryWithEnv(envBin, home string, lookPath func(string) (str
 			}
 		}
 	}
-	return "", errors.New("no Chromium/Chrome binary found (set LYONEX_CHROME_BIN or install Playwright/Chromium)")
+	return "", errors.New("no Chromium/Chrome binary found (set LYON_BUSINESS_CHROME_BIN or install Playwright/Chromium)")
 }
 
 func discoverPageTargetWS(ctx context.Context, port string) (string, error) {

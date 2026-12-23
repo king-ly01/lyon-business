@@ -16,15 +16,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 type v043SyncBuffer struct {
@@ -44,11 +44,11 @@ func (b *v043SyncBuffer) Write(p []byte) (int, error) {
 	n, err := b.buf.Write(p)
 	s := b.buf.String()
 	b.mu.Unlock()
-	if strings.Contains(s, "lyonex> ") {
+	if strings.Contains(s, "lyon-business> ") {
 		b.readyOnce.Do(func() { close(b.ready) })
 	}
-	if bytes.Contains(p, []byte("lyonex> ")) {
-		b.promptCount.Add(int32(bytes.Count(p, []byte("lyonex> "))))
+	if bytes.Contains(p, []byte("lyon-business> ")) {
+		b.promptCount.Add(int32(bytes.Count(p, []byte("lyon-business> "))))
 	}
 	return n, err
 }
@@ -209,8 +209,8 @@ func TestV043CustomAgentsDiscoveryActivationResetAndSwarm(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
 	v043WriteFile(t, filepath.Join(ws, ".lyon", "agents", "planner.md"),
 		"---\nname: planner\ndescription: Architecture planner\nmode: readonly\neffort: high\n---\nLYON_PLANNER_PROMPT\n")
-	v043WriteFile(t, filepath.Join(ws, ".lyonex", "agents", "coder.md"),
-		"---\nname: coder\ndescription: Careful coder\nmode: auto\neffort: medium\n---\nLYONEX_CODER_PROMPT\n")
+	v043WriteFile(t, filepath.Join(ws, ".lyon-business", "agents", "coder.md"),
+		"---\nname: coder\ndescription: Careful coder\nmode: auto\neffort: medium\n---\nLYON_BUSINESS_CODER_PROMPT\n")
 
 	var mu sync.Mutex
 	var reqBodies []map[string]any
@@ -251,7 +251,7 @@ func TestV043CustomAgentsDiscoveryActivationResetAndSwarm(t *testing.T) {
 		i18n.T("en", "agent_switched", "planner"),
 		"* planner",
 		".lyon/agents",
-		".lyonex/agents",
+		".lyon-business/agents",
 		i18n.T("en", "agent_switched", "coder"),
 		i18n.T("en", "agent_reset"),
 	} {
@@ -289,10 +289,10 @@ func TestV043CustomAgentsDiscoveryActivationResetAndSwarm(t *testing.T) {
 	if !strings.Contains(sysOf(bodies[0]), "LYON_PLANNER_PROMPT") || bodies[0]["reasoning_effort"] != "high" {
 		t.Fatalf("turn 0 planner activation failed: effort=%v sys=%s", bodies[0]["reasoning_effort"], sysOf(bodies[0]))
 	}
-	if !strings.Contains(sysOf(bodies[1]), "LYONEX_CODER_PROMPT") || bodies[1]["reasoning_effort"] != "medium" {
+	if !strings.Contains(sysOf(bodies[1]), "LYON_BUSINESS_CODER_PROMPT") || bodies[1]["reasoning_effort"] != "medium" {
 		t.Fatalf("turn 1 coder activation failed: effort=%v sys=%s", bodies[1]["reasoning_effort"], sysOf(bodies[1]))
 	}
-	if strings.Contains(sysOf(bodies[2]), "LYONEX_CODER_PROMPT") || strings.Contains(sysOf(bodies[2]), "LYON_PLANNER_PROMPT") || bodies[2]["reasoning_effort"] != "low" {
+	if strings.Contains(sysOf(bodies[2]), "LYON_BUSINESS_CODER_PROMPT") || strings.Contains(sysOf(bodies[2]), "LYON_PLANNER_PROMPT") || bodies[2]["reasoning_effort"] != "low" {
 		t.Fatalf("turn 2 /agents off restore failed: effort=%v sys=%s", bodies[2]["reasoning_effort"], sysOf(bodies[2]))
 	}
 	swarmPrompt := userLast(bodies[3])
@@ -326,8 +326,8 @@ func TestV043NewSlashCommands(t *testing.T) {
 			t.Fatal(err)
 		}
 		v043WriteFile(t, filepath.Join(ws, "main.go"), "package main\n\nfunc main() { println(\"changed\") }\n")
-		v043WriteFile(t, filepath.Join(ws, ".lyonex", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: demo skill\n---\nSkill body.\n")
-		v043WriteFile(t, filepath.Join(ws, ".lyonex", "agents", "helper.md"), "---\nname: helper\ndescription: Helper\n---\nHelp.\n")
+		v043WriteFile(t, filepath.Join(ws, ".lyon-business", "skills", "demo", "SKILL.md"), "---\nname: demo\ndescription: demo skill\n---\nSkill body.\n")
+		v043WriteFile(t, filepath.Join(ws, ".lyon-business", "agents", "helper.md"), "---\nname: helper\ndescription: Helper\n---\nHelp.\n")
 
 		var mu sync.Mutex
 		var bodies []map[string]any
@@ -616,7 +616,7 @@ func TestV043ReplayAndTimelineSetEscapeHTMLFalse(t *testing.T) {
 			{ID: "c1", Type: "function", Function: model.FunctionCall{Name: "shell", Arguments: `{"command":"a && b <c >d"}`}},
 		}},
 		{Role: "tool", ToolCallID: "c1", Name: "shell", Content: "ok"},
-	}, false)
+	}, false, nil)
 	if !strings.Contains(replayOut.String(), `a && b <c >d`) || strings.Contains(replayOut.String(), `\u0026`) {
 		t.Fatalf("renderSessionReplay HTML-escaped tool args:\n%s", replayOut.String())
 	}
@@ -656,7 +656,7 @@ func TestV043HeadlessUsageNewlineAndEffortFlag(t *testing.T) {
 			t.Fatalf("want one new session with a nonempty ID, got %+v", sessions)
 		}
 		id := sessions[0].ID
-		wantStderr := fmt.Sprintf("Session ID: %s · Resume: lyonex --resume %s -p \"continue\"\n\n⛁ Tokens: 10 prompt, 5 completion, 15 total\n", id, id)
+		wantStderr := fmt.Sprintf("Session ID: %s · Resume: lyon-business --resume %s -p \"continue\"\n\n⛁ Tokens: 10 prompt, 5 completion, 15 total\n", id, id)
 		if got := stderr.String(); got != wantStderr {
 			t.Fatalf("stderr = %q, want %q", got, wantStderr)
 		}
@@ -836,7 +836,7 @@ func TestV043ModeSinglePrefixModelsEscCancelAndTakeoverTokenSync(t *testing.T) {
 				if strings.Contains(got, "Unknown command") || strings.Contains(plain, "\x1b") {
 					t.Fatalf("escaped key leaked into prompt or output:\n%q", plain)
 				}
-				if !strings.Contains(plain, "lyonex> /status\n") {
+				if !strings.Contains(plain, "lyon-business> /status\n") {
 					t.Fatalf("subsequent /status prompt was disrupted after Esc:\n%s", plain)
 				}
 				if !strings.Contains(got, "Model: mock-model") || !strings.Contains(got, i18n.T("en", "goodbye")) {

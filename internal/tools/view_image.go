@@ -18,7 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 const maxImagePixels = 16 << 20

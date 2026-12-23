@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 // TestPrivateWriteFailureKeepsOldContent: a private write whose temporary file cannot

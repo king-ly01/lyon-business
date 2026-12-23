@@ -14,10 +14,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 var trimmedMarkerPattern = regexp.MustCompile(`\n\.\.\.\[trimmed (\d+) chars\]\.\.\.\n`)
@@ -1430,8 +1430,8 @@ func TestCompactionPromptAndResponsesPromptCacheKey(t *testing.T) {
 		t.Fatalf("calls = %d, want 1", fs.callCount())
 	}
 	body := decodeRequest(t, fs.requestBody(0))
-	if got := body["prompt_cache_key"]; got != "lyonex:sess-compact-cache" {
-		t.Errorf("prompt_cache_key = %#v, want %q", got, "lyonex:sess-compact-cache")
+	if got := body["prompt_cache_key"]; got != "lyon-business:sess-compact-cache" {
+		t.Errorf("prompt_cache_key = %#v, want %q", got, "lyon-business:sess-compact-cache")
 	}
 	instructions, _ := body["instructions"].(string)
 	if !strings.HasPrefix(instructions, "Summarize the earlier conversation faithfully") ||

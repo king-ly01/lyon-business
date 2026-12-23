@@ -24,7 +24,7 @@ func TestProfilesAndKeysSecurity(t *testing.T) {
 		BaseURL:   "https://api.openai.com/v1",
 		Model:     "gpt-4o",
 		API:       "chat",
-		APIKeyEnv: "LYONEX_TEST_API_KEY",
+		APIKeyEnv: "LYON_BUSINESS_TEST_API_KEY",
 	}
 	pf.UpsertProfile(prof)
 	if err := SaveProfiles(pf); err != nil {
@@ -56,7 +56,7 @@ func TestProfilesAndKeysSecurity(t *testing.T) {
 	if got := ResolveAPIKey(prof); got != "sk-test-12345" {
 		t.Errorf("ResolveAPIKey from file = %q, want sk-test-12345", got)
 	}
-	t.Setenv("LYONEX_TEST_API_KEY", "sk-from-env")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "sk-from-env")
 	if got := ResolveAPIKey(prof); got != "sk-from-env" {
 		t.Errorf("ResolveAPIKey from env = %q, want sk-from-env", got)
 	}

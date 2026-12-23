@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 func TestVisionProbeIndependentCache(t *testing.T) {
@@ -54,8 +54,8 @@ func TestVisionProbeWithoutProfileAPI(t *testing.T) {
 		io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"OK\"}\n\n")
 		io.WriteString(w, "data: {\"type\":\"response.completed\",\"response\":{}}\n\n")
 	})
-	t.Setenv("LYONEX_TEST_API_KEY", "test-key")
-	p := config.Profile{Name: "local", Model: "main", BaseURL: srv.URL(), APIKeyEnv: "LYONEX_TEST_API_KEY"}
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "test-key")
+	p := config.Profile{Name: "local", Model: "main", BaseURL: srv.URL(), APIKeyEnv: "LYON_BUSINESS_TEST_API_KEY"}
 	save := func() {
 		t.Helper()
 		if err := config.SaveProfiles(&config.ProfilesFile{Active: p.Name, Profiles: []config.Profile{p}}); err != nil {
@@ -82,7 +82,7 @@ func TestVisionProbeWithoutProfileAPI(t *testing.T) {
 	save()
 	probe(false)
 	check("chat", "mismatch")
-	t.Setenv("LYONEX_API", "responses")
+	t.Setenv("LYON_BUSINESS_API", "responses")
 	check("responses", "unknown")
 	probe(false)
 	check("responses", "mismatch")
@@ -120,7 +120,7 @@ func TestRuntimeInfoPlanAndYolo(t *testing.T) {
 		if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &info) != nil || info.Version != Version || info.Model != "main" || info.Protocol != "responses" || info.Executor == "" || info.Mode != tc.mode || info.Sandbox != "workspace-write" || info.Permissions["write"] != tc.write || info.Permissions["shell"] != tc.shell {
 			t.Fatalf("%v: %d %s %s", args, code, out, stderr)
 		}
-		if info.Runtime != "lyonex-go" || info.Vision != "unknown" || info.Executor == info.Runtime {
+		if info.Runtime != "lyon-business-go" || info.Vision != "unknown" || info.Executor == info.Runtime {
 			t.Fatalf("unexpected runtime identity or vision: %s", out)
 		}
 		for _, forbidden := range []string{"hidden", "secret", "invalid.test", "private", ws} {
@@ -129,7 +129,7 @@ func TestRuntimeInfoPlanAndYolo(t *testing.T) {
 			}
 		}
 	}
-	if _, err := os.Stat(filepath.Join(data, "lyonex", "sessions")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(data, "lyon-business", "sessions")); !os.IsNotExist(err) {
 		t.Fatal("runtime-info opened session store")
 	}
 }
@@ -173,7 +173,7 @@ func TestRuntimeInfoVisionCache(t *testing.T) {
 			args := append([]string{"--runtime-info", "--output-format", "json", "--sandbox", "off", "-C", ws}, tc.flags...)
 			code, out, stderr := runHeadlessCLI(t, args)
 			var info struct{ Runtime, Executor, Vision string }
-			if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &info) != nil || info.Runtime != "lyonex-go" || info.Executor != "off" || info.Vision != tc.want {
+			if code != 0 || stderr != "" || json.Unmarshal([]byte(out), &info) != nil || info.Runtime != "lyon-business-go" || info.Executor != "off" || info.Vision != tc.want {
 				t.Fatalf("runtime info: %d %s %s", code, out, stderr)
 			}
 			if strings.Contains(out, srv.URL()) || strings.Contains(out, "private") || strings.Contains(out, "secret") {

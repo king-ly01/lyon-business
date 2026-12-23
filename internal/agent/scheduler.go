@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 type turnBudgetKey struct{}

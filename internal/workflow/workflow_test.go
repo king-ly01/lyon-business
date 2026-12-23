@@ -7,7 +7,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 func TestReviewBindsGateToRunAndCommand(t *testing.T) {
@@ -131,7 +131,7 @@ func TestWorkflowUTF8DepTruncationAndSaveError(t *testing.T) {
 		Name: "utf8-dep",
 		Nodes: []Node{
 			{ID: "up", Command: `python3 -c 'print("中"*2000)'`},
-			{ID: "down", DependsOn: []string{"up"}, Command: `test -n "$LYONEX_WF_DEP_UP"`},
+			{ID: "down", DependsOn: []string{"up"}, Command: `test -n "$LYON_BUSINESS_WF_DEP_UP"`},
 		},
 	}
 	r, err := ExecuteOrResume(dir, "utf8-1", spec, work, sandbox.ModeOff)

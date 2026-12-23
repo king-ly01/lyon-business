@@ -9,7 +9,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 const (
@@ -57,7 +57,7 @@ func explicitFacts(input string) []string {
 	return facts
 }
 
-// workspaceNotes keeps the explicit facts of `input` in `<workspace>/.lyonex/notes.md`
+// workspaceNotes keeps the explicit facts of `input` in `<workspace>/.lyon-business/notes.md`
 // and returns what the file holds, as a prompt block. The file is the user's record
 // of what earlier sessions established; RunTurn only writes to it, and never puts
 // the block into a request: a session sees nothing of the earlier ones unless the

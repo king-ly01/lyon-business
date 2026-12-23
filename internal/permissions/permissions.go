@@ -12,9 +12,9 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/osport"
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 type Mode string
@@ -245,7 +245,7 @@ func NewManager(workspace string, cli CLIOverrides) (*Manager, error) {
 	m.global = global
 	m.autoApprovePath = filepath.Join(cfgDir, "auto-approve")
 	if workspace != "" {
-		projectPath := filepath.Join(workspace, ".lyonex", "permissions.json")
+		projectPath := config.WorkspacePath(workspace, "permissions.json")
 		project, err := loadPolicyFile(projectPath)
 		if err != nil {
 			return nil, fmt.Errorf("load project permissions %s: %w", projectPath, err)
@@ -527,7 +527,7 @@ func (m *Manager) ReloadWorkspace(workspace string) error {
 	if workspace == "" {
 		return nil
 	}
-	projectPath := filepath.Join(workspace, ".lyonex", "permissions.json")
+	projectPath := config.WorkspacePath(workspace, "permissions.json")
 	project, err := loadPolicyFile(projectPath)
 	if err != nil {
 		m.project = failClosedPolicy()
@@ -661,7 +661,7 @@ func (m *Manager) updateProjectPolicyLocked(mutate func(*PolicyFile) error) erro
 	if strings.TrimSpace(m.workspace) == "" {
 		return errors.New("no workspace configured for project permissions")
 	}
-	updated, err := updatePolicyFile(filepath.Join(m.workspace, ".lyonex", "permissions.json"), mutate)
+	updated, err := updatePolicyFile(config.WorkspacePath(m.workspace, "permissions.json"), mutate)
 	if err != nil {
 		return err
 	}

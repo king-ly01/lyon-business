@@ -16,15 +16,15 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/skills"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/skills"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 // MaxSteps and MaxTurnToolCalls bound one turn from two sides: the number of
@@ -152,6 +152,7 @@ type ToolOutcome struct {
 }
 
 type Hooks struct {
+	ThinkingVisible func() bool
 	guard           *turnGuard
 	OnAgentStart    func(title string) (Hooks, func(bool))
 	OnThinkingDelta func(delta string)
@@ -308,6 +309,17 @@ func (e *Engine) ExtraDirsSnapshot() []ExtraDir {
 }
 
 // BuildSystemPrompt assembles the system prompt for the engine.
+const checklistFollowUp = "An earlier checklist is still active. Call update_tasks first to reconcile it with the latest request: add new work, cancel or remove obsolete items, or clear the checklist if no work remains."
+
+func followUpReminder(items []tools.TodoItem) string {
+	for _, it := range items {
+		if it.Status == "pending" || it.Status == "in_progress" {
+			return checklistFollowUp
+		}
+	}
+	return ""
+}
+
 func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) string {
 	var b strings.Builder
 
@@ -315,15 +327,15 @@ func BuildSystemPrompt(workspace, lang string, loadedSkills []skills.Skill) stri
 	// global skills catalog at the front so KV prefix caches stay warm across turns
 	// and workspaces; place per-workspace paths, directory snapshots, and project
 	// instruction files at the end.
-	b.WriteString("You are Lyonex, an independent AI coding agent that runs as a cross-platform Go CLI inside a local workspace.\n")
+	b.WriteString("You are Lyon Business, an independent AI coding agent that runs as a cross-platform Go CLI inside a local workspace.\n")
 	b.WriteString("You are not Codex, not Claude Code, and not OpenCode.\n")
 	b.WriteString("Never present yourself as any of those tools, and never tell the user to restart Codex or to inspect Codex's folders.\n")
 	b.WriteString("Use the available tools to inspect files, run commands, and complete the user's task accurately.\n")
-	b.WriteString("For tasks with 3 or more steps, plan first with update_tasks. Never hand runnable diagnostic, build or test commands to the user. Execute them with tools when allowed and verify real artifacts. Before retrying, inspect spilled logs with read_tool_output around anchor_lines.\n")
+	b.WriteString("For tasks with 3 or more steps, plan first with update_tasks. On follow-ups, immediately reconcile any active checklist via update_tasks before work. Never hand runnable diagnostic, build or test commands to the user. Execute them with tools when allowed and verify real artifacts. Before retrying, inspect spilled logs with read_tool_output around anchor_lines.\n")
 	fmt.Fprintf(&b, "Platform: %s/%s. Use native paths and shell commands. Check cross-file callers after interface changes.\n", runtime.GOOS, runtime.GOARCH)
 	b.WriteString(`
 ## Workspace Execution Guide
-OS: ` + runtime.GOOS + `. Prefer python3 for scripts.
+OS: ` + runtime.GOOS + `. Prefer python3 for scripts. For Windows PowerShell 5.1, write .ps1 files containing non-ASCII text as UTF-8 with BOM (initial U+FEFF, bytes EF BB BF), or keep the entire script ASCII-only using character escapes. BOM-less UTF-8 may be decoded using GBK or another legacy code page.
 Never bypass a permission denial, scope restriction or read limit via shell, alternate tools or delegation. Before implementing, inspect similar code and tests when permitted. Avoid undo/redo cycles.
 Before shell or background_run, assess writes, affected paths and other side effects. Default to sandbox_permissions="use_default". If a command needs writes outside the workspace or otherwise requires unsandboxed execution, proactively request sandbox_permissions="require_escalated" on that exact call before running it. Give a concise justification explaining the need, targets and risks without secrets. Never automatically replay a failed, interrupted or denied command. Stop on denial or unavailable approval. Never run /permissions or ask the user to change permissions to bypass approval.
 Run independent reads and web requests in parallel. In a separate batch, run independent writes and edits to distinct files in parallel.
@@ -341,18 +353,18 @@ For visual work, inspect the rendered picture itself with view_image or read_fil
 	}
 
 	b.WriteString("\n## Skills Directories & Installation\n\n")
-	b.WriteString("Lyonex loads skills from its own skill directories and auto-discovers the skill directories other tools share, in this priority order: .lyonex/skills and .agents/skills in the workspace, then the global skills directory below, then ~/.agents/skills, ~/.codex/skills and ~/.claude/skills. Global skills apply to every workspace; project skills apply only to the active workspace, and the first directory containing a skill name wins.\n")
-	fmt.Fprintf(&b, "Global skills directory: %s (default ~/.config/lyonex/skills when XDG_CONFIG_HOME is unset)\n", skills.GlobalDir())
-	b.WriteString("Auto-discovered skills are listed by /skills and loaded with load_skill like any other skill, and read_file may read files inside any of the global skill directories above. Lyonex reads those directories but never writes to them.\n")
-	b.WriteString("To install or create a skill, write <dir>/<skill-name>/SKILL.md under one of the skill directories above, where <dir> is the global or project skills directory. NEVER write to .codex/skills or .claude/skills: they belong to other tools, and Lyonex only reads them.\n")
-	b.WriteString("After installing, run /plugins reload directly in Lyonex so the new skill is discovered, then run /skills to confirm it is listed. No Codex restart and no restart of any external CLI is required.\n")
+	b.WriteString("Lyon Business loads skills from its own skill directories and auto-discovers the skill directories other tools share, in this priority order: .lyon-business/skills and .agents/skills in the workspace, then the global skills directory below, then ~/.agents/skills, ~/.codex/skills and ~/.claude/skills. Global skills apply to every workspace; project skills apply only to the active workspace, and the first directory containing a skill name wins.\n")
+	fmt.Fprintf(&b, "Global skills directory: %s (default ~/.config/lyon-business/skills when XDG_CONFIG_HOME is unset)\n", skills.GlobalDir())
+	b.WriteString("Auto-discovered skills are listed by /skills and loaded with load_skill like any other skill, and read_file may read files inside any of the global skill directories above. Lyon Business reads those directories but never writes to them.\n")
+	b.WriteString("To install or create a skill, write <dir>/<skill-name>/SKILL.md under one of the skill directories above, where <dir> is the global or project skills directory. NEVER write to .codex/skills or .claude/skills: they belong to other tools, and Lyon Business only reads them.\n")
+	b.WriteString("After installing, run /plugins reload directly in Lyon Business so the new skill is discovered, then run /skills to confirm it is listed. No Codex restart and no restart of any external CLI is required.\n")
 
 	if catalog := skills.FormatPromptCatalog(loadedSkills); catalog != "" {
 		b.WriteString("\n")
 		b.WriteString(catalog)
 	}
 
-	fmt.Fprintf(&b, "\nProject skills directory: %s (.lyonex/skills inside the active workspace)\n", skills.ProjectDir(workspace))
+	fmt.Fprintf(&b, "\nProject skills directory: %s (.lyon-business/skills inside the active workspace)\n", skills.ProjectDir(workspace))
 	if workspace != "" {
 		fmt.Fprintf(&b, "Workspace: %s\n", workspace)
 		if snap := formatWorkspaceSnapshot(workspace); snap != "" {
@@ -1521,6 +1533,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 	if len(explicitFacts(userInput)) > 0 {
 		_ = e.workspaceNotes(userInput)
 	}
+	followUp := followUpReminder(e.Todos.List())
 	var turnRules, compactLedger string
 	if e.PlanOnly {
 		turnRules = "\nPlan only. Do not modify the workspace or execute shell commands."
@@ -1580,6 +1593,10 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			SessionID:       e.cacheScope(),
 			ReasoningEffort: e.CurrentReasoningEffort(),
 		}
+		if followUp != "" {
+			reminder = strings.TrimSpace(reminder + "\n" + followUp)
+			followUp = ""
+		}
 		if reminder != "" {
 			req.Messages = append(req.Messages, model.Message{Role: "user", Content: reminder})
 		}
@@ -1594,6 +1611,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			thinkingStart   time.Time
 			thinkingElapsed time.Duration
 			thinkingBuf     strings.Builder
+			visibleThinking = true
 		)
 		finishThinking := func() {
 			if !thinkingStarted || thinkingDone {
@@ -1624,6 +1642,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				}
 				thinkingChars += utf8.RuneCountInString(ev.Delta)
 				thinkingBuf.WriteString(ev.Delta)
+				if cb.ThinkingVisible != nil && !cb.ThinkingVisible() {
+					visibleThinking = false
+				}
 				if cb.OnThinkingDelta != nil {
 					cb.OnThinkingDelta(ev.Delta)
 				}
@@ -1657,8 +1678,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 			if !errors.Is(err, context.Canceled) && !errors.Is(err, model.ErrTruncatedStream) {
 				assistantEmitted = true
 				_ = e.appendMessage(model.Message{
-					Role:    "assistant",
-					Content: fmt.Sprintf("[请求失败：%s]", err.Error()),
+					Role:             "assistant",
+					Content:          fmt.Sprintf("[请求失败：%s]", err.Error()),
+					LyonInterruption: "failed",
 				})
 			}
 			e.clearWAL()
@@ -1675,11 +1697,15 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		if strings.TrimSpace(thinkingText) == "" {
 			thinkingText = thinkingBuf.String()
 		}
+		// The native envelope travels with the reply so the producing
+		// provider gets its signed blocks back verbatim; it is private to
+		// the session and is dropped the moment the calls it signs change.
 		assistantMsg := model.Message{
 			Role:             "assistant",
 			Content:          resp.Content,
 			ReasoningContent: resp.ReasoningContent,
 			ReasoningSource:  resp.ReasoningSource,
+			Native:           resp.Native,
 		}
 		if assistantMsg.ReasoningSource == "" && assistantMsg.ReasoningContent != "" {
 			assistantMsg.ReasoningSource = client.ReasoningSource(req.Model)
@@ -1687,11 +1713,12 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		if thinkingStarted {
 			assistantMsg.LyonElapsedMS = thinkingElapsed.Milliseconds()
 		}
-		if strings.TrimSpace(thinkingText) != "" {
-			assistantMsg.LyonThinking = thinkingText
+		if visibleThinking && thinkingBuf.Len() != 0 {
+			assistantMsg.LyonThinking = thinkingBuf.String()
 		}
 		if accept != nil && accept.summaryOnly {
 			resp.ToolCalls = nil
+			assistantMsg.Native = nil
 		}
 		if len(resp.ToolCalls) > 0 {
 			if err := uniqueToolCalls(resp.ToolCalls, seenToolCalls); err != nil {
@@ -1718,6 +1745,9 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 				}
 			}
 			if followUp == "" {
+				// The acceptance report rewrites the reply, so the signed
+				// blocks no longer describe it exactly.
+				assistantMsg.Native = nil
 				assistantMsg.Content = accept.report(resp.Content)
 				resp.Content = assistantMsg.Content
 			}

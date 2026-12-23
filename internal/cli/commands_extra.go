@@ -10,12 +10,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/skills"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/skills"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 func (a *app) currentSessionMessages() []model.Message {
@@ -70,7 +70,7 @@ func (a *app) cmdBTW(arg string) error {
 		}
 	}
 
-	sys := "You are Lyonex. Answer this independent side question concisely and directly. Do not claim to run tools or modify session files."
+	sys := "You are Lyon Business. Answer this independent side question concisely and directly. Do not claim to run tools or modify session files."
 	if hint := i18n.SystemPromptHint(a.lang); hint != "" {
 		sys += "\n" + hint
 	}

@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 func TestShellApprovalBinding(t *testing.T) {
@@ -280,7 +280,7 @@ func TestShellToolLandlockSandboxKernelEnforcement(t *testing.T) {
 	}
 
 	ws := t.TempDir()
-	outsideDir, err := os.MkdirTemp("/var/tmp", "lyonex-tools-ll-*")
+	outsideDir, err := os.MkdirTemp("/var/tmp", "lyon-business-tools-ll-*")
 	if err != nil {
 		t.Fatalf("MkdirTemp /var/tmp: %v", err)
 	}

@@ -3,7 +3,7 @@ package permissions
 import (
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 func TestPermissionPreset(t *testing.T) {

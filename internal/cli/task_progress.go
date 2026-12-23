@@ -1,8 +1,8 @@
 package cli
 
 import (
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 type taskRow struct {

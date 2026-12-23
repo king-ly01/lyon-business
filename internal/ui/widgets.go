@@ -10,9 +10,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 type SelectItem struct {
@@ -422,7 +422,7 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 	finish := func(c int) (int, error) {
 		summary := truncateWidth(approvalSummary(c, toolName), maxCols)
 		if c == 2 {
-			summary = t.colorize("31", summary)
+			summary = RenderError(strings.TrimPrefix(summary, "✗ "), maxCols, t.Color())
 		} else {
 			summary = t.colorize("32", summary)
 		}

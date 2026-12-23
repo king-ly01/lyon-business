@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -20,14 +21,18 @@ func isolateConfigEnv(t *testing.T) string {
 	cfgHome := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgHome)
 	for _, k := range []string{
-		"LYONEX_BASE_URL",
-		"LYONEX_MODEL",
-		"LYONEX_API",
-		"LYONEX_API_KEY",
+		"LYON_BUSINESS_BASE_URL",
+		"LYON_BUSINESS_MODEL",
+		"LYON_BUSINESS_API",
+		"LYON_BUSINESS_API_KEY",
 		"OPENAI_BASE_URL",
 		"OPENAI_API_KEY",
 		"DEEPSEEK_API_KEY",
 		"OPENROUTER_API_KEY",
+		EnvAPIVersion,
+		EnvAWSRegion,
+		"AWS_REGION",
+		"AWS_DEFAULT_REGION",
 	} {
 		t.Setenv(k, "")
 	}
@@ -44,7 +49,7 @@ func TestScopedMCPConfigs(t *testing.T) {
 			t.Fatalf("missing project %q: %v, %v", dir, got, err)
 		}
 	}
-	project := filepath.Join(ws, ".lyonex", "mcp.json")
+	project := filepath.Join(ws, ".lyon-business", "mcp.json")
 	if err := os.MkdirAll(project, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +59,7 @@ func TestScopedMCPConfigs(t *testing.T) {
 	if err := os.Remove(project); err != nil {
 		t.Fatal(err)
 	}
-	globalPath := filepath.Join(home, "lyonex", "mcp.json")
+	globalPath := filepath.Join(home, "lyon-business", "mcp.json")
 	for path, name := range map[string]string{globalPath: "global", project: "project"} {
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 			t.Fatal(err)
@@ -100,8 +105,8 @@ func TestLoadMCPConfigs(t *testing.T) {
 		home, ws := isolateConfigEnv(t), t.TempDir()
 		t.Setenv("TEST_MCP_TOKEN", "runtime-only-value")
 		files := map[string]string{
-			filepath.Join(home, "lyonex", "mcp.json"): `{"mcpServers":{"local":{"command":"helper"},"shared":{"command":"old"}}}`,
-			filepath.Join(ws, ".lyonex", "mcp.json"):  `{"mcpServers":{"shared":{"url":"https://example.com/mcp","bearer_env":"TEST_MCP_TOKEN","headers":{"X-Project":"demo"}}}}`,
+			filepath.Join(home, "lyon-business", "mcp.json"): `{"mcpServers":{"local":{"command":"helper"},"shared":{"command":"old"}}}`,
+			filepath.Join(ws, ".lyon-business", "mcp.json"):  `{"mcpServers":{"shared":{"url":"https://example.com/mcp","bearer_env":"TEST_MCP_TOKEN","headers":{"X-Project":"demo"}}}}`,
 		}
 		for path, data := range files {
 			if err := os.MkdirAll(filepath.Dir(path), DirMode); err != nil {
@@ -147,7 +152,7 @@ func TestLoadMCPConfigs(t *testing.T) {
 		cfgHome := isolateConfigEnv(t)
 		ws := t.TempDir()
 
-		globalDir := filepath.Join(cfgHome, "lyonex")
+		globalDir := filepath.Join(cfgHome, "lyon-business")
 		if err := os.MkdirAll(globalDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +177,7 @@ func TestLoadMCPConfigs(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		projDir := filepath.Join(ws, ".lyonex")
+		projDir := filepath.Join(ws, ".lyon-business")
 		if err := os.MkdirAll(projDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +234,7 @@ func TestLoadMCPConfigs(t *testing.T) {
 
 	t.Run("InvalidGlobalJSONReturnsError", func(t *testing.T) {
 		cfgHome := isolateConfigEnv(t)
-		globalDir := filepath.Join(cfgHome, "lyonex")
+		globalDir := filepath.Join(cfgHome, "lyon-business")
 		if err := os.MkdirAll(globalDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +250,7 @@ func TestLoadMCPConfigs(t *testing.T) {
 	t.Run("InvalidProjectJSONReturnsError", func(t *testing.T) {
 		isolateConfigEnv(t)
 		ws := t.TempDir()
-		projDir := filepath.Join(ws, ".lyonex")
+		projDir := filepath.Join(ws, ".lyon-business")
 		if err := os.MkdirAll(projDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -261,8 +266,8 @@ func TestLoadMCPConfigs(t *testing.T) {
 
 func TestLastSelectionAfterRestart(t *testing.T) {
 	isolateConfigEnv(t)
-	t.Setenv("LYONEX_BASE_URL", "https://env.invalid")
-	t.Setenv("LYONEX_MODEL", "env-model")
+	t.Setenv("LYON_BUSINESS_BASE_URL", "https://env.invalid")
+	t.Setenv("LYON_BUSINESS_MODEL", "env-model")
 	pf := &ProfilesFile{
 		Active:      "first",
 		LastProfile: "work",
@@ -354,11 +359,11 @@ func TestActiveProfileReturnsCopy(t *testing.T) {
 
 func TestRuntimeModelWithoutKeyInference(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("LYONEX_BASE_URL", "")
+	t.Setenv("LYON_BUSINESS_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	t.Setenv("OPENAI_API_KEY", "fake")
-	t.Setenv("LYONEX_MODEL", "env-model")
-	t.Setenv("LYONEX_API", "responses")
+	t.Setenv("LYON_BUSINESS_MODEL", "env-model")
+	t.Setenv("LYON_BUSINESS_API", "responses")
 	if model, api := RuntimeModel("", "", ""); model != "env-model" || api != "responses" {
 		t.Fatalf("model=%q api=%q", model, api)
 	}
@@ -403,10 +408,10 @@ func TestResolveActiveConnection(t *testing.T) {
 		}
 
 		// Set competing env vars; saved profile and saved key should still win.
-		t.Setenv("LYONEX_BASE_URL", "https://env.example.invalid/v1")
-		t.Setenv("LYONEX_MODEL", "env-model")
-		t.Setenv("LYONEX_API", "chat")
-		t.Setenv("LYONEX_API_KEY", "dummy-lyonex-env-key")
+		t.Setenv("LYON_BUSINESS_BASE_URL", "https://env.example.invalid/v1")
+		t.Setenv("LYON_BUSINESS_MODEL", "env-model")
+		t.Setenv("LYON_BUSINESS_API", "chat")
+		t.Setenv("LYON_BUSINESS_API_KEY", "dummy-lyon-business-env-key")
 		t.Setenv("OPENAI_API_KEY", "dummy-openai-env-key")
 
 		p, key, ok := ResolveActiveConnection("", "", "")
@@ -442,13 +447,13 @@ func TestResolveActiveConnection(t *testing.T) {
 		if err := SaveProfiles(pf); err != nil {
 			t.Fatalf("SaveProfiles: %v", err)
 		}
-		t.Setenv("LYONEX_API_KEY", "dummy-fallback-lyonex-key")
+		t.Setenv("LYON_BUSINESS_API_KEY", "dummy-fallback-lyon-business-key")
 
 		p, key, ok := ResolveActiveConnection("", "", "")
 		if !ok {
 			t.Fatalf("expected configured=true")
 		}
-		if p.Name != "nokey-profile" || key != "dummy-fallback-lyonex-key" {
+		if p.Name != "nokey-profile" || key != "dummy-fallback-lyon-business-key" {
 			t.Errorf("got profile=%+v key=%q", p, key)
 		}
 	})
@@ -465,27 +470,27 @@ func TestResolveActiveConnection(t *testing.T) {
 			wantOK       bool
 		}{
 			{
-				name: "LYONEX_BASE_URL_with_LYONEX_MODEL_and_KEY",
+				name: "LYON_BUSINESS_BASE_URL_with_LYON_BUSINESS_MODEL_and_KEY",
 				env: map[string]string{
-					"LYONEX_BASE_URL": "https://lyonex.example.invalid/v1",
-					"LYONEX_MODEL":    "lyonex-model",
-					"LYONEX_API":      "responses",
-					"LYONEX_API_KEY":  "dummy-lyonex-key",
-					"OPENAI_API_KEY":  "dummy-openai-ignored",
+					"LYON_BUSINESS_BASE_URL": "https://lyon-business.example.invalid/v1",
+					"LYON_BUSINESS_MODEL":    "lyon-business-model",
+					"LYON_BUSINESS_API":      "responses",
+					"LYON_BUSINESS_API_KEY":  "dummy-lyon-business-key",
+					"OPENAI_API_KEY":         "dummy-openai-ignored",
 				},
 				wantProvider: "custom",
-				wantURL:      "https://lyonex.example.invalid/v1",
-				wantModel:    "lyonex-model",
+				wantURL:      "https://lyon-business.example.invalid/v1",
+				wantModel:    "lyon-business-model",
 				wantAPI:      "responses",
-				wantKey:      "dummy-lyonex-key",
+				wantKey:      "dummy-lyon-business-key",
 				wantOK:       true,
 			},
 			{
-				name: "OPENAI_BASE_URL_with_LYONEX_MODEL_and_OPENAI_API_KEY",
+				name: "OPENAI_BASE_URL_with_LYON_BUSINESS_MODEL_and_OPENAI_API_KEY",
 				env: map[string]string{
-					"OPENAI_BASE_URL": "https://openai-proxy.example.invalid/v1",
-					"LYONEX_MODEL":    "gpt-4o-mini",
-					"OPENAI_API_KEY":  "dummy-openai-key",
+					"OPENAI_BASE_URL":     "https://openai-proxy.example.invalid/v1",
+					"LYON_BUSINESS_MODEL": "gpt-4o-mini",
+					"OPENAI_API_KEY":      "dummy-openai-key",
 				},
 				wantProvider: "openai",
 				wantURL:      "https://openai-proxy.example.invalid/v1",
@@ -531,9 +536,9 @@ func TestResolveActiveConnection(t *testing.T) {
 				wantOK:       true,
 			},
 			{
-				name: "LYONEX_BASE_URL_without_model_not_configured",
+				name: "LYON_BUSINESS_BASE_URL_without_model_not_configured",
 				env: map[string]string{
-					"LYONEX_BASE_URL": "https://incomplete.example.invalid/v1",
+					"LYON_BUSINESS_BASE_URL": "https://incomplete.example.invalid/v1",
 				},
 				wantProvider: "custom",
 				wantURL:      "https://incomplete.example.invalid/v1",
@@ -591,9 +596,9 @@ func TestResolveActiveConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		t.Setenv("LYONEX_BASE_URL", "https://env.example.invalid/v1")
-		t.Setenv("LYONEX_MODEL", "env-model")
-		t.Setenv("LYONEX_API", "chat")
+		t.Setenv("LYON_BUSINESS_BASE_URL", "https://env.example.invalid/v1")
+		t.Setenv("LYON_BUSINESS_MODEL", "env-model")
+		t.Setenv("LYON_BUSINESS_API", "chat")
 
 		p, key, ok := ResolveActiveConnection(
 			"  https://saved.example.invalid:443/override  ",
@@ -618,7 +623,7 @@ func TestResolveActiveConnection(t *testing.T) {
 
 		// Overrides alone without profile/env set Provider & Name to "custom".
 		isolateConfigEnv(t)
-		t.Setenv("LYONEX_API_KEY", "dummy-override-env-key")
+		t.Setenv("LYON_BUSINESS_API_KEY", "dummy-override-env-key")
 		p2, key2, ok2 := ResolveActiveConnection("https://flag-only.example.invalid/v1", "flag-model", "")
 		if !ok2 {
 			t.Fatalf("expected configured=true with flag overrides")
@@ -643,8 +648,8 @@ func TestLockPathCanonicalAndPlacement(t *testing.T) {
 	}
 
 	// Lock paths match across symlinked vs real ancestors even before subdirs exist.
-	targetReal := filepath.Join(realDir, ".lyonex", "permissions.json")
-	targetLink := filepath.Join(linkDir, ".lyonex", "permissions.json")
+	targetReal := filepath.Join(realDir, ".lyon-business", "permissions.json")
+	targetLink := filepath.Join(linkDir, ".lyon-business", "permissions.json")
 	lockReal, err := lockPathForTarget(targetReal)
 	if err != nil {
 		t.Fatalf("lockPathForTarget real: %v", err)
@@ -665,7 +670,7 @@ func TestLockPathCanonicalAndPlacement(t *testing.T) {
 	if err := WriteFileSecure(targetLink, []byte(`{"mode":"auto"}`+"\n")); err != nil {
 		t.Fatalf("WriteFileSecure: %v", err)
 	}
-	entries, err := os.ReadDir(filepath.Join(realDir, ".lyonex"))
+	entries, err := os.ReadDir(filepath.Join(realDir, ".lyon-business"))
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
@@ -678,7 +683,7 @@ func TestLockPathCanonicalAndPlacement(t *testing.T) {
 	}
 
 	// Corrupt profiles.json fails UpdateProfiles without clobbering disk.
-	profilesFile := filepath.Join(cfgHome, "lyonex", "profiles.json")
+	profilesFile := filepath.Join(cfgHome, "lyon-business", "profiles.json")
 	if err := WriteFileSecure(profilesFile, []byte("{corrupt")); err != nil {
 		t.Fatalf("WriteFileSecure corrupt profiles: %v", err)
 	}
@@ -701,7 +706,7 @@ func TestLockPathCanonicalAndPlacement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("lockPathForTarget fallback: %v", err)
 	}
-	wantFallbackDir := filepath.Join(os.TempDir(), fmt.Sprintf("lyonex-locks-%d", os.Getuid()))
+	wantFallbackDir := filepath.Join(os.TempDir(), fmt.Sprintf("lyon-business-locks-%d", os.Getuid()))
 	if filepath.Dir(fallbackLock) != wantFallbackDir {
 		t.Fatalf("fallback lock dir = %q, want %q", filepath.Dir(fallbackLock), wantFallbackDir)
 	}
@@ -1013,7 +1018,7 @@ func TestSubprocessWriteFileSecureAndTargetLockFlock(t *testing.T) {
 
 	t.Run("ConcurrentWriteFileSecureZeroCorruption", func(t *testing.T) {
 		isolateConfigEnv(t)
-		projDir := filepath.Join(t.TempDir(), "proj", ".lyonex")
+		projDir := filepath.Join(t.TempDir(), "proj", ".lyon-business")
 		target := filepath.Join(projDir, "state.json")
 
 		stopReader := make(chan struct{})
@@ -1143,11 +1148,11 @@ func TestSubprocessUpdateProfilesNoLostUpdates(t *testing.T) {
 		}
 	}
 
-	dirInfo, err := os.Stat(filepath.Join(cfgHome, "lyonex"))
+	dirInfo, err := os.Stat(filepath.Join(cfgHome, "lyon-business"))
 	if err != nil || dirInfo.Mode().Perm() != 0o700 {
 		t.Fatalf("config dir stat = %v (err=%v), want 0700", dirInfo, err)
 	}
-	fileInfo, err := os.Stat(filepath.Join(cfgHome, "lyonex", "profiles.json"))
+	fileInfo, err := os.Stat(filepath.Join(cfgHome, "lyon-business", "profiles.json"))
 	if err != nil || fileInfo.Mode().Perm() != 0o600 {
 		t.Fatalf("profiles.json stat = %v (err=%v), want 0600", fileInfo, err)
 	}
@@ -1171,5 +1176,149 @@ func TestProfileEnvironmentAndTimeout(t *testing.T) {
 	var srv MCPServerConfig
 	if err := json.Unmarshal([]byte(`{"command":"x","tool_timeout_secs":3600}`), &srv); err != nil || srv.Command != "x" || srv.ToolTimeoutSecs != 3600 {
 		t.Fatalf("%+v %v", srv, err)
+	}
+}
+
+// ModelCredentialMetadata reports the same availability as ModelCredential
+// without ever reading keys/<name>.key; the returned key is always empty.
+func TestModelCredentialMetadataNeverReadsKeyFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_DATA_HOME", dir)
+	for _, k := range []string{"LYON_BUSINESS_API_KEY", "LYON_BUSINESS_BASE_URL", "LYON_BUSINESS_TEST_META_KEY"} {
+		t.Setenv(k, "")
+	}
+	pf := &ProfilesFile{Active: "meta", Profiles: []Profile{{Name: "meta", Provider: "custom", BaseURL: "https://example.test/v1", Model: "m", API: "chat", APIKeyEnv: "LYON_BUSINESS_TEST_META_KEY"}}}
+	if err := SaveProfiles(pf); err != nil {
+		t.Fatal(err)
+	}
+	p := pf.Profiles[0]
+	if key, ok := p.ModelCredential(); ok || key != "" {
+		t.Fatalf("no credential yet: %q %v", key, ok)
+	}
+	if _, ok := p.ModelCredentialMetadata(); ok {
+		t.Fatal("metadata: available without key")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "lyon-business", "keys"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "lyon-business", "keys", "meta.key")
+	if err := os.WriteFile(keyPath, []byte("sk-file-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, ok := p.ModelCredential()
+	if !ok || key != "sk-file-secret" {
+		t.Fatalf("file credential: %q %v", key, ok)
+	}
+	mkey, mok := p.ModelCredentialMetadata()
+	if !mok || mkey != "" {
+		t.Fatalf("metadata: %q %v, want empty key and available", mkey, mok)
+	}
+	// Metadata is stat-based: a file that exists but holds only whitespace
+	// still counts, which is the documented limit of not reading the key.
+	if err := os.Remove(keyPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := p.ModelCredentialMetadata(); ok {
+		t.Fatal("metadata: available after key file removed")
+	}
+	t.Setenv("LYON_BUSINESS_TEST_META_KEY", "sk-env")
+	if mk, ok := p.ModelCredentialMetadata(); !ok || mk != "" {
+		t.Fatalf("metadata env: %q %v", mk, ok)
+	}
+}
+
+// TestCredentialFamilyIsolation: a saved credential follows the protocol
+// family it was saved with. Chat and responses, and the two Azure variants,
+// share one; a native selection over the same endpoint is refused unless a
+// key is opted in through that family's own variable.
+func TestCredentialFamilyIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		a, b string
+		want bool
+	}{
+		{"chat", "responses", true},
+		{"responses", "chat", true},
+		{"azure", "azure-responses", true},
+		{"chat", "anthropic", false},
+		{"chat", "gemini", false},
+		{"chat", "azure", false},
+		{"anthropic", "gemini", false},
+		{"auto", "chat", false},
+		{"", "", false},
+	} {
+		if got := SameFamily(tc.a, tc.b); got != tc.want {
+			t.Errorf("SameFamily(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+	home := isolateConfigEnv(t)
+	saveActiveProfile(t, Profile{Name: "chat", Provider: "custom", BaseURL: "https://gw.example/v1", Model: "m", API: "chat", APIKeyEnv: "LYON_BUSINESS_FAMILY_KEY"})
+	t.Setenv("LYON_BUSINESS_FAMILY_KEY", "sk-chat")
+	t.Setenv("ANTHROPIC_API_KEY", "")
+	native, err := ResolveRuntimeProfile("", "", "claude-sonnet-4-5", "anthropic")
+	if err != nil {
+		t.Fatalf("native selection: %v", err)
+	}
+	if key, ok := native.ModelCredential(); ok || key != "" {
+		t.Fatalf("chat credential reused for anthropic: %q %v", key, ok)
+	}
+	if _, ok := native.ModelCredentialMetadata(); ok {
+		t.Fatal("metadata path reported a credential for the wrong family")
+	}
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant")
+	if key, ok := native.ModelCredential(); !ok || key != "sk-ant" {
+		t.Fatalf("opted-in anthropic key: %q %v", key, ok)
+	}
+	same, err := ResolveRuntimeProfile("", "", "gpt-4.1", "responses")
+	if err != nil {
+		t.Fatalf("responses selection: %v", err)
+	}
+	if key, ok := same.ModelCredential(); !ok || key != "sk-chat" {
+		t.Fatalf("chat key must serve responses: %q %v", key, ok)
+	}
+	_ = filepath.Join(home, "profiles.json")
+}
+
+// TestAmbientTuningPrecedence: the environment version beats the saved
+// value and the saved value beats the wire default; LYON_BUSINESS_BASE_URL is read
+// before a native preset root, and Azure direct mode accepts it.
+func TestAmbientTuningPrecedence(t *testing.T) {
+	isolateConfigEnv(t)
+	saveActiveProfile(t, Profile{Name: "az", BaseURL: "https://r.openai.azure.com/openai/deployments", Model: "dep", API: "azure", APIVersion: "2024-10-21"})
+	t.Setenv(EnvAPIVersion, "2025-01-01-preview")
+	if p, err := ResolveRuntimeProfile("", "", "", ""); err != nil || p.APIVersion != "2025-01-01-preview" {
+		t.Fatalf("env must beat saved: %+v %v", p, err)
+	}
+	t.Setenv(EnvAPIVersion, "")
+	if p, err := ResolveRuntimeProfile("", "", "", ""); err != nil || p.APIVersion != "2024-10-21" {
+		t.Fatalf("saved must beat default: %+v %v", p, err)
+	}
+	t.Setenv("LYON_BUSINESS_BASE_URL", "https://gw.example/anthropic")
+	if p, err := ResolveRuntimeProfile("", "", "claude-sonnet-4-5", "anthropic"); err != nil || p.BaseURL != "https://gw.example/anthropic" {
+		t.Fatalf("env root must precede the native preset: %+v %v", p, err)
+	}
+	// A saved root of the same family is the user's own selection: the
+	// environment does not override it.
+	if p, err := ResolveRuntimeProfile("", "", "dep", "azure"); err != nil || p.BaseURL != "https://r.openai.azure.com/openai/deployments" {
+		t.Fatalf("saved azure root must stand: %+v %v", p, err)
+	}
+	isolateConfigEnv(t)
+	t.Setenv("LYON_BUSINESS_BASE_URL", "https://gw.example/azure/openai")
+	if p, err := ResolveRuntimeProfile("", "", "dep", "azure"); err != nil || p.BaseURL != "https://gw.example/azure/openai" {
+		t.Fatalf("azure direct mode must accept the env root: %+v %v", p, err)
+	}
+	isolateConfigEnv(t)
+	t.Setenv("LYON_BUSINESS_BASE_URL", "")
+	saveActiveProfile(t, Profile{Name: "az", BaseURL: "", Model: "dep", API: "azure", APIVersion: "2024-10-21"})
+	if _, err := ResolveRuntimeProfile("", "", "dep", "azure"); !errors.Is(err, ErrResourceURLRequired) {
+		t.Fatalf("azure without any root: %v", err)
+	}
+	t.Setenv("LYON_BUSINESS_BASE_URL", "https://gw.example/v1")
+	if p, err := ResolveRuntimeProfile("", "", "gpt-4.1", "chat"); err != nil || p.BaseURL != "https://gw.example/v1" {
+		t.Fatalf("chat takes the env root: %+v %v", p, err)
+	}
+	t.Setenv("LYON_BUSINESS_BASE_URL", "")
+	if p, err := ResolveRuntimeProfile("", "", "gpt-4.1", "chat"); err != nil || p.BaseURL != PresetRoots["chat"] {
+		t.Fatalf("chat keeps its preset root: %+v %v", p, err)
 	}
 }

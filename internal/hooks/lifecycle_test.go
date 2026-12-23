@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/hooks"
 )
 
 func TestLifecycleAllSixEventsLoadAndFire(t *testing.T) {
@@ -17,30 +17,30 @@ func TestLifecycleAllSixEventsLoadAndFire(t *testing.T) {
 	ws := t.TempDir()
 	logFile := filepath.Join(ws, "events.log")
 
-	globalDir := filepath.Join(cfgDir, "lyonex")
+	globalDir := filepath.Join(cfgDir, "lyon-business")
 	if err := os.MkdirAll(globalDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(ws, ".lyonex"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 
 	globalJSON := `{
-		"session_start": [{"matcher": "", "command": "echo global:$LYONEX_HOOK_EVENT >> ` + logFile + `"}]
+		"session_start": [{"matcher": "", "command": "echo global:$LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}]
 	}`
 	if err := os.WriteFile(filepath.Join(globalDir, "hooks.json"), []byte(globalJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	projectJSON := `{
-		"pre_tool": [{"matcher": "*", "command": "echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}],
-		"post_tool": [{"matcher": "*", "command": "echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}],
-		"session_start": [{"matcher": "*", "command": "echo project:$LYONEX_HOOK_EVENT >> ` + logFile + `"}],
-		"user_prompt_submit": [{"matcher": "", "command": "cat >> ` + filepath.Join(ws, "prompt_payload.json") + `; echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}],
-		"pre_compact": [{"matcher": "*", "command": "echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}],
-		"stop": [{"matcher": "", "command": "echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}]
+		"pre_tool": [{"matcher": "*", "command": "echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}],
+		"post_tool": [{"matcher": "*", "command": "echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}],
+		"session_start": [{"matcher": "*", "command": "echo project:$LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}],
+		"user_prompt_submit": [{"matcher": "", "command": "cat >> ` + filepath.Join(ws, "prompt_payload.json") + `; echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}],
+		"pre_compact": [{"matcher": "*", "command": "echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}],
+		"stop": [{"matcher": "", "command": "echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}]
 	}`
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "hooks.json"), []byte(projectJSON), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "hooks.json"), []byte(projectJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -123,7 +123,7 @@ func TestLifecycleAllSixEventsLoadAndFire(t *testing.T) {
 func TestLifecycleBlockingAndNonBlocking(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ws := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(ws, ".lyonex"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hooksJSON := `{
@@ -136,7 +136,7 @@ func TestLifecycleBlockingAndNonBlocking(t *testing.T) {
 			{"matcher": "*", "command": "echo 'second ran'"}
 		]
 	}`
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m, err := hooks.Load(ws)

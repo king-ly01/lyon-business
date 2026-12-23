@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 type DelegateTool struct{}
@@ -50,7 +50,7 @@ func (t *DelegateTool) Parameters() json.RawMessage {
 					"required": ["prompt"]
 				}
 			},
-			"agent": {"type": "string", "description": "Optional custom agent name from .lyonex/agents/*.md or global agents."},
+			"agent": {"type": "string", "description": "Optional custom agent name from .lyon-business/agents/*.md or global agents."},
 			"mode": {"type": "string", "enum": ["readonly", "worktree"], "description": "Execution mode: readonly (default) or worktree (isolated git worktree writable sandbox)."},
 			"worktree": {"type": "boolean", "description": "Shorthand for mode='worktree'."},
 			"max_steps": {"type": "integer", "description": "Optional step cap for child agent (default 24)."}

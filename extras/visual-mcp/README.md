@@ -1,4 +1,4 @@
-# Lyon / Lyonex 可选视觉验收 MCP
+# Lyon / Lyon Business 可选视觉验收 MCP
 
 独立的本地 stdio 服务。两种客户端使用同一个 `server.py`，不依赖 MCP SDK，不修改客户端配置，不启动项目服务器。按需启用；不配置时不参与验收。工作区文件只通过显式参数访问，没有目录扫描、自动发现参考图、自动上传或自动恢复会话。
 
@@ -35,7 +35,7 @@ python3 -m venv .venv
 }
 ```
 
-### Lyonex：显式授权本地预览和写入
+### Lyon Business：显式授权本地预览和写入
 
 ```json
 {
@@ -111,7 +111,7 @@ browser_inspect     {}
 {"action":"save","client":"lyon","name":"menu-v1","items":[{"path":"art/menu.png","purpose":"核对主菜单留白与标题字号"}]}
 ```
 
-调用 `references`，`client` 选 `lyon` 或 `lyonex`，分别新建 `.lyon/references/menu-v1.json` 或 `.lyonex/references/menu-v1.json`。名称 1–48 位 ASCII 字母、数字、下划线或短横线，以字母或数字开头。每次 1–8 个显式相对图片路径和简短用途，保存前验证图片。仅写版本、路径、用途及原始文件 SHA-256，不复制图像、不存 base64。不覆盖同名清单，请换新名称。
+调用 `references`，`client` 选 `lyon` 或 `lyon-business`，分别新建 `.lyon/references/menu-v1.json` 或 `.lyon-business/references/menu-v1.json`。名称 1–48 位 ASCII 字母、数字、下划线或短横线，以字母或数字开头。每次 1–8 个显式相对图片路径和简短用途，保存前验证图片。仅写版本、路径、用途及原始文件 SHA-256，不复制图像、不存 base64。不覆盖同名清单，请换新名称。
 
 ```json
 {"action":"load","client":"lyon","name":"menu-v1"}

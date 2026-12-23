@@ -7,9 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func onceAnyEngine(t *testing.T) *Engine {
@@ -130,7 +130,7 @@ func TestApproveAlwaysSavesExactGlobalRule(t *testing.T) {
 	e := shellOnceEngine(t, permissions.CLIOverrides{})
 	e.Lang = "en"
 	ctx := WithLocalTurn(t.Context(), func() bool { return true })
-	rulesPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "permission-rules.json")
+	rulesPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "permission-rules.json")
 	if _, err := os.Stat(rulesPath); !os.IsNotExist(err) {
 		t.Fatalf("rule file exists before any approval: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestApproveAlwaysSavesExactGlobalRule(t *testing.T) {
 		t.Fatalf("unrememberable approval ran: %+v", out)
 	}
 	// A mandatory review or a one-time review offers no save.
-	putFile(t, filepath.Join(e.Workspace, ".lyonex", "permission-rules.json"), `{"ask":["command(echo ran >> marker)"]}`)
+	putFile(t, filepath.Join(e.Workspace, ".lyon-business", "permission-rules.json"), `{"ask":["command(echo ran >> marker)"]}`)
 	if out := shellOnceCall(t, ctx, e, &tools.ShellTool{}); out.Status != ToolBlocked {
 		t.Fatalf("ask rule: %+v", out)
 	}
@@ -197,7 +197,7 @@ func TestApproveAlwaysSavesExactGlobalRule(t *testing.T) {
 	// A deny rule added while the approval is pending wins: no save, no run.
 	args = `{"command":"printf ran >> marker2"}`
 	e.Approve = func(context.Context, string, permissions.Capability, json.RawMessage) (ApprovalChoice, error) {
-		putFile(t, filepath.Join(e.Workspace, ".lyonex", "permission-rules.json"), `{"deny":["command_prefix(printf)"]}`)
+		putFile(t, filepath.Join(e.Workspace, ".lyon-business", "permission-rules.json"), `{"deny":["command_prefix(printf)"]}`)
 		return ApproveAlways, nil
 	}
 	if out := shellArgsCall(t, ctx, e, &tools.ShellTool{}, args); out.Status != ToolBlocked {

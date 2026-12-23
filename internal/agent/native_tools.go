@@ -15,12 +15,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/logging"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/logging"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 const (
@@ -561,9 +561,9 @@ func (e *Engine) finalizePreservedWorktree(wtDir, branch, baseHead string, state
 					if errors.As(stagedErr, &exitErr) && exitErr.ExitCode() == 1 {
 						if _, commitErr := e.runGitBounded(
 							wtDir,
-							"-c", "user.name=Lyonex",
-							"-c", "user.email=lyonex@local",
-							"commit", "--no-gpg-sign", "-q", "-m", "lyonex worktree changes",
+							"-c", "user.name=Lyon Business",
+							"-c", "user.email=lyon-business@local",
+							"commit", "--no-gpg-sign", "-q", "-m", "lyon-business worktree changes",
 						); commitErr != nil {
 							warnings = append(warnings, fmt.Sprintf("git commit failed (%v); uncommitted files remain preserved in the worktree", commitErr))
 						}
@@ -951,11 +951,11 @@ func (e *Engine) runChild(ctx context.Context, req tools.DelegateRequest, custom
 	}
 	baseHead := strings.TrimSpace(head)
 
-	wtDir, err := os.MkdirTemp("", "lyonex-wt-*")
+	wtDir, err := os.MkdirTemp("", "lyon-business-wt-*")
 	if err != nil {
 		return "", err
 	}
-	branch := fmt.Sprintf("lyonex-wt-%d-%d", time.Now().UnixNano(), worktreeSeq.Add(1))
+	branch := fmt.Sprintf("lyon-business-wt-%d-%d", time.Now().UnixNano(), worktreeSeq.Add(1))
 
 	gitWorktreeMu.Lock()
 	_, wtErr := e.runGit(ctx, repoRoot, "worktree", "add", "-b", branch, wtDir, "HEAD")

@@ -217,7 +217,7 @@ func TestTrialWorkerHandshakeAndDiscard(t *testing.T) {
 	if err := os.Mkdir(ws, 0700); err != nil {
 		t.Fatal(err)
 	}
-	for name, text := range map[string]string{"seed.txt": "original", ".env": "private", ".lyonex-tmp": "reserved"} {
+	for name, text := range map[string]string{"seed.txt": "original", ".env": "private", ".lyon-business-tmp": "reserved"} {
 		if err := os.WriteFile(filepath.Join(ws, name), []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -308,7 +308,7 @@ func TestTrialRootStaysPinnedAcrossApproval(t *testing.T) {
 		t.Fatalf("handshake: %v %q %s", err, ready, diag.String())
 	}
 	entries, err := os.ReadDir(temp)
-	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "lyonex-trial-") {
+	if err != nil || len(entries) != 1 || !strings.HasPrefix(entries[0].Name(), "lyon-business-trial-") {
 		in.Close()
 		cmd.Wait()
 		t.Fatalf("trial root: %v %v", entries, err)

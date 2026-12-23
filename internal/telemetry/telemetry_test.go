@@ -20,7 +20,7 @@ import (
 // touches the public network.
 func isolate(t *testing.T) string {
 	t.Helper()
-	for _, k := range []string{"LYONEX_NO_TELEMETRY", "LYON_NO_TELEMETRY", "DO_NOT_TRACK", "CI", "LYON_TELEMETRY", "LYONEX_TELEMETRY", "LYONEX_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
+	for _, k := range []string{"LYON_BUSINESS_NO_TELEMETRY", "LYON_NO_TELEMETRY", "DO_NOT_TRACK", "CI", "LYON_TELEMETRY", "LYON_BUSINESS_TELEMETRY", "LYON_BUSINESS_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
 		unset(t, k)
 	}
 	old := DefaultEndpoint
@@ -30,7 +30,7 @@ func isolate(t *testing.T) string {
 	t.Cleanup(func() { DefaultEndpoint = old; pingClient = oldClient })
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
-	return filepath.Join(cfg, "lyonex")
+	return filepath.Join(cfg, "lyon-business")
 }
 
 // unset removes k for the rest of the test. An unset override and an empty one mean different
@@ -155,7 +155,7 @@ func TestInstallIDIsPersistentUUIDv4(t *testing.T) {
 	if err != nil || id3 == id1 || !isUUID(id3) {
 		t.Fatalf("malformed file not regenerated: id3=%q err=%v", id3, err)
 	}
-	other, err := loadOrCreateInstallID(filepath.Join(t.TempDir(), "lyonex"))
+	other, err := loadOrCreateInstallID(filepath.Join(t.TempDir(), "lyon-business"))
 	if err != nil || other == id1 {
 		t.Fatalf("separate installations share id %q (err=%v)", other, err)
 	}
@@ -203,14 +203,14 @@ func TestOptInIsRequiredAndOptOutsWin(t *testing.T) {
 	}{
 		{"nothing set", nil, false},
 		{"LYON_TELEMETRY=1", map[string]string{"LYON_TELEMETRY": "1"}, true},
-		{"LYONEX_TELEMETRY=1", map[string]string{"LYONEX_TELEMETRY": "1"}, true},
+		{"LYON_BUSINESS_TELEMETRY=1", map[string]string{"LYON_BUSINESS_TELEMETRY": "1"}, true},
 		{"LYON_TELEMETRY=' 1 '", map[string]string{"LYON_TELEMETRY": " 1 "}, true},
 		{"LYON_TELEMETRY=0", map[string]string{"LYON_TELEMETRY": "0"}, false},
 		{"LYON_TELEMETRY=true is not an opt-in", map[string]string{"LYON_TELEMETRY": "true"}, false},
-		{"LYONEX_TELEMETRY=yes is not an opt-in", map[string]string{"LYONEX_TELEMETRY": "yes"}, false},
+		{"LYON_BUSINESS_TELEMETRY=yes is not an opt-in", map[string]string{"LYON_BUSINESS_TELEMETRY": "yes"}, false},
 		{"LYON_TELEMETRY=1 + DO_NOT_TRACK=1", map[string]string{"LYON_TELEMETRY": "1", "DO_NOT_TRACK": "1"}, false},
 		{"LYON_TELEMETRY=1 + LYON_NO_TELEMETRY=true", map[string]string{"LYON_TELEMETRY": "1", "LYON_NO_TELEMETRY": "true"}, false},
-		{"LYONEX_TELEMETRY=1 + LYONEX_NO_TELEMETRY=Yes", map[string]string{"LYONEX_TELEMETRY": "1", "LYONEX_NO_TELEMETRY": "Yes"}, false},
+		{"LYON_BUSINESS_TELEMETRY=1 + LYON_BUSINESS_NO_TELEMETRY=Yes", map[string]string{"LYON_BUSINESS_TELEMETRY": "1", "LYON_BUSINESS_NO_TELEMETRY": "Yes"}, false},
 		{"LYON_TELEMETRY=1 + CI=' true '", map[string]string{"LYON_TELEMETRY": "1", "CI": " true "}, false},
 		{"LYON_TELEMETRY=1 + CI=0", map[string]string{"LYON_TELEMETRY": "1", "CI": "0"}, true},
 		{"LYON_TELEMETRY=1 + DO_NOT_TRACK=''", map[string]string{"LYON_TELEMETRY": "1", "DO_NOT_TRACK": ""}, true},
@@ -237,14 +237,14 @@ func TestNotOptedInSendsNothingAndTouchesNothing(t *testing.T) {
 		{"LYON_TELEMETRY=true is not an opt-in", map[string]string{"LYON_TELEMETRY": "true"}},
 		{"DO_NOT_TRACK wins", map[string]string{"LYON_TELEMETRY": "1", "DO_NOT_TRACK": "1"}},
 		{"LYON_NO_TELEMETRY wins", map[string]string{"LYON_TELEMETRY": "1", "LYON_NO_TELEMETRY": "Yes"}},
-		{"LYONEX_NO_TELEMETRY wins", map[string]string{"LYONEX_TELEMETRY": "1", "LYONEX_NO_TELEMETRY": "true"}},
-		{"CI wins", map[string]string{"LYONEX_TELEMETRY": "1", "CI": " true "}},
+		{"LYON_BUSINESS_NO_TELEMETRY wins", map[string]string{"LYON_BUSINESS_TELEMETRY": "1", "LYON_BUSINESS_NO_TELEMETRY": "true"}},
+		{"CI wins", map[string]string{"LYON_BUSINESS_TELEMETRY": "1", "CI": " true "}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := isolate(t)
 			srv, ch := hitServer(t, http.StatusNoContent, 0)
-			t.Setenv("LYONEX_TELEMETRY_URL", srv.URL)
+			t.Setenv("LYON_BUSINESS_TELEMETRY_URL", srv.URL)
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
@@ -258,7 +258,7 @@ func TestNotOptedInSendsNothingAndTouchesNothing(t *testing.T) {
 func TestSpawnDailyPingPostsPayloadOncePerDay(t *testing.T) {
 	dir := isolate(t)
 	srv, ch := hitServer(t, http.StatusNoContent, 0)
-	t.Setenv("LYONEX_TELEMETRY_URL", srv.URL)
+	t.Setenv("LYON_BUSINESS_TELEMETRY_URL", srv.URL)
 	t.Setenv("LYON_TELEMETRY", "1")
 	start := time.Now()
 	SpawnDailyPing("9.9.9")
@@ -267,13 +267,13 @@ func TestSpawnDailyPingPostsPayloadOncePerDay(t *testing.T) {
 	}
 	h := waitHit(t, ch)
 	id, _ := loadOrCreateInstallID(dir)
-	want := map[string]string{"install_id": id, "app": "lyonex", "version": "9.9.9", "os": runtime.GOOS, "arch": runtime.GOARCH}
+	want := map[string]string{"install_id": id, "app": "lyon-business", "version": "9.9.9", "os": runtime.GOOS, "arch": runtime.GOARCH}
 	for k, v := range want {
 		if h.body[k] != v || len(h.body) != len(want) {
 			t.Fatalf("payload = %v, want %v", h.body, want)
 		}
 	}
-	if h.ua != "lyonex/9.9.9" || h.ct != "application/json" {
+	if h.ua != "lyon-business/9.9.9" || h.ct != "application/json" {
 		t.Fatalf("headers = %q / %q", h.ua, h.ct)
 	}
 	today := todayUTC()
@@ -290,8 +290,8 @@ func TestSpawnDailyPingPostsPayloadOncePerDay(t *testing.T) {
 func TestFailedPingIsRetriedAndNotRecorded(t *testing.T) {
 	dir := isolate(t)
 	srv, ch := hitServer(t, http.StatusInternalServerError, 0)
-	t.Setenv("LYONEX_TELEMETRY_URL", srv.URL)
-	t.Setenv("LYONEX_TELEMETRY", "1")
+	t.Setenv("LYON_BUSINESS_TELEMETRY_URL", srv.URL)
+	t.Setenv("LYON_BUSINESS_TELEMETRY", "1")
 	SpawnDailyPing("9.9.9")
 	waitHit(t, ch)
 	today := todayUTC()
@@ -316,7 +316,7 @@ func TestRedirectsAreNeverFollowed(t *testing.T) {
 		http.Redirect(w, r, target.URL+"/elsewhere", http.StatusFound)
 	}))
 	t.Cleanup(source.Close)
-	t.Setenv("LYONEX_TELEMETRY_URL", source.URL)
+	t.Setenv("LYON_BUSINESS_TELEMETRY_URL", source.URL)
 	t.Setenv("LYON_TELEMETRY", "1")
 	SpawnDailyPing("9.9.9")
 	h := waitHit(t, hits)
@@ -354,13 +354,13 @@ func TestExplicitUnusableOverrideDisablesInsteadOfFallingBack(t *testing.T) {
 		{"hostless override", "https:///ping"},
 		{"port-only override", "https://:443/ping"},
 	}
-	for _, key := range []string{"LYONEX_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
+	for _, key := range []string{"LYON_BUSINESS_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
 		for _, o := range overrides {
 			t.Run(key+"/"+o.name, func(t *testing.T) {
 				dir := isolate(t)
 				fallback, fallbackHits := hitServer(t, http.StatusNoContent, 0)
 				DefaultEndpoint = fallback.URL // a perfectly usable default
-				if key == "LYONEX_TELEMETRY_URL" {
+				if key == "LYON_BUSINESS_TELEMETRY_URL" {
 					t.Setenv("LYON_TELEMETRY_URL", fallback.URL) // nor may the lower-precedence variable be used
 				}
 				t.Setenv(key, o.value)
@@ -389,16 +389,16 @@ func TestEndpointAcceptsOnlyAbsoluteHTTPS(t *testing.T) {
 		"",
 		"   ",
 	}
-	for _, key := range []string{"LYONEX_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
+	for _, key := range []string{"LYON_BUSINESS_TELEMETRY_URL", "LYON_TELEMETRY_URL"} {
 		for _, raw := range refused {
 			if got := httpsEndpoint(raw); got != "" {
 				t.Fatalf("httpsEndpoint(%q) = %q, want \"\"", raw, got)
 			}
-			unset(t, "LYONEX_TELEMETRY_URL")
+			unset(t, "LYON_BUSINESS_TELEMETRY_URL")
 			unset(t, "LYON_TELEMETRY_URL")
 			DefaultEndpoint = "https://default.example/ping"
 			t.Setenv(key, raw)
-			if key == "LYONEX_TELEMETRY_URL" {
+			if key == "LYON_BUSINESS_TELEMETRY_URL" {
 				t.Setenv("LYON_TELEMETRY_URL", "https://lyon.example/ping") // must not be used as a fallback
 			}
 			if got := endpoint(); got != "" {
@@ -438,12 +438,12 @@ func TestEndpointPrecedence(t *testing.T) {
 	if endpoint() != "https://lyon.example/ping" {
 		t.Fatalf("endpoint = %q, want LYON_TELEMETRY_URL", endpoint())
 	}
-	t.Setenv("LYONEX_TELEMETRY_URL", " https://lyonex.example/ping ")
-	if endpoint() != "https://lyonex.example/ping" {
-		t.Fatalf("endpoint = %q, want LYONEX_TELEMETRY_URL", endpoint())
+	t.Setenv("LYON_BUSINESS_TELEMETRY_URL", " https://lyon-business.example/ping ")
+	if endpoint() != "https://lyon-business.example/ping" {
+		t.Fatalf("endpoint = %q, want LYON_BUSINESS_TELEMETRY_URL", endpoint())
 	}
 	// Only an unset variable falls through; an empty one is an explicit "no endpoint".
-	unset(t, "LYONEX_TELEMETRY_URL")
+	unset(t, "LYON_BUSINESS_TELEMETRY_URL")
 	if endpoint() != "https://lyon.example/ping" {
 		t.Fatalf("endpoint = %q, want LYON_TELEMETRY_URL fallback", endpoint())
 	}

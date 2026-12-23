@@ -30,7 +30,7 @@ func TestVerifyHostInspectionsLinux(t *testing.T) {
 	if running, ok := processRunning(comm); !ok || !running {
 		t.Fatalf("processRunning(%q) = %v, %v; want the test's own process found", comm, running, ok)
 	}
-	if running, ok := processRunning("lyonex-no-such-process-9f3a"); !ok || running {
+	if running, ok := processRunning("lyon-business-no-such-process-9f3a"); !ok || running {
 		t.Fatalf("processRunning(missing) = %v, %v", running, ok)
 	}
 	if running, ok := processRunning("/bin/sh"); ok && running {
@@ -54,7 +54,7 @@ func TestVerifyHostInspectionsLinux(t *testing.T) {
 	}{
 		{[]string{name("")}, false, false, []bool{true}},
 		{[]string{name(`,"expected":false`)}, false, false, []bool{false}},
-		{[]string{`{"kind":"process_running","name":"lyonex-no-such-process-9f3a","expected":false}`}, false, false, []bool{true}},
+		{[]string{`{"kind":"process_running","name":"lyon-business-no-such-process-9f3a","expected":false}`}, false, false, []bool{true}},
 		{[]string{`{"kind":"window_title","pattern":"."}`}, false, false, []bool{false}},
 		{[]string{`{"kind":"window_title","pattern":".","expected":false}`}, false, false, []bool{false}},
 		{[]string{`{"kind":"exit_code","expected":0}`, name("")}, false, false, []bool{true, true}},
@@ -86,7 +86,7 @@ func TestVerifyHostInspectionsLinux(t *testing.T) {
 	// Delegate verification judges the host inspections the same way; exit_code stays
 	// unsupported there and a window_title check can never be satisfied on Linux. It
 	// is still a verdict on what the delegate produced: signals alone never verify.
-	signals := []string{name(""), `{"kind":"window_title","pattern":"."}`, `{"kind":"process_running","name":"lyonex-no-such-process-9f3a","expected":false}`}
+	signals := []string{name(""), `{"kind":"window_title","pattern":"."}`, `{"kind":"process_running","name":"lyon-business-no-such-process-9f3a","expected":false}`}
 	parse := func(raw []string) []Assertion {
 		var checks []Assertion
 		for _, c := range raw {

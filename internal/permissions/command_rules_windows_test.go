@@ -25,7 +25,7 @@ func TestWindowsFileRuleCase(t *testing.T) {
 	ws := t.TempDir()
 	// Backslashes written either way, a case that differs, and a trailing dot
 	// that the filesystem strips all name the same path.
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"deny":["read_file(secrets\\Key.txt)","view_image(Photos/a.png)"],"ask":["list_dir(secrets)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"deny":["read_file(secrets\\Key.txt)","view_image(Photos/a.png)"],"ask":["list_dir(secrets)"]}`)
 	m, err := NewManager(ws, CLIOverrides{})
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +70,7 @@ func TestWindowsAlternateDataStreamRule(t *testing.T) {
 	if data, err := os.ReadFile(key); err != nil || string(data) != "public" {
 		t.Fatalf("file = %q, %v; want its own content", data, err)
 	}
-	writeFileRules(t, filepath.Join(ws, ".lyonex"), `{"deny":["read_file(key.txt)"]}`)
+	writeFileRules(t, filepath.Join(ws, ".lyon-business"), `{"deny":["read_file(key.txt)"]}`)
 	m, err := NewManager(ws, CLIOverrides{})
 	if err != nil {
 		t.Fatal(err)

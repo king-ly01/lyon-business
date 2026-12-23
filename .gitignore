@@ -1,5 +1,5 @@
 /bin/
-/lyonex
+/lyon-business
 *.db
 *.db-*
 *.wal.jsonl

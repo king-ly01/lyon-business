@@ -8,8 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/skills"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/skills"
 )
 
 type LoadSkillTool struct{}

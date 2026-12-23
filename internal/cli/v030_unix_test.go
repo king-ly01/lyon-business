@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 // TestV030CLIBackgroundTaskLimitAndCleanup launches background tasks with the

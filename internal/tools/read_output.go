@@ -9,8 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/store"
 )
 
 // readOutputMaxBytes bounds one read_tool_output reply.

@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 // A turn parked by a busy /new keeps running from a goroutine of its own after

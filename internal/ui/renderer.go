@@ -8,11 +8,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 const spinnerThrottle = 85 * time.Millisecond
+
+var (
+	thinkingHeader = [5]int{96, 165, 250, 68, 36}
+	thinkingRail   = [5]int{100, 116, 139, 67, 36}
+	thinkingBody   = [5]int{148, 163, 184, 103, 36}
+)
 
 var thinkingFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
@@ -44,6 +50,7 @@ func NewStreamPrinter(term *Terminal, lang string, showThinking bool) *StreamPri
 	}
 	return &StreamPrinter{started: time.Now(), tools: make(map[string][]time.Time), density: d,
 		term:         term,
+		md:           markdown{clean: term != nil && term.CopyMode()},
 		lang:         lang,
 		showThinking: showThinking,
 		atLineStart:  true,
@@ -54,6 +61,7 @@ func NewStreamPrinter(term *Terminal, lang string, showThinking bool) *StreamPri
 func NewDiagnostics(term *Terminal, lang string, show bool) *StreamPrinter {
 	sp := NewStreamPrinter(term, lang, show)
 	sp.density = "diagnostic"
+	sp.md.clean = false
 	return sp
 }
 
@@ -68,17 +76,14 @@ func (sp *StreamPrinter) maxCols() int {
 	if cols >= 96 {
 		return 92
 	}
-	if cols < 20 {
-		return 20
-	}
-	return cols - 1
+	return max(1, cols-1)
 }
 
 func (sp *StreamPrinter) writeLocked(s string) {
 	if sp.term == nil || s == "" {
 		return
 	}
-	_ = sp.term.writeString(s)
+	sp.term.contentWrite(s)
 }
 
 func (sp *StreamPrinter) colorLocked(code, s string) string {
@@ -106,8 +111,8 @@ func (sp *StreamPrinter) renderIndicatorLocked() {
 	sp.spinnerIdx++
 	text := frame + " " + i18n.T(sp.lang, "thinking") + fmt.Sprintf(" (%d chars)", sp.thinkingChars)
 	text = truncateWidth(text, sp.maxCols())
-	text = sp.colorLocked("2", text)
-	sp.writeLocked("\r\x1b[K" + text)
+	text = tint(text, thinkingHeader, sp.term.Color())
+	_ = sp.term.writeString("\r\x1b[K" + text)
 	sp.indicatorOn = true
 	sp.atLineStart = false
 }
@@ -121,7 +126,7 @@ func (sp *StreamPrinter) clearIndicatorLocked() {
 		if sp.term != nil && sp.term.Color() {
 			erase += "\x1b[0m"
 		}
-		sp.writeLocked(erase)
+		_ = sp.term.writeString(erase)
 		sp.indicatorOn = false
 		sp.atLineStart = true
 	}
@@ -132,7 +137,7 @@ func (sp *StreamPrinter) Clear() {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	sp.clearIndicatorLocked()
-	sp.md = markdown{}
+	sp.md = markdown{clean: sp.md.clean}
 }
 
 func (sp *StreamPrinter) finishThinkingLocked(chars int, elapsed time.Duration) error {
@@ -145,29 +150,57 @@ func (sp *StreamPrinter) finishThinkingLocked(chars int, elapsed time.Duration) 
 	}
 	full := sp.thinkingBuf.String()
 	sp.clearIndicatorLocked()
-	if sp.showThinking && sp.density != "compact" {
-		if full != "" {
-			sp.ensureLineStartLocked()
-			sp.writeLocked(sp.colorLocked("2", full))
-			if !strings.HasSuffix(full, "\n") {
-				sp.writeLocked("\n")
-			}
-			sp.atLineStart = true
-		}
+	if sp.term == nil || (!wasThinking && chars == 0 && elapsed == 0) {
 		return nil
 	}
-	if !wasThinking && chars == 0 && elapsed == 0 {
+	expanded := sp.showThinking && sp.density != "compact"
+	if expanded && full == "" {
 		return nil
 	}
 	sp.ensureLineStartLocked()
-	summary := "▸ " + i18n.T(sp.lang, "thought_summary", chars, elapsed.Seconds())
-	if sp.density == "compact" {
-		summary = fmt.Sprintf("Thinking · %.1fs", elapsed.Seconds())
-	}
-	summary = sp.colorLocked("2", summary)
-	sp.writeLocked(summary + "\n")
+	sp.writeLocked(thinkingSection(full, chars, elapsed, sp.lang, sp.density, sp.maxCols(), sp.term.Color(), expanded, sp.md.clean))
 	sp.atLineStart = true
 	return nil
+}
+func thinkingSection(full string, chars int, elapsed time.Duration, lang, density string, width int, color, expanded, clean bool) string {
+	icon := "▸ "
+	if expanded {
+		icon = "▾ "
+	}
+	title := strings.TrimSuffix(i18n.T(lang, "thinking"), "...")
+	if clean {
+		title = i18n.T(lang, "copy_thinking_title")
+	}
+	header := icon + title
+	if elapsed > 0 || !clean {
+		header += fmt.Sprintf(" · %.1fs", elapsed.Seconds())
+	}
+	if density == "diagnostic" {
+		// Headless stderr retains its localized character-count summary.
+		header = icon + i18n.T(lang, "thought_summary", chars, elapsed.Seconds())
+	}
+	var b strings.Builder
+	b.WriteString(tint(header, thinkingHeader, color) + "\n")
+	if expanded {
+		rail := tint("  │ ", thinkingRail, color)
+		body := strings.TrimSuffix(NormalizePastedText(full), "\n")
+		var lines []string
+		if clean && density != "diagnostic" {
+			rail = ""
+			lines = strings.Split(body, "\n")
+		} else {
+			lines = wrapText(body, width-4)
+		}
+		for _, line := range lines {
+			if clean {
+				line = strings.TrimRight(line, " \t")
+			}
+			b.WriteString(rail)
+			b.WriteString(styledTint(line, thinkingBody, color, "3;", "2;3;"))
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
 }
 
 func (sp *StreamPrinter) OnThinkingDelta(delta string) {
@@ -268,7 +301,7 @@ func (sp *StreamPrinter) Finish(background int) {
 		if background > 0 {
 			v += fmt.Sprintf(" · 后台 %d", background)
 		}
-		v = strings.Repeat("─", sp.maxCols()) + "\n" + v
+		v = strings.Repeat("─", min(sp.maxCols(), 72)) + "\n" + v
 	}
 	sp.writeLocked(paint(v, 1, sp.term.Color()) + "\n")
 }
@@ -308,31 +341,31 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 		elapsed = fmt.Sprintf(" · %dms", time.Since(q[0]).Milliseconds())
 		sp.tools[name] = q[1:]
 	}
-	mark, tone := "✓", 7
-	summary := collapseWhitespace(cleanText(output))
 	if err != nil {
-		mark, tone = "×", 9
-		summary = collapseWhitespace(cleanText(err.Error()))
+		message := name + elapsed + ": " + err.Error()
+		if sp.density == "plain" {
+			PrintError(os.Stderr, message)
+		} else {
+			sp.writeLocked(RenderError(message, sp.maxCols(), sp.term != nil && sp.term.Color()) + "\n")
+		}
+		return
 	}
+	summary := collapseWhitespace(cleanText(output))
 	if sp.density == "diagnostic" {
-		sp.writeLocked(name + " " + mark + elapsed + " " + fit(summary, 72) + "\n")
+		sp.writeLocked(name + " ✓" + elapsed + " " + fit(summary, 72) + "\n")
 		return
 	}
 	if sp.density == "plain" {
-		fmt.Fprintln(os.Stderr, name, mark, elapsed)
+		fmt.Fprintln(os.Stderr, name, "✓", elapsed)
 		return
 	}
 	label := ""
 	if sp.density == "rich" {
 		label = "╰─ "
-		if err != nil {
-			sp.writeLocked(fit("├─ "+summary, sp.maxCols()) + "\n")
-			summary = ""
-		}
 	}
-	badge := "[ " + mark + elapsed + " ]"
+	badge := "[ ✓" + elapsed + " ]"
 	room := sp.maxCols() - cells(badge) - 1
-	sp.writeLocked(fit(strings.TrimSpace(label+name+" "+summary), room) + " " + paint(badge, tone, sp.term != nil && sp.term.Color()) + "\n")
+	sp.writeLocked(fit(strings.TrimSpace(label+name+" "+summary), room) + " " + paint(badge, 7, sp.term != nil && sp.term.Color()) + "\n")
 }
 func (sp *StreamPrinter) OnUsage(u model.Usage) {
 	sp.mu.Lock()
@@ -372,4 +405,25 @@ func (sp *StreamPrinter) formatUsageLocked() string {
 		total = u.PromptTokens + u.CompletionTokens
 	}
 	return fmt.Sprintf("Tokens: %d prompt, %d completion, %d total", u.PromptTokens, u.CompletionTokens, total)
+}
+
+// ReplaySections formats retained user-visible fields using the live styles,
+// without driving the spinner or copying anything to the clipboard.
+func ReplaySections(t *Terminal, lang string, m model.Message, show bool) (thinking, answer string) {
+	width, density, color, clean := 80, "rich", false, true
+	if t != nil {
+		width, _ = t.Size()
+		density, _ = t.Display()
+		color = t.Color()
+		clean = t.CopyMode()
+	}
+	if show && density != "compact" && density != "plain" && m.LyonThinking != "" {
+		thinking = thinkingSection(m.LyonThinking, 0, time.Duration(m.LyonElapsedMS)*time.Millisecond, lang, density, width, color, true, clean)
+	}
+	md := markdown{clean: clean}
+	answer = md.push(m.Content, true, width, density, color)
+	if answer != "" && !strings.HasSuffix(answer, "\n") {
+		answer += "\n"
+	}
+	return
 }

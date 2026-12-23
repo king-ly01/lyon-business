@@ -404,7 +404,7 @@ func TestResponsesMidHistorySystemNeverSentAsSystemInInput(t *testing.T) {
 	resp, err := c.StreamChat(context.Background(), ChatRequest{
 		Model: "gpt-5",
 		Messages: []Message{
-			{Role: "system", Content: "You are Lyonex."},
+			{Role: "system", Content: "You are Lyon Business."},
 			{Role: "system", Content: "Second leading prompt."},
 			{Role: "user", Content: "inspect"},
 			{Role: "assistant", Content: "reading"},
@@ -426,7 +426,7 @@ func TestResponsesMidHistorySystemNeverSentAsSystemInInput(t *testing.T) {
 	if rejects != 0 {
 		t.Errorf("the endpoint rejected %d request(s) for a system input item", rejects)
 	}
-	if want := "You are Lyonex.\n\nSecond leading prompt."; captured["instructions"] != want {
+	if want := "You are Lyon Business.\n\nSecond leading prompt."; captured["instructions"] != want {
 		t.Errorf("instructions = %#v, want %#v", captured["instructions"], want)
 	}
 	input, ok := captured["input"].([]any)
@@ -1439,8 +1439,8 @@ func TestResponsesPromptCacheKey(t *testing.T) {
 	defer srv.Close()
 
 	for _, tc := range []struct{ name, api, sessionID, want string }{
-		{"responses sends key", "responses", "sess-1", "lyonex:sess-1"},
-		{"responses trims", "responses", "  sess-1\t\n", "lyonex:sess-1"},
+		{"responses sends key", "responses", "sess-1", "lyon-business:sess-1"},
+		{"responses trims", "responses", "  sess-1\t\n", "lyon-business:sess-1"},
 		{"responses omits blank", "responses", "", ""},
 		{"responses omits whitespace", "responses", " \t ", ""},
 		{"chat never sends key", "chat", "sess-1", ""},
@@ -1533,17 +1533,17 @@ func TestModelIdleTimeout(t *testing.T) {
 		"": 300, "bad": 300, "-1": 300, "0": 300, "1": 1,
 		" 42 ": 42, "3600": 3600, "3601": 300, "18446744073709551616": 300,
 	} {
-		t.Setenv("LYONEX_MODEL_IDLE_SECS", raw)
+		t.Setenv("LYON_BUSINESS_MODEL_IDLE_SECS", raw)
 		tr := NewClient("", "", "", "en").HTTPClient.Transport.(*http.Transport)
 		if got, want := tr.ResponseHeaderTimeout, time.Duration(secs)*time.Second; got != want {
-			t.Errorf("LYONEX_MODEL_IDLE_SECS=%q: got %v, want %v", raw, got, want)
+			t.Errorf("LYON_BUSINESS_MODEL_IDLE_SECS=%q: got %v, want %v", raw, got, want)
 		}
 	}
 }
 
 func TestRetryAfterHeaderTimeout(t *testing.T) {
 	isolateXDGDirs(t)
-	t.Setenv("LYONEX_MODEL_IDLE_SECS", "1")
+	t.Setenv("LYON_BUSINESS_MODEL_IDLE_SECS", "1")
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if hits.Add(1) == 1 {
@@ -1570,7 +1570,7 @@ func TestRetryAfterHeaderTimeout(t *testing.T) {
 }
 
 func TestNewClientTransport(t *testing.T) {
-	t.Setenv("LYONEX_MODEL_IDLE_SECS", "")
+	t.Setenv("LYON_BUSINESS_MODEL_IDLE_SECS", "")
 	isolateXDGDirs(t)
 	c := NewClient("", "", "", "en")
 	if c.HTTPClient.Timeout != 0 {

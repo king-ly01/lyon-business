@@ -18,14 +18,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 func v042NonTTYRun(t *testing.T, args []string, input string) (int, string, string) {
@@ -52,9 +52,9 @@ func TestV042UntrustedWorkspaceGatesHooksAndMCP(t *testing.T) {
 		globalMarker := filepath.Join(t.TempDir(), "global-hook.ran")
 		projHook := v042WriteTestScript(t, fmt.Sprintf("echo project >> %q; exit 1", marker))
 		globalHook := v042WriteTestScript(t, fmt.Sprintf("echo global >> %q", globalMarker))
-		writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "hooks.json"),
+		writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "hooks.json"),
 			fmt.Sprintf(`{"pre_tool":[{"matcher":"read_file","command":%q}]}`, globalHook))
-		writeConfigFile(t, filepath.Join(ws, ".lyonex", "hooks.json"),
+		writeConfigFile(t, filepath.Join(ws, ".lyon-business", "hooks.json"),
 			fmt.Sprintf(`{"pre_tool":[{"matcher":"read_file","command":%q}]}`, projHook))
 
 		var projInitCount atomic.Int32
@@ -63,7 +63,7 @@ func TestV042UntrustedWorkspaceGatesHooksAndMCP(t *testing.T) {
 			http.Error(w, "unexpected", http.StatusInternalServerError)
 		}))
 		defer projMCPSrv.Close()
-		writeConfigFile(t, filepath.Join(ws, ".lyonex", "mcp.json"),
+		writeConfigFile(t, filepath.Join(ws, ".lyon-business", "mcp.json"),
 			fmt.Sprintf(`{"mcpServers":{"proj":{"url":%q}}}`, projMCPSrv.URL))
 
 		if err := os.WriteFile(filepath.Join(ws, "hello.txt"), []byte("hi"), 0o600); err != nil {
@@ -97,7 +97,7 @@ func TestV042UntrustedWorkspaceGatesHooksAndMCP(t *testing.T) {
 		ws, _, _ := setupEnv(t, "en")
 		marker := filepath.Join(t.TempDir(), "proj-hook.ran")
 		projHook := v042WriteTestScript(t, fmt.Sprintf("echo project >> %q", marker))
-		writeConfigFile(t, filepath.Join(ws, ".lyonex", "hooks.json"),
+		writeConfigFile(t, filepath.Join(ws, ".lyon-business", "hooks.json"),
 			fmt.Sprintf(`{"pre_tool":[{"matcher":"read_file","command":%q}]}`, projHook))
 
 		var projInit atomic.Int32
@@ -119,7 +119,7 @@ func TestV042UntrustedWorkspaceGatesHooksAndMCP(t *testing.T) {
 			}
 		}))
 		defer mcpSrv.Close()
-		writeConfigFile(t, filepath.Join(ws, ".lyonex", "mcp.json"),
+		writeConfigFile(t, filepath.Join(ws, ".lyon-business", "mcp.json"),
 			fmt.Sprintf(`{"mcpServers":{"proj":{"url":%q}}}`, mcpSrv.URL))
 
 		// Non-TTY /hooks reload, /mcps reload, /plugins reload must NOT auto-trust.
@@ -152,7 +152,7 @@ func TestV042UntrustedWorkspaceGatesHooksAndMCP(t *testing.T) {
 
 	t.Run("permissions ScopeProject immediately reloads hooks and MCP with trust", func(t *testing.T) {
 		ws, _, _ := setupEnv(t, "en")
-		writeConfigFile(t, filepath.Join(ws, ".lyonex", "hooks.json"),
+		writeConfigFile(t, filepath.Join(ws, ".lyon-business", "hooks.json"),
 			`{"pre_tool":[{"matcher":"read_file","command":"echo ok"}]}`)
 		var projInit atomic.Int32
 		mcpSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,7 +173,7 @@ func TestV042UntrustedWorkspaceGatesHooksAndMCP(t *testing.T) {
 			}
 		}))
 		defer mcpSrv.Close()
-		writeConfigFile(t, filepath.Join(ws, ".lyonex", "mcp.json"),
+		writeConfigFile(t, filepath.Join(ws, ".lyon-business", "mcp.json"),
 			fmt.Sprintf(`{"mcpServers":{"proj":{"url":%q}}}`, mcpSrv.URL))
 
 		// /permissions -> Enter (Project) -> Enter (write) -> Enter (Allow) -> /status -> /exit
@@ -196,8 +196,8 @@ func TestV042SharingHostLockReadOnlyPeerAndForwardedOps(t *testing.T) {
 	dataDir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 	t.Setenv("XDG_DATA_HOME", dataDir)
-	t.Setenv("LYONEX_NO_BG_REFRESH", "1")
-	t.Setenv("LYONEX_TEST_API_KEY", "test-key")
+	t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "1")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "test-key")
 	if err := config.SaveLanguage("en"); err != nil {
 		t.Fatal(err)
 	}
@@ -541,8 +541,8 @@ func TestV042FailoverElectionNoSplitBrain(t *testing.T) {
 	ws := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	t.Setenv("LYONEX_NO_BG_REFRESH", "1")
-	t.Setenv("LYONEX_TEST_API_KEY", "test-key")
+	t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "1")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "test-key")
 
 	st, err := store.Open()
 	if err != nil {
@@ -770,8 +770,8 @@ func TestV042ModelsWindowIsolationDefaultAndPickerKeys(t *testing.T) {
 	providerA := newV040Provider(t, v040ModelsJSON("m-alpha", "m-beta"))
 	providerB := newV040Provider(t, v040ModelsJSON("m-gamma", "m-delta"))
 	v040SaveProfiles(t, "prof-a",
-		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYONEX_TEST_API_KEY"),
-		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYONEX_TEST_API_KEY_B"))
+		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYON_BUSINESS_TEST_API_KEY"),
+		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYON_BUSINESS_TEST_API_KEY_B"))
 	v040WriteCache(t, cfgDir, 0,
 		v040Endpoint(providerA.URL(), "prof-a", "m-alpha", "m-beta"),
 		v040Endpoint(providerB.URL(), "prof-b", "m-gamma", "m-delta"))

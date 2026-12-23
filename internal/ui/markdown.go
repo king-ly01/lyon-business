@@ -9,6 +9,9 @@ import (
 )
 
 type markdown struct {
+	clean         bool
+	marker        string
+	tableLines    []logicalLine
 	pending       strings.Builder
 	table         [][]string
 	lang, label   string
@@ -71,6 +74,9 @@ func cleanText(s string) string {
 	}, s)
 }
 func (m *markdown) push(s string, finish bool, w int, d string, color bool) string {
+	if m.clean && d != "plain" {
+		return m.cleanPush(s, finish, w, color)
+	}
 	s = cleanText(s)
 	if d == "plain" {
 		return s

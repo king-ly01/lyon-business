@@ -13,12 +13,12 @@ import (
 )
 
 // requireLandlock keeps the kernel-enforcement tests on hosts whose shell really runs
-// under Landlock ABI 3 or newer. CI sets LYONEX_SANDBOX_REQUIRE_LANDLOCK to turn a
+// under Landlock ABI 3 or newer. CI sets LYON_BUSINESS_SANDBOX_REQUIRE_LANDLOCK to turn a
 // missing backend into a failure instead of a skip.
 func requireLandlock(t *testing.T) {
 	t.Helper()
 	if backend := ActiveBackend(); backend != "landlock" {
-		if os.Getenv("LYONEX_SANDBOX_REQUIRE_LANDLOCK") != "" {
+		if os.Getenv("LYON_BUSINESS_SANDBOX_REQUIRE_LANDLOCK") != "" {
 			t.Fatalf("ActiveBackend() = %q, CI requires landlock", backend)
 		}
 		t.Skipf("ActiveBackend() = %q, Landlock ABI >= %d not active on this host", backend, MinLandlockABI)
@@ -74,7 +74,7 @@ func TestKernelSandboxWorkspaceWrite(t *testing.T) {
 	requireLandlock(t)
 
 	ws := t.TempDir()
-	outsideDir, err := os.MkdirTemp("/var/tmp", "lyonex-ll-out-*")
+	outsideDir, err := os.MkdirTemp("/var/tmp", "lyon-business-ll-out-*")
 	if err != nil {
 		t.Fatalf("os.MkdirTemp(/var/tmp) error = %v", err)
 	}
@@ -122,7 +122,7 @@ func TestKernelSandboxWorkspaceWrite(t *testing.T) {
 		t.Fatalf("rename into the workspace moved an outside file: %v", statErr)
 	}
 
-	tmpDir, err := os.MkdirTemp("/tmp", "lyonex-ll-tmp-*")
+	tmpDir, err := os.MkdirTemp("/tmp", "lyon-business-ll-tmp-*")
 	if err != nil {
 		t.Fatalf("os.MkdirTemp(/tmp) error = %v", err)
 	}
@@ -145,7 +145,7 @@ func TestKernelSandboxWorkspaceWrite(t *testing.T) {
 	}
 
 	// Prove the workspace rule itself allows writes outside /tmp while sibling /var/tmp stays blocked.
-	wsOutsideTmp, err := os.MkdirTemp("/var/tmp", "lyonex-ll-ws-*")
+	wsOutsideTmp, err := os.MkdirTemp("/var/tmp", "lyon-business-ll-ws-*")
 	if err != nil {
 		t.Fatalf("os.MkdirTemp(/var/tmp) workspace error = %v", err)
 	}
@@ -184,7 +184,7 @@ func TestKernelSandboxReadOnly(t *testing.T) {
 		t.Fatalf("read-only truncate changed inside.txt: %q %v", data, readErr)
 	}
 
-	tmpDir, err := os.MkdirTemp("/tmp", "lyonex-ll-ro-*")
+	tmpDir, err := os.MkdirTemp("/tmp", "lyon-business-ll-ro-*")
 	if err != nil {
 		t.Fatalf("os.MkdirTemp(/tmp) error = %v", err)
 	}
@@ -208,7 +208,7 @@ func TestKernelSandboxReadOnly(t *testing.T) {
 
 func TestKernelSandboxModeOff(t *testing.T) {
 	ws := t.TempDir()
-	outsideDir, err := os.MkdirTemp("/var/tmp", "lyonex-ll-off-*")
+	outsideDir, err := os.MkdirTemp("/var/tmp", "lyon-business-ll-off-*")
 	if err != nil {
 		t.Fatalf("os.MkdirTemp(/var/tmp) error = %v", err)
 	}
@@ -269,7 +269,7 @@ func TestBuildShellCommandAndValidation(t *testing.T) {
 	}
 
 	// Verify symlinked workspace in /var/tmp works while sibling /var/tmp stays blocked.
-	realWS, err := os.MkdirTemp("/var/tmp", "lyonex-ll-real-*")
+	realWS, err := os.MkdirTemp("/var/tmp", "lyon-business-ll-real-*")
 	if err != nil {
 		t.Fatalf("os.MkdirTemp(/var/tmp) realWS error = %v", err)
 	}

@@ -354,3 +354,38 @@ func TestModeDescriptionsNoDuplicatePrefixAndNewCommandKeys(t *testing.T) {
 		}
 	}
 }
+
+// TestBedrockConnectStringsAreDirect: the region prompt and the optional
+// AWS key prompt are translated in every language, carry no format verb,
+// and name the environment rather than a secret to paste.
+func TestBedrockConnectStringsAreDirect(t *testing.T) {
+	for _, l := range AllLanguages() {
+		direct := catalog[l.Code]
+		for _, key := range []string{"connect_region", "connect_aws_env"} {
+			tmpl, ok := direct[key]
+			if !ok || strings.TrimSpace(tmpl) == "" {
+				t.Errorf("%s: %s missing from the direct catalog", l.Code, key)
+				continue
+			}
+			if strings.Contains(tmpl, "%") || strings.ContainsAny(tmpl, "{}") {
+				t.Errorf("%s: %s must not contain format verbs: %q", l.Code, key, tmpl)
+				continue
+			}
+			if l.Code != "en" && tmpl == catalog["en"][key] {
+				t.Errorf("%s: %s is the English string: %q", l.Code, key, tmpl)
+			}
+			if got := T(l.Code, key); got != tmpl {
+				t.Errorf("%s: T(%s) = %q, want the direct string %q", l.Code, key, got, tmpl)
+			}
+		}
+		if lower := strings.ToLower(direct["connect_region"]); !strings.Contains(lower, "aws") {
+			t.Errorf("%s: connect_region must name AWS: %q", l.Code, direct["connect_region"])
+		}
+		if lower := strings.ToLower(direct["connect_aws_env"]); !strings.Contains(lower, "bedrock") || !strings.Contains(lower, "aws") {
+			t.Errorf("%s: connect_aws_env must name Bedrock and the AWS environment: %q", l.Code, direct["connect_aws_env"])
+		}
+	}
+	if got := T("en", "connect_region"); got != "AWS Region (e.g. us-east-1)" {
+		t.Errorf("en connect_region = %q", got)
+	}
+}

@@ -6,7 +6,7 @@ import (
 	"errors"
 	"os/exec"
 
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 )
 
 func DetectABI() (int, error) { return 0, errors.New("Landlock requires Linux") }

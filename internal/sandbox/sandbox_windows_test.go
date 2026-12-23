@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 // TestWindowsShellToolsNeverStartRestrictedCommands drives the real foreground and

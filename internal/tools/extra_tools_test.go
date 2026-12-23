@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 func TestWebSearchTool(t *testing.T) {
@@ -199,7 +199,7 @@ func TestWebSearchTool(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				t.Fatalf("decode tavily request: %v", err)
 			}
-			if req.APIKey != "test-tavily-token" || req.Query != "lyonex" || req.MaxResults != 3 {
+			if req.APIKey != "test-tavily-token" || req.Query != "lyon-business" || req.MaxResults != 3 {
 				t.Errorf("unexpected tavily payload: %+v", req)
 			}
 			w.Header().Set("Content-Type", "application/json")
@@ -212,7 +212,7 @@ func TestWebSearchTool(t *testing.T) {
 			AllowPrivateForTest: true,
 		}
 		out, err := tool.Execute(ctx, mustJSON(t, map[string]any{
-			"query":       "lyonex",
+			"query":       "lyon-business",
 			"max_results": 3,
 		}), env)
 		if err != nil {
@@ -509,8 +509,8 @@ func TestLoadSkillTool(t *testing.T) {
 			t.Errorf("expected no skills available error, got %v", err)
 		}
 
-		// Populate .lyonex/skills/my-skill/SKILL.md and .agents/skills/helper-skill/SKILL.md.
-		mySkillDir := filepath.Join(realWS, ".lyonex", "skills", "my-skill")
+		// Populate .lyon-business/skills/my-skill/SKILL.md and .agents/skills/helper-skill/SKILL.md.
+		mySkillDir := filepath.Join(realWS, ".lyon-business", "skills", "my-skill")
 		if err := os.MkdirAll(mySkillDir, 0o755); err != nil {
 			t.Fatalf("mkdir my-skill: %v", err)
 		}
@@ -595,7 +595,7 @@ func TestMemoryTools(t *testing.T) {
 		}
 
 		// Verify stored JSON file inside workspace.
-		memPath := filepath.Join(realWS, ".lyonex", "memory.json")
+		memPath := filepath.Join(realWS, ".lyon-business", "memory.json")
 		info, err := os.Stat(memPath)
 		if err != nil {
 			t.Fatalf("Stat memory.json: %v", err)
@@ -682,27 +682,27 @@ func TestMemoryTools(t *testing.T) {
 			t.Fatalf("write outsideSecret: %v", err)
 		}
 
-		// Case 1: .lyonex is a symlink pointing outside workspace.
+		// Case 1: .lyon-business is a symlink pointing outside workspace.
 		envDirEscape, realWS1 := newTestEnv(t)
-		if err := os.Symlink(outside, filepath.Join(realWS1, ".lyonex")); err != nil {
-			t.Fatalf("symlink .lyonex: %v", err)
+		if err := os.Symlink(outside, filepath.Join(realWS1, ".lyon-business")); err != nil {
+			t.Fatalf("symlink .lyon-business: %v", err)
 		}
 		if _, err := rememberTool.Execute(ctx, mustJSON(t, map[string]any{
 			"key":     "k",
 			"content": "v",
 		}), envDirEscape); err == nil {
-			t.Errorf("expected remember to reject symlinked .lyonex directory")
+			t.Errorf("expected remember to reject symlinked .lyon-business directory")
 		}
 		if _, err := recallTool.Execute(ctx, json.RawMessage(`{}`), envDirEscape); err == nil {
-			t.Errorf("expected recall_memory to reject symlinked .lyonex directory")
+			t.Errorf("expected recall_memory to reject symlinked .lyon-business directory")
 		}
 
-		// Case 2: .lyonex/memory.json is a symlink pointing outside workspace.
+		// Case 2: .lyon-business/memory.json is a symlink pointing outside workspace.
 		envFileEscape, realWS2 := newTestEnv(t)
-		if err := os.MkdirAll(filepath.Join(realWS2, ".lyonex"), 0o755); err != nil {
-			t.Fatalf("mkdir .lyonex: %v", err)
+		if err := os.MkdirAll(filepath.Join(realWS2, ".lyon-business"), 0o755); err != nil {
+			t.Fatalf("mkdir .lyon-business: %v", err)
 		}
-		if err := os.Symlink(outsideSecret, filepath.Join(realWS2, ".lyonex", "memory.json")); err != nil {
+		if err := os.Symlink(outsideSecret, filepath.Join(realWS2, ".lyon-business", "memory.json")); err != nil {
 			t.Fatalf("symlink memory.json: %v", err)
 		}
 		if _, err := recallTool.Execute(ctx, json.RawMessage(`{}`), envFileEscape); err == nil {

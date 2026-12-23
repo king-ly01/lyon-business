@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -12,17 +14,17 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 func (a *app) slashCommands() []ui.SlashCommand {
@@ -43,6 +45,8 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/sessions", Description: i18n.T(a.lang, "cmd_sessions"), TakesArg: true},
 		{Name: "/resume", Description: i18n.T(a.lang, "cmd_resume"), TakesArg: true},
 		{Name: "/theme", Description: "edge | sigil", TakesArg: true},
+		{Name: "/copy", Description: i18n.T(a.lang, "cmd_copy") + " [last|code|thinking|all]", TakesArg: true},
+		{Name: "/copy-mode", Description: i18n.T(a.lang, "cmd_copy_mode") + " [on|off|status]", TakesArg: true},
 		{Name: "/density", Description: "rich | compact | plain", TakesArg: true},
 		{Name: "/compact", Description: i18n.T(a.lang, "cmd_compact")},
 		{Name: "/diff", Description: i18n.T(a.lang, "cmd_diff")},
@@ -56,18 +60,18 @@ func (a *app) slashCommands() []ui.SlashCommand {
 		{Name: "/plugins", Description: i18n.T(a.lang, "cmd_plugins"), TakesArg: true},
 		{Name: "/workflow", Description: "Run or resume persistent DAG workflows (list | run <json> | resume <id>)", TakesArg: true},
 		{Name: "/memory", Description: i18n.T(a.lang, "cmd_memory"), TakesArg: true},
-		{Name: "/remember", Description: i18n.T(a.lang, "cmd_remember"), TakesArg: true},
-		{Name: "/forget", Description: i18n.T(a.lang, "cmd_forget"), TakesArg: true},
+		{Name: "/remember", Description: i18n.T(a.lang, "cmd_remember"), TakesArg: true, RequiresArg: true},
+		{Name: "/forget", Description: i18n.T(a.lang, "cmd_forget"), TakesArg: true, RequiresArg: true},
 		{Name: "/undo", Description: i18n.T(a.lang, "cmd_undo")},
 		{Name: "/redo", Description: i18n.T(a.lang, "cmd_redo")},
 		{Name: "/fork", Description: i18n.T(a.lang, "cmd_fork"), TakesArg: true},
-		{Name: "/pin", Description: i18n.T(a.lang, "cmd_pin"), TakesArg: true},
-		{Name: "/unpin", Description: i18n.T(a.lang, "cmd_unpin"), TakesArg: true},
+		{Name: "/pin", Description: i18n.T(a.lang, "cmd_pin"), TakesArg: true, RequiresArg: true},
+		{Name: "/unpin", Description: i18n.T(a.lang, "cmd_unpin"), TakesArg: true, RequiresArg: true},
 		{Name: "/export", Description: i18n.T(a.lang, "cmd_export"), TakesArg: true},
 		{Name: "/worktrees", Description: i18n.T(a.lang, "cmd_worktrees"), TakesArg: true},
 		{Name: "/update", Description: i18n.T(a.lang, "cmd_update"), TakesArg: true},
-		{Name: "/btw", Description: i18n.T(a.lang, "cmd_btw"), TakesArg: true},
-		{Name: "/rename", Description: i18n.T(a.lang, "cmd_rename"), TakesArg: true},
+		{Name: "/btw", Description: i18n.T(a.lang, "cmd_btw"), TakesArg: true, RequiresArg: true},
+		{Name: "/rename", Description: i18n.T(a.lang, "cmd_rename"), TakesArg: true, RequiresArg: true},
 		{Name: "/handoff", Description: i18n.T(a.lang, "cmd_handoff"), TakesArg: true},
 		{Name: "/timeline", Description: i18n.T(a.lang, "cmd_timeline")},
 		{Name: "/context", Description: i18n.T(a.lang, "cmd_context")},
@@ -170,6 +174,8 @@ func (a *app) handleSlashCommand(line string) bool {
 		}
 	case "/resume":
 		a.cmdResume(arg)
+	case "/copy", "/copy-mode":
+		a.cmdCopy(cmd, arg)
 	case "/theme", "/density":
 		d, theme := a.term.Display()
 		choices := []string{"edge", "sigil"}
@@ -273,10 +279,10 @@ func (a *app) handleSlashCommand(line string) bool {
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "goodbye"))
 		return true
 	default:
-		fmt.Fprintf(a.stdout, "Unknown command: %s. Use /help for available commands.\n", fields[0])
+		ui.PrintError(a.stdout, "Unknown command: "+fields[0]+". Use /help for available commands.")
 	}
 	if err != nil {
-		fmt.Fprintf(a.stdout, "%s: %v\n", cmd, err)
+		fmt.Fprintf(ui.ErrorWriter(a.stdout), "%s: %v\n", cmd, err)
 	}
 	return false
 }
@@ -363,7 +369,7 @@ func (a *app) cmdEffort(arg string) {
 	}
 	_, item, canceled, err := a.term.SelectOne(i18n.T(a.lang, "effort_title"), items, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -382,7 +388,7 @@ func (a *app) applyEffort(effort string) {
 		err := a.shareClient.SetEffort(ctx, norm)
 		cancel()
 		if err != nil {
-			fmt.Fprintf(a.stdout, "Failed to update host effort: %v\n", err)
+			fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to update host effort: %v\n", err)
 			return
 		}
 	}
@@ -434,7 +440,7 @@ func (a *app) cmdLanguage(arg string) {
 	}
 	_, item, canceled, err := a.term.SelectOne("Language", items, true)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -465,7 +471,7 @@ func (a *app) cmdMode(arg string) {
 	if strings.TrimSpace(arg) != "" {
 		mode := permissions.Mode(strings.ToLower(strings.TrimSpace(arg)))
 		if mode != permissions.ModeAuto && mode != permissions.ModePlan && mode != permissions.ModeAcceptEdits {
-			fmt.Fprintf(a.stdout, "Unknown mode: %s (use auto, plan or accept-edits)\n", arg)
+			ui.PrintError(a.stdout, "Unknown mode: "+arg+" (use auto, plan or accept-edits)")
 			return
 		}
 		a.setMode(mode)
@@ -479,7 +485,7 @@ func (a *app) cmdMode(arg string) {
 	}
 	_, item, canceled, err := a.term.SelectOne(i18n.T(a.lang, "mode_title"), items, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -512,7 +518,7 @@ func (a *app) chooseGlobalApproval() {
 	}
 	_, item, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_auto", current), items, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err)
+		ui.PrintError(a.stdout, err.Error())
 	} else if !canceled && item.Value != current {
 		a.setGlobalApproval(item.Value == "ON")
 	}
@@ -543,7 +549,7 @@ func (a *app) cmdGlobalApproval(arg string) {
 
 func (a *app) setGlobalApproval(enabled bool) {
 	if err := a.perms.SetGlobalAutoApprove(enabled); err != nil {
-		fmt.Fprintln(a.stdout, err)
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	fmt.Fprintln(a.stdout, a.globalApprovalLabel())
@@ -609,7 +615,7 @@ func (a *app) cmdPermissions() {
 	})
 	_, scopeItem, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_scope_title"), scopeItems, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -636,7 +642,7 @@ func (a *app) cmdPermissions() {
 	capItems = append(capItems, ui.SelectItem{Label: "sandbox", Value: "sandbox", Description: string(a.perms.ConfiguredSandbox())})
 	_, capItem, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_cap_title", string(scope)), capItems, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -656,7 +662,7 @@ func (a *app) cmdPermissions() {
 			err = a.perms.SetSandbox(scope, sandbox.Mode(item.Value))
 		}
 		if err != nil {
-			fmt.Fprintln(a.stdout, err)
+			ui.PrintError(a.stdout, err.Error())
 		} else if !canceled {
 			fmt.Fprintln(a.stdout, i18n.T(a.lang, "perm_saved", string(scope), "sandbox", item.Value))
 			if scope == permissions.ScopeProject {
@@ -675,7 +681,7 @@ func (a *app) cmdPermissions() {
 	}
 	_, decisionItem, canceled, err := a.term.SelectOne(i18n.T(a.lang, "perm_decision_title", string(cap), string(scope)), decisionItems, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -683,7 +689,7 @@ func (a *app) cmdPermissions() {
 	}
 	decision := permissions.Decision(decisionItem.Value)
 	if err := a.perms.SetRule(scope, cap, decision); err != nil {
-		fmt.Fprintf(a.stdout, "Failed to save permission: %v\n", err)
+		fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to save permission: %v\n", err)
 		return
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "perm_saved", string(scope), string(cap), string(decision)))
@@ -723,7 +729,7 @@ func (a *app) cmdTrust(arg string) {
 		{Label: "Done", Value: "__done__"},
 	}, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled || item.Value == "__done__" {
@@ -751,7 +757,7 @@ func (a *app) applyTrust(allow bool) {
 		apply, key = a.perms.TrustCurrent, "trust_allowed"
 	}
 	if err := apply(); err != nil {
-		fmt.Fprintln(a.stdout, strings.TrimSpace(err.Error()))
+		ui.PrintError(a.stdout, strings.TrimSpace(err.Error()))
 		return
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, key, a.workspace))
@@ -762,16 +768,24 @@ func (a *app) cmdConnect() {
 	presets := config.BuiltinProviders()
 	providerItems := make([]ui.SelectItem, 0, len(presets))
 	for _, p := range presets {
+		shown := p.DefaultURL
+		if shown == "" {
+			if p.RegionRequired {
+				shown = model.BedrockRuntimeRoot("<region>")
+			} else {
+				shown = "https://<resource>.openai.azure.com/openai"
+			}
+		}
 		providerItems = append(providerItems, ui.SelectItem{
 			Label:       p.DisplayName,
-			Description: p.ID + " · " + p.DefaultURL,
+			Description: p.ID + " · " + shown,
 			Value:       p.ID,
 			Selected:    strings.EqualFold(p.ID, a.profile.Provider),
 		})
 	}
 	_, providerItem, canceled, err := a.term.SelectOne(i18n.T(a.lang, "connect_title"), providerItems, true)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -787,7 +801,7 @@ func (a *app) cmdConnect() {
 
 	name, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_profile_name")+": ", preset.ID, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -797,15 +811,45 @@ func (a *app) cmdConnect() {
 	if name == "" {
 		name = preset.ID
 	}
-
 	sameProvider := strings.EqualFold(a.profile.Provider, preset.ID)
+
+	// A regional preset takes the region first: the runtime root follows
+	// it, so the base URL prompt offers the derived endpoint and the saved
+	// profile keeps the region it was built from. No region, no profile.
+	region := ""
+	if preset.RegionRequired {
+		defaultRegion := config.AmbientRegion()
+		if sameProvider && strings.TrimSpace(a.profile.Region) != "" {
+			defaultRegion = a.profile.Region
+		}
+		region, canceled, err = a.term.ReadLine(i18n.T(a.lang, "connect_region")+": ", defaultRegion, false)
+		if err != nil {
+			ui.PrintError(a.stdout, err.Error())
+			return
+		}
+		if canceled {
+			return
+		}
+		region = strings.ToLower(strings.TrimSpace(region))
+		if region == "" {
+			fmt.Fprintln(a.stderr, config.ErrRegionRequired)
+			return
+		}
+		if err := (model.Options{AWSRegion: region}).Validate(); err != nil {
+			ui.PrintError(a.stderr, err.Error())
+			return
+		}
+	}
+
 	defaultBaseURL := preset.DefaultURL
-	if sameProvider && strings.TrimSpace(a.profile.BaseURL) != "" {
+	if preset.RegionRequired {
+		defaultBaseURL = model.BedrockRuntimeRoot(region)
+	} else if sameProvider && strings.TrimSpace(a.profile.BaseURL) != "" {
 		defaultBaseURL = a.profile.BaseURL
 	}
 	baseURL, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_base_url")+": ", defaultBaseURL, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -815,34 +859,59 @@ func (a *app) cmdConnect() {
 	if baseURL == "" {
 		baseURL = model.NormalizeBaseURL(defaultBaseURL)
 	}
+	if baseURL == "" {
+		fmt.Fprintln(a.stderr, config.ErrResourceURLRequired)
+		return
+	}
+	// A preset ID alone never authorizes replacing a saved profile: the
+	// name is kept only for a saved entry on the same endpoint, so the
+	// legacy Ollama /v1 profile survives connecting the native protocol.
+	if name == preset.ID {
+		if saved, ok := a.findProfile(name); ok && config.CanonicalModelEndpoint(saved.BaseURL) != config.CanonicalModelEndpoint(baseURL) {
+			name = freshProfileName(name, func(n string) bool { _, taken := a.findProfile(n); return taken })
+		}
+	}
 
 	defaultAPI := "auto"
+	if preset.DefaultAPI != "chat" {
+		defaultAPI = preset.DefaultAPI
+	}
 	if sameProvider && !a.profile.AutoAPI && a.profile.API != "" {
 		defaultAPI = a.profile.API
 	}
 	apiType, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_api_type")+": ", defaultAPI, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
 		return
 	}
 	apiType = strings.ToLower(strings.TrimSpace(apiType))
-	if apiType != "chat" && apiType != "responses" && apiType != "auto" {
+	if apiType == "" {
 		apiType = defaultAPI
 	}
-
-	if apiType == "auto" {
-		apiType = ""
+	if !model.ValidSelector(apiType) {
+		fmt.Fprintln(a.stderr, model.ErrUnknownAPI)
+		return
 	}
+	api, err := model.ResolveAPI(apiType, baseURL, "")
+	if err != nil {
+		ui.PrintError(a.stderr, err.Error())
+		return
+	}
+	if err := model.CheckEndpoint(api, baseURL); err != nil {
+		ui.PrintError(a.stderr, err.Error())
+		return
+	}
+
 	defaultModel := preset.DefaultModel
 	if sameProvider && strings.TrimSpace(a.profile.Model) != "" {
 		defaultModel = a.profile.Model
 	}
 	modelName, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_model")+": ", defaultModel, false)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -852,10 +921,20 @@ func (a *app) cmdConnect() {
 	if modelName == "" {
 		modelName = defaultModel
 	}
+	if modelName == "" && (preset.ModelRequired || api.Native()) {
+		fmt.Fprintln(a.stderr, config.ErrModelRequired)
+		return
+	}
 
-	apiKey, canceled, err := a.term.ReadLine(i18n.T(a.lang, "connect_api_key")+": ", "", true)
+	// Bedrock's key is its optional API key: a blank answer signs with the
+	// AWS pair from the environment, so the prompt names no secret to paste.
+	keyPrompt := i18n.T(a.lang, "connect_api_key")
+	if preset.RegionRequired {
+		keyPrompt = i18n.T(a.lang, "connect_aws_env")
+	}
+	apiKey, canceled, err := a.term.ReadLine(keyPrompt+": ", "", true)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if canceled {
@@ -869,6 +948,9 @@ func (a *app) cmdConnect() {
 		}
 	}
 
+	if apiType == "auto" {
+		apiType = ""
+	}
 	p := config.Profile{
 		Name:     name,
 		Provider: preset.ID,
@@ -876,10 +958,21 @@ func (a *app) cmdConnect() {
 		Model:    modelName,
 		API:      apiType,
 	}
+	// The region is saved only where the wire reads it; a picker choice
+	// the user then switched to another protocol keeps a clean profile.
+	if api == model.APIBedrock {
+		p.Region = region
+	}
 	resolvedKey := apiKey
 	if resolvedKey == "" {
-		if config.SameOrigin(baseURL, preset.DefaultURL) && preset.ID != "ollama" {
-			p.APIKeyEnv = preset.DefaultKeyEnv
+		// The preset's environment binding is adopted only at its own
+		// origin, or for Azure on a validated Azure host; the Gemini
+		// preset accepts either of its two variable names.
+		if env := presetKeyEnv(preset, baseURL); env != "" {
+			p.APIKeyEnv = env
+			if os.Getenv(env) == "" && preset.AltKeyEnv != "" && os.Getenv(preset.AltKeyEnv) != "" {
+				p.APIKeyEnv = preset.AltKeyEnv
+			}
 		}
 		if saved, err := config.LoadProfiles(); err == nil {
 			for _, prev := range saved.Profiles {
@@ -891,8 +984,8 @@ func (a *app) cmdConnect() {
 		}
 		var ok bool
 		resolvedKey, ok = p.ModelCredential()
-		if !ok {
-			fmt.Fprintln(a.stderr, errModelCredential)
+		if !ok || (resolvedKey == "" && !preset.KeyOptional) {
+			ui.PrintError(a.stderr, errModelCredential.Error())
 			return
 		}
 	}
@@ -904,14 +997,54 @@ func (a *app) cmdConnect() {
 		return
 	}
 
-	if a.opts.API != "" {
-		p.API = a.opts.API
+	// The saved selection goes through the same resolver as startup, with
+	// the --api flag over it, and the transient flags tune the client only.
+	resolved, err := config.ResolveProfileFrom(p, "", "", a.opts.API)
+	if err != nil {
+		ui.PrintError(a.stderr, err.Error())
+		return
 	}
-	a.profile = p
-	a.client = modelClient(p, resolvedKey, a.lang)
+	client, err := a.mainClient(resolved, resolvedKey)
+	if err != nil {
+		ui.PrintError(a.stderr, err.Error())
+		return
+	}
+	a.profile = resolved
+	a.client = client
 	a.engine.SetClient(a.client)
-	a.engine.SetModel(p.Model)
+	a.engine.SetModel(resolved.Model)
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "connect_saved", p.Name, p.BaseURL, p.Model))
+}
+
+// presetKeyEnv is the environment binding a preset offers for a base URL:
+// nothing for a keyless or key-optional provider, its own variable at its
+// own origin, and for a preset without an origin only on a host the
+// protocol itself recognizes.
+func presetKeyEnv(preset config.ProviderPreset, baseURL string) string {
+	if preset.DefaultKeyEnv == "" {
+		return ""
+	}
+	if preset.URLRequired {
+		if api, err := model.ResolveAPI("auto", baseURL, ""); err == nil && (api == model.APIAzure || api == model.APIAzureResponses) {
+			return preset.DefaultKeyEnv
+		}
+		return ""
+	}
+	if config.SameOrigin(baseURL, preset.DefaultURL) {
+		return preset.DefaultKeyEnv
+	}
+	return ""
+}
+
+// freshProfileName is the first free name built from base: base itself,
+// then base-2, base-3 and so on.
+func freshProfileName(base string, taken func(string) bool) string {
+	for n := 2; ; n++ {
+		name := fmt.Sprintf("%s-%d", base, n)
+		if !taken(name) {
+			return name
+		}
+	}
 }
 
 const (
@@ -988,18 +1121,106 @@ func (a *app) findProfile(name string) (config.Profile, bool) {
 
 var errModelCredential = errors.New("API key unavailable for this profile and endpoint")
 
-func modelClient(p config.Profile, key, lang string) *model.Client {
-	api := p.API
+// profileSelector is the API selector a profile hands to its client: blank
+// for an automatic selection, so every model change reads the endpoint
+// again; otherwise the pinned label, or the ambient LYONEX_API for a
+// profile read straight from profiles.json that saves none.
+func profileSelector(p config.Profile) string {
 	if p.AutoAPI {
-		api = ""
-	} else if api == "" {
-		api = strings.TrimSpace(os.Getenv("LYONEX_API"))
+		return ""
 	}
-	c := newModelClient(p.BaseURL, key, api, lang)
-	if cache, err := config.LoadModelCache(); err == nil && c != nil {
+	if sel := strings.ToLower(strings.TrimSpace(p.API)); sel != "" {
+		return sel
+	}
+	return strings.ToLower(strings.TrimSpace(osport.Getenv("API")))
+}
+
+// effectiveAPI is the protocol one request would use right now: the pinned
+// label, or auto read against the endpoint and the live model.
+func effectiveAPI(p config.Profile, modelID string) string {
+	sel := profileSelector(p)
+	api, err := model.ResolveAPI(sel, p.BaseURL, modelID)
+	if err != nil {
+		return sel
+	}
+	return string(api)
+}
+
+// tuning merges the transient --api-version and --aws-region flags over the
+// saved tuning of the main selection. An explicit version on a non-Azure
+// protocol, or a region outside Bedrock, is refused rather than silently
+// dropped; the model package judges the rest when the client is configured.
+func (o cliOptions) tuning(p config.Profile) (model.Options, error) {
+	opts := p.Options()
+	if v := strings.ToLower(strings.TrimSpace(o.AWSRegion)); v != "" {
+		if api := effectiveAPI(p, p.Model); api != string(model.APIBedrock) {
+			return opts, fmt.Errorf("%w: --aws-region requires bedrock, not %s", model.ErrInvalidOptions, api)
+		}
+		opts.AWSRegion = v
+	}
+	if v := strings.TrimSpace(o.APIVersion); v != "" {
+		switch api := effectiveAPI(p, p.Model); api {
+		case string(model.APIAzure), string(model.APIAzureResponses):
+		default:
+			return opts, fmt.Errorf("%w: --api-version requires azure or azure-responses, not %s", model.ErrInvalidOptions, api)
+		}
+		opts.APIVersion = v
+	}
+	if err := opts.Validate(); err != nil {
+		return opts, err
+	}
+	return opts, nil
+}
+
+// buildModelClient builds a client on the profile's endpoint with the given
+// tuning installed. A saved tuning the pinned protocol cannot honor is an
+// error here, before any request is made.
+func buildModelClient(p config.Profile, key, lang string, tuning model.Options) (*model.Client, error) {
+	if strings.TrimSpace(p.BaseURL) != "" {
+		// The endpoint is judged under the rules of the wire it will carry
+		// before any request: a native credential never leaves over plain
+		// http to a remote host.
+		api, err := model.ResolveAPI(profileSelector(p), p.BaseURL, p.Model)
+		if err != nil {
+			return nil, err
+		}
+		if api.Native() {
+			if err := model.CheckEndpoint(api, p.BaseURL); err != nil {
+				return nil, err
+			}
+		}
+	}
+	c := newModelClient(p.BaseURL, key, profileSelector(p), lang)
+	if c == nil {
+		return nil, nil
+	}
+	if err := c.Configure(tuning); err != nil {
+		return nil, err
+	}
+	if cache, err := config.LoadModelCache(); err == nil {
 		c.AdoptV1(cache.Endpoints[config.ModelScope(p.BaseURL, key)].V1)
 	}
+	return c, nil
+}
+
+// modelClient builds a client on the profile's saved tuning alone: what
+// refresh, probes and other profiles use, never the transient flags.
+func modelClient(p config.Profile, key, lang string) *model.Client {
+	c, err := buildModelClient(p, key, lang, p.Options())
+	if err != nil {
+		return nil
+	}
 	return c
+}
+
+// mainClient builds the client for the active selection, so the transient
+// flags apply to it, to later switches and to the same-profile fallback.
+func (a *app) mainClient(p config.Profile, key string) (*model.Client, error) {
+	tuning, err := a.opts.tuning(p)
+	if err != nil {
+		return nil, err
+	}
+	return buildModelClient(p, key, a.lang, tuning)
 }
 
 func (a *app) clientFor(p config.Profile) *model.Client {
@@ -1071,7 +1292,7 @@ func (a *app) refreshEndpointModels(ctx context.Context, prof config.Profile, cl
 		return nil, nil
 	}
 	v1 := client.ModelBase() != model.NormalizeBaseURL(client.BaseURL)
-	entry, err := config.ReplaceModels(config.ModelScope(prof.BaseURL, client.APIKey), prof.Provider, prof.Name, items, v1)
+	entry, err := config.ReplaceModels(prof.ModelScopeForKey(key), prof.Provider, prof.Name, items, v1)
 	if err != nil {
 		return items, err
 	}
@@ -1118,7 +1339,7 @@ func (a *app) refreshEndpoints(ctx context.Context, pending []modelRefresh) int 
 // snapshotted on the caller's goroutine; the worker only reads the snapshot.
 func (a *app) startBackgroundRefresh(cache *config.ModelCache, targets []config.Profile) {
 	bgCtx := a.bgCtx
-	if bgCtx == nil || os.Getenv("LYONEX_NO_BG_REFRESH") == "1" {
+	if bgCtx == nil || osport.Getenv("NO_BG_REFRESH") == "1" {
 		return
 	}
 	var pending []modelRefresh
@@ -1166,7 +1387,7 @@ func (a *app) startBackgroundRefresh(cache *config.ModelCache, targets []config.
 // refreshStaleModelsAtStartup refreshes stale cached endpoints in the
 // background once a cache exists, so /models opens on a current list.
 func (a *app) refreshStaleModelsAtStartup() {
-	if os.Getenv("LYONEX_NO_BG_REFRESH") == "1" {
+	if osport.Getenv("NO_BG_REFRESH") == "1" {
 		return
 	}
 	cache := a.loadModelCache()
@@ -1548,16 +1769,21 @@ func (a *app) applyModel(raw string) {
 // for the rest of the turn, so the engine change waits until that turn ends
 // while the profile, the session record and the notice reflect the choice now.
 func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
-	profile, newModel := a.resolveModelTarget(raw)
-	if a.opts.API != "" {
-		profile.API, profile.AutoAPI = a.opts.API, false
-	}
+	target, newModel := a.resolveModelTarget(raw)
 	if newModel == "" {
+		return
+	}
+	// The profile the switch lands on goes through the same resolver as
+	// startup: the --api flag over the saved api over LYONEX_API, then auto
+	// against the endpoint and the model being switched to.
+	profile, err := config.ResolveProfileFrom(target, "", newModel, a.opts.API)
+	if err != nil {
+		ui.PrintError(a.stderr, err.Error())
 		return
 	}
 	key, ok := profile.ModelCredential()
 	if !ok {
-		fmt.Fprintln(a.stderr, errModelCredential)
+		ui.PrintError(a.stderr, errModelCredential.Error())
 		return
 	}
 	profileSwitched := profile.Name != a.profile.Name ||
@@ -1567,18 +1793,15 @@ func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 		profile.APIKeyEnv != a.profile.APIKeyEnv
 	var client *model.Client
 	if profileSwitched || (a.client == nil && strings.TrimSpace(profile.BaseURL) != "") {
+		client, err = a.mainClient(profile, key)
+		if err != nil {
+			ui.PrintError(a.stderr, err.Error())
+			return
+		}
 		a.profile = profile
-		client = modelClient(profile, key, a.lang)
 		a.client = client
 	}
 	a.profile.Model = newModel
-	if a.profile.API == "" {
-		a.profile.API = strings.TrimSpace(os.Getenv("LYONEX_API"))
-		a.profile.AutoAPI = a.profile.API == ""
-	}
-	if a.profile.AutoAPI {
-		a.profile.API = model.Protocol("", newModel)
-	}
 	if persistProfile {
 		a.persistActiveModel(a.profile, newModel)
 	} else if err := config.RememberModel(a.profile); err != nil {
@@ -1717,7 +1940,7 @@ func (a *app) resolveModelTarget(raw string) (config.Profile, string) {
 	}
 	p, id, err := routeModel(a.profile, profiles, a.loadModelCache(), raw)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err)
+		ui.PrintError(a.stdout, err.Error())
 		return config.Profile{}, ""
 	}
 	return p, id
@@ -1819,7 +2042,7 @@ func (a *app) persistActiveModel(p config.Profile, newModel string) {
 func (a *app) cmdNew() {
 	meta, err := a.store.Create(a.workspace, a.effectiveModel(), "")
 	if err != nil {
-		fmt.Fprintf(a.stdout, "Failed to create session: %v\n", err)
+		fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to create session: %v\n", err)
 		return
 	}
 	parked := a.parkActiveTurnForSwitch()
@@ -1849,7 +2072,7 @@ func (a *app) cmdNew() {
 func (a *app) cmdSessions() {
 	list, err := a.store.List()
 	if err != nil {
-		fmt.Fprintf(a.stdout, "Failed to list sessions: %v\n", err)
+		fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to list sessions: %v\n", err)
 		return
 	}
 	if len(list) == 0 {
@@ -1890,14 +2113,14 @@ func (a *app) cmdResume(arg string) {
 			}
 		}
 		if err != nil {
-			fmt.Fprintf(a.stdout, "Failed to resume session %q: %v\n", arg, err)
+			fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to resume session %q: %v\n", arg, err)
 			return
 		}
 		meta = m
 	} else {
 		list, err := a.store.List()
 		if err != nil {
-			fmt.Fprintf(a.stdout, "Failed to list sessions: %v\n", err)
+			fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to list sessions: %v\n", err)
 			return
 		}
 		if len(list) == 0 {
@@ -1919,7 +2142,7 @@ func (a *app) cmdResume(arg string) {
 		}
 		_, item, canceled, err := a.term.SelectOne(i18n.T(a.lang, "resume_title"), items, true)
 		if err != nil {
-			fmt.Fprintln(a.stdout, err.Error())
+			ui.PrintError(a.stdout, err.Error())
 			return
 		}
 		if canceled {
@@ -1927,7 +2150,7 @@ func (a *app) cmdResume(arg string) {
 		}
 		m, err := a.store.Get(item.Value)
 		if err != nil {
-			fmt.Fprintf(a.stdout, "Failed to resume session %q: %v\n", item.Value, err)
+			fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to resume session %q: %v\n", item.Value, err)
 			return
 		}
 		meta = m
@@ -1970,7 +2193,7 @@ func (a *app) cmdResume(arg string) {
 		if parked {
 			fmt.Fprintln(a.stdout, "Previous task moved to background.")
 		}
-		fmt.Fprintf(a.stdout, "Failed to load session %q: %v\n", meta.ID, err)
+		fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to load session %q: %v\n", meta.ID, err)
 		return
 	}
 	// Another session's history replaces the page; resuming the one already
@@ -2001,7 +2224,7 @@ func (a *app) cmdResume(arg string) {
 	}
 	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_resumed", meta.ID, len(msgs)))
 	color := a.term != nil && a.term.Color()
-	renderSessionReplay(a.stdout, a.lang, msgs, color)
+	renderSessionReplay(a.stdout, a.lang, msgs, color, a)
 	if link != nil {
 		a.applyShareLink(link, false)
 	}
@@ -2058,7 +2281,7 @@ func (a *app) cmdCompact() bool {
 		return false
 	}
 	if err != nil {
-		fmt.Fprintf(a.stdout, "Failed to compact session: %v\n", err)
+		fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to compact session: %v\n", err)
 		return false
 	}
 	if before == after {
@@ -2124,7 +2347,7 @@ func (a *app) cmdCD(arg string) {
 	if target == "" {
 		val, canceled, err := a.term.ReadLine("Directory: ", a.workspace, false)
 		if err != nil {
-			fmt.Fprintln(a.stdout, err.Error())
+			ui.PrintError(a.stdout, err.Error())
 			return
 		}
 		if canceled {
@@ -2148,11 +2371,11 @@ func (a *app) cmdCD(arg string) {
 	}
 	newWS, err := resolveWorkspace(target)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	if err := a.perms.ReloadWorkspace(newWS); err != nil {
-		fmt.Fprintf(a.stdout, "Failed to reload project permissions: %v\n", err)
+		fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to reload project permissions: %v\n", err)
 		return
 	}
 	if a.workspace != newWS {
@@ -2212,7 +2435,7 @@ func (a *app) cmdTasks(arg string) {
 				return
 			}
 			if err := a.tasks.Kill(fields[1]); err != nil {
-				fmt.Fprintln(a.stdout, err.Error())
+				ui.PrintError(a.stdout, err.Error())
 				return
 			}
 			fmt.Fprintf(a.stdout, "killed %s\n", fields[1])
@@ -2224,7 +2447,7 @@ func (a *app) cmdTasks(arg string) {
 			}
 			snap, err := a.tasks.Status(fields[1])
 			if err != nil {
-				fmt.Fprintln(a.stdout, err.Error())
+				ui.PrintError(a.stdout, err.Error())
 				return
 			}
 			fmt.Fprintf(a.stdout, "%s [%s] exit=%d pid=%d cmd=%q\n", snap.ID, snap.Status, snap.ExitCode, snap.PID, snap.Command)
@@ -2261,7 +2484,7 @@ func (a *app) cmdTasks(arg string) {
 	}
 	snap, err := a.tasks.Status(sel.Value)
 	if err != nil {
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	fmt.Fprintf(a.stdout, "%s [%s] exit=%d pid=%d cmd=%q\n", snap.ID, snap.Status, snap.ExitCode, snap.PID, snap.Command)
@@ -2276,7 +2499,7 @@ func (a *app) cmdTasks(arg string) {
 		_, act, actCanceled, actErr := a.term.SelectOne(snap.ID, actions, false)
 		if actErr == nil && !actCanceled && act.Value == "kill" {
 			if kerr := a.tasks.Kill(snap.ID); kerr != nil {
-				fmt.Fprintln(a.stdout, kerr.Error())
+				ui.PrintError(a.stdout, kerr.Error())
 			} else {
 				fmt.Fprintf(a.stdout, "killed %s\n", snap.ID)
 			}
@@ -2319,6 +2542,10 @@ func (a *app) clearScreen() {
 	if a.term == nil || !a.term.TTY() {
 		return
 	}
+	if a.term.InAltScreen() {
+		// Clear the alternate screen and its scrollback together.
+		a.term.Repaint(nil)
+	}
 	fmt.Fprint(a.stdout, "\x1b[H\x1b[2J")
 	fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))
 	if a.docked && a.opts.Inline {
@@ -2336,8 +2563,7 @@ func (a *app) cmdStatus() {
 	}
 	fmt.Fprintf(a.stdout, "  Provider: %s\n", provider)
 	fmt.Fprintf(a.stdout, "  Model: %s\n", a.engine.CurrentModel())
-	apiMode := model.Protocol(a.profile.API, a.engine.CurrentModel())
-	fmt.Fprintf(a.stdout, "  API: %s\n", apiMode)
+	fmt.Fprintf(a.stdout, "  API: %s\n", effectiveAPI(a.profile, a.engine.CurrentModel()))
 	if strings.TrimSpace(a.profile.BaseURL) != "" {
 		fmt.Fprintf(a.stdout, "  Base URL: %s\n", a.profile.BaseURL)
 	}

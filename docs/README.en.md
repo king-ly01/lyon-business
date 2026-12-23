@@ -1,8 +1,8 @@
-<h1 align="center">Lyonex</h1>
+<h1 align="center">Lyon Business</h1>
 
 <p align="center">
-  <a href="https://github.com/king-ly01/lyonex/stargazers"><img src="https://img.shields.io/github/stars/king-ly01/lyonex?style=flat&amp;color=08C" alt="GitHub stars" /></a>
-  <a href="https://github.com/king-ly01/lyonex/releases/latest"><img src="https://img.shields.io/github/v/release/king-ly01/lyonex?label=latest&amp;color=08C" alt="Latest release" /></a>
+  <a href="https://github.com/king-ly01/lyon-business/stargazers"><img src="https://img.shields.io/github/stars/king-ly01/lyon-business?style=flat&amp;color=08C" alt="GitHub stars" /></a>
+  <a href="https://github.com/king-ly01/lyon-business/releases/latest"><img src="https://img.shields.io/github/v/release/king-ly01/lyon-business?label=latest&amp;color=08C" alt="Latest release" /></a>
   <img src="https://img.shields.io/badge/license-unspecified-lightgrey" alt="License unspecified" />
   <img src="https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-4493F8" alt="macOS | Windows | Linux" />
   <img src="https://img.shields.io/badge/Go-Native-292929?logo=go&amp;logoColor=white" alt="Go Native" />
@@ -12,61 +12,61 @@
 
 <h2 align="center">From reading code to verifying a fix, right in your terminal.</h2>
 
-<p align="center">Lyonex is a multi-model AI coding CLI built for everyday terminal work, with fast native Go startup and no extra language runtime.<br />Its AGY / Codex-style agent loop plans, acts and verifies changes under local permission rules.</p>
+<p align="center">Lyon Business is a multi-model AI coding CLI built for everyday terminal work, with fast native Go startup and no extra language runtime.<br />Its AGY / Codex-style agent loop plans, acts and verifies changes under local permission rules.</p>
 
 ## One-line install
 
 **Windows · PowerShell 5.1+ / pwsh**
 
 ```powershell
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyon-business/main/install.ps1 | iex
 ```
 
 **Linux · macOS**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/king-ly01/lyon-business/main/install.sh | sh
 ```
 
-The installers check downloads from [GitHub Releases](https://github.com/king-ly01/lyonex/releases) against `SHA256SUMS`. Windows installs to `%USERPROFILE%\.local\bin` and updates your user PATH. On Linux and macOS, add `~/.local/bin` to PATH if prompted.
+The installers check downloads from [GitHub Releases](https://github.com/king-ly01/lyon-business/releases) against `SHA256SUMS`. Windows installs to `%USERPROFILE%\.local\bin` and updates your user PATH. On Linux and macOS, add `~/.local/bin` to PATH if prompted.
 
-**HarmonyOS PC · Linux musl (Alpine and similar)**: `lyonex-linux-amd64` and `lyonex-linux-arm64` are pure-static builds (`CGO_ENABLED=0`) with zero glibc dependency, so they run unchanged on Alpine, Nix and HarmonyOS PC. The installer accepts `HarmonyOS` / `OpenHarmony` / `OHOS` from `uname -s` and selects the Linux asset automatically; no extra flags needed.
+**HarmonyOS PC · Linux musl (Alpine and similar)**: `lyon-business-linux-amd64` and `lyon-business-linux-arm64` are pure-static builds (`CGO_ENABLED=0`) with zero glibc dependency, so they run unchanged on Alpine, Nix and HarmonyOS PC. The installer accepts `HarmonyOS` / `OpenHarmony` / `OHOS` from `uname -s` and selects the Linux asset automatically; no extra flags needed.
 
 <details>
 <summary>Mirrors, proxies, pinned versions and source builds</summary>
 
-The default is `latest`. For a pinned install, substitute a published tag below. Set `LYONEX_INSTALL_DIR` to change the destination.
+The default is `latest`. For a pinned install, substitute a published tag below. Set `LYON_BUSINESS_INSTALL_DIR` to change the destination.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/king-ly01/lyonex/main/install.sh | LYONEX_VERSION=v0.14.0 sh
+curl -fsSL https://raw.githubusercontent.com/king-ly01/lyon-business/main/install.sh | LYON_BUSINESS_VERSION=v0.14.0 sh
 ```
 
 ```powershell
-$env:LYONEX_VERSION = 'v0.14.0'
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+$env:LYON_BUSINESS_VERSION = 'v0.14.0'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyon-business/main/install.ps1 | iex
 ```
 
-The installer fetches a raw `lyonex-OS-ARCH` executable (`.exe` on Windows). Set `LYONEX_RELEASE_BASE` to a trusted HTTPS repository root. The installer appends `/releases/...` and reads no other source variable: `LYONEX_BASE_URL` selects the CLI's model endpoint and plays no part in downloads. Local tests may use `http://localhost` or `http://127.0.0.1`. Checksums from the same source verify integrity, not publisher identity. The bootstrap script still comes from GitHub; configure proxies in the download client.
+The installer fetches a raw `lyon-business-OS-ARCH` executable (`.exe` on Windows). Set `LYON_BUSINESS_RELEASE_BASE` to a trusted HTTPS repository root. The installer appends `/releases/...` and reads no other source variable: `LYON_BUSINESS_BASE_URL` selects the CLI's model endpoint and plays no part in downloads. Local tests may use `http://localhost` or `http://127.0.0.1`. Checksums from the same source verify integrity, not publisher identity. The bootstrap script still comes from GitHub; configure proxies in the download client.
 
 Build from source with Go 1.24+:
 
 ```sh
-git clone https://github.com/king-ly01/lyonex.git
-cd lyonex
-go build -trimpath ./cmd/lyonex
+git clone https://github.com/king-ly01/lyon-business.git
+cd lyon-business
+go build -trimpath ./cmd/lyon-business
 ```
 
 </details>
 
 ## 30-second quick start
 
-1. Run `lyonex` in your project directory.
+1. Run `lyon-business` in your project directory.
 2. Enter `/connect` and choose a provider, endpoint, credentials and model.
 3. Enter `/doctor` to inspect the workspace, permissions and sandbox. Try **“Find the test entry points and tell me which commands you would run first.”**
 
 ## Core features
 
-These features describe the current source. Check `lyonex --help` and `/help` for your release. The right column shows sample commands and workflows.
+These features describe the current source. Check `lyon-business --help` and `/help` for your release. The right column shows sample commands and workflows.
 
 <table>
 <tr>
@@ -90,9 +90,32 @@ Connect a local or hosted model with `/connect`. Switch with `/models` while wor
 <tr>
 <td width="50%" valign="middle">
 
+### Eight protocols, one client
+
+The OpenAI-compatible `chat` and `responses` wires plus native `anthropic`, `gemini`, `azure`, `azure-responses`, `ollama` and `bedrock`, chosen with `--api` or detected from the endpoint. Bedrock signs with AWS SigV4 or a Bearer API key: the region comes from `--aws-region`, then the profile, then `LYON_BUSINESS_AWS_REGION` / `AWS_REGION`, and names the runtime root; every retry is signed afresh and thinking signatures replay verbatim, bound to the credential that produced them. Details in the [full reference](REFERENCE.md#model-protocols-and-profiles).
+
+</td>
+<td width="50%" valign="middle">
+
+```text
+lyon-business --api bedrock \
+  --model anthropic.claude-3-5-sonnet-20241022-v2:0 \
+  --aws-region eu-west-1 -p "hi"
+
+lyon-business --runtime-info
+Protocol: bedrock
+Region: eu-west-1
+Auth: sigv4
+```
+
+</td>
+</tr>
+<tr>
+<td width="50%" valign="middle">
+
 ### Track progress through a turn
 
-`update_tasks` shows progress at the bottom of the terminal. Resume restores the last successful checklist. If the agent hands work back too soon after reading code, Lyonex nudges it to continue. Repeated failures get targeted recovery hints.
+`update_tasks` shows progress at the bottom of the terminal. Resume restores the last successful checklist. If the agent hands work back too soon after reading code, Lyon Business nudges it to continue. Repeated failures get targeted recovery hints.
 
 </td>
 <td width="50%" valign="middle">
@@ -110,7 +133,7 @@ Connect a local or hosted model with `/connect`. Switch with `/models` while wor
 
 ### Page through long output
 
-See the edges and key errors first. Lyonex masks common secrets and stores a private copy (Unix: `0700` directories, `0600` files). Page through it with `read_tool_output`. Set the threshold with `--compact-bytes`. If mid-turn compaction fails, a local summary preserves task and error details.
+See the edges and key errors first. Lyon Business masks common secrets and stores a private copy (Unix: `0700` directories, `0600` files). Page through it with `read_tool_output`. Set the threshold with `--compact-bytes`. If mid-turn compaction fails, a local summary preserves task and error details.
 
 </td>
 <td width="50%" valign="middle">
@@ -135,10 +158,10 @@ Use `delegate` for subagents and `background_run` for commands. The `verify` act
 <td width="50%" valign="middle">
 
 ```text
-lyonex --detach -p "Explain recursion"
-lyonex --list-runs
-lyonex --follow-run <ID>
-lyonex --cancel-run <ID>
+lyon-business --detach -p "Explain recursion"
+lyon-business --list-runs
+lyon-business --follow-run <ID>
+lyon-business --cancel-run <ID>
 ```
 
 </td>
@@ -173,7 +196,7 @@ Use the [ACP bridge](../extras/orca/README.md) in Orca Chat. `extras/orca/lyon-a
 <td width="50%" valign="middle">
 
 ```text
-lyonex --doctor
+lyon-business --doctor
 
 /doctor
 /update
@@ -190,11 +213,11 @@ lyonex --doctor
 
 ## From the terminal to automation
 
-Start with `lyonex --plan` to explore a repository. In an interactive session, preview a rule with `/permissions check shell git status` and inspect the session preset with `/permissions mode`. Use `permission-rules.json` to require review or deny command prefixes and file paths. `/add-dir PATH @docs` grants read access only. Delegate read-only exploration or work in a separate Git worktree; tune concurrency with `/agents schedule auto`. Set permission limits, a timeout and `verify` assertions on `delegate`. Use `max_verify_rounds` to bound repairs.
+Start with `lyon-business --plan` to explore a repository. In an interactive session, preview a rule with `/permissions check shell git status` and inspect the session preset with `/permissions mode`. Use `permission-rules.json` to require review or deny command prefixes and file paths. `/add-dir PATH @docs` grants read access only. Delegate read-only exploration or work in a separate Git worktree; tune concurrency with `/agents schedule auto`. Set permission limits, a timeout and `verify` assertions on `delegate`. Use `max_verify_rounds` to bound repairs.
 
 ```sh
-lyonex --runtime-info --output-format json
-lyonex -p "Run existing tests and explain failures" --verify code --strict-verify --output-format stream-json
+lyon-business --runtime-info --output-format json
+lyon-business -p "Run existing tests and explain failures" --verify code --strict-verify --output-format stream-json
 ```
 
 Configure permissions before a headless run. Read progress from `tasks_updated`, pair tool events by `call_id` and check side effects before retrying an `unknown` result. Strict verification requires `PASS`; a zero exit code from a command alone does not establish that the artifact is correct. After an interruption, inspect the journal and workspace before continuing with `--resume ID`.

@@ -7,15 +7,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func TestEngineUserPromptSubmitBlocksTurn(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ws := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(ws, ".lyonex"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hooksJSON := `{
@@ -23,7 +23,7 @@ func TestEngineUserPromptSubmitBlocksTurn(t *testing.T) {
 			{"matcher": "*", "command": "echo 'blocked by policy'; exit 2"}
 		]
 	}`
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	hm, err := hooks.Load(ws)
@@ -59,15 +59,15 @@ func TestEngineLifecycleStopAndPreCompactFire(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	ws := t.TempDir()
 	logFile := filepath.Join(ws, "lifecycle.log")
-	if err := os.MkdirAll(filepath.Join(ws, ".lyonex"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	hooksJSON := `{
-		"user_prompt_submit": [{"matcher": "*", "command": "echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}],
-		"pre_compact": [{"matcher": "*", "command": "echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}],
-		"stop": [{"matcher": "*", "command": "echo $LYONEX_HOOK_EVENT >> ` + logFile + `"}]
+		"user_prompt_submit": [{"matcher": "*", "command": "echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}],
+		"pre_compact": [{"matcher": "*", "command": "echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}],
+		"stop": [{"matcher": "*", "command": "echo $LYON_BUSINESS_HOOK_EVENT >> ` + logFile + `"}]
 	}`
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "hooks.json"), []byte(hooksJSON), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	hm, err := hooks.Load(ws)

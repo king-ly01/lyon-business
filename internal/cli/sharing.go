@@ -10,14 +10,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 type sharedTurnJob struct {
@@ -666,7 +666,7 @@ func (a *app) runAgentTurn(userPrompt string) {
 		return
 	}
 	if a.engine.ReadOnlyHistory {
-		fmt.Fprintln(a.stdout, agent.ErrReadOnlySession.Error())
+		ui.PrintError(a.stdout, agent.ErrReadOnlySession.Error())
 		return
 	}
 	if a.engine.CurrentClient() == nil {
@@ -683,7 +683,7 @@ func (a *app) runAgentTurn(userPrompt string) {
 			a.executeTurnOnForeground(context.Background(), sharing.TurnRequest{Actor: "host", Prompt: userPrompt, Local: true})
 			return
 		}
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 	for {
@@ -706,7 +706,7 @@ func (a *app) runAgentTurn(userPrompt string) {
 func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.TurnRequest) {
 	host := a.currentShareHost()
 	if a.engine.ReadOnlyHistory {
-		fmt.Fprintln(a.stdout, agent.ErrReadOnlySession.Error())
+		ui.PrintError(a.stdout, agent.ErrReadOnlySession.Error())
 		if host != nil {
 			host.Broadcast(sharing.Event{
 				Type:  sharing.EventTurnDone,
@@ -949,6 +949,10 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			}
 			showActivity()
 		},
+		ThinkingVisible: func() bool {
+			d, _ := a.term.Display()
+			return a.showThinkingEnabled() && !a.isTurnSuppressed(turnSeq) && d != "compact" && d != "plain"
+		},
 		OnThinkingDelta: func(delta string) {
 			if a.isTurnSuppressed(turnSeq) {
 				return
@@ -1102,7 +1106,11 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 			default:
 				errText = turnErr.Error()
 			}
-			fmt.Fprintln(a.stdout, errText)
+			if turnCancelled || errors.Is(turnErr, context.Canceled) {
+				fmt.Fprintln(a.stdout, errText)
+			} else {
+				ui.PrintError(a.stdout, errText)
+			}
 			if host != nil {
 				host.Broadcast(sharing.Event{Type: sharing.EventTurnDone, Actor: req.Actor, Error: errText})
 			}
@@ -1245,11 +1253,11 @@ func (a *app) runRemoteClientTurn(prompt string) {
 			if a.currentShareHost() != nil || a.shareClient != nil {
 				a.runAgentTurn(prompt)
 			} else {
-				fmt.Fprintln(a.stdout, agent.ErrReadOnlySession.Error())
+				ui.PrintError(a.stdout, agent.ErrReadOnlySession.Error())
 			}
 			return
 		}
-		fmt.Fprintln(a.stdout, err.Error())
+		ui.PrintError(a.stdout, err.Error())
 		return
 	}
 

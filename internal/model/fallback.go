@@ -59,8 +59,17 @@ func limited(err error) bool {
 // worth repeating on the next one: the model is out of capacity (quota, rate
 // limit), the provider failed transiently and did not recover within the
 // retries, or the connection kept failing. Validation and authentication
-// failures would fail the same way everywhere, so they stay put.
+// failures would fail the same way everywhere, so they stay put, and so does
+// a failure after output was shown: the turn already moved.
 func fallbackWorthy(err error) bool {
+	var committed *committedError
+	if errors.As(err, &committed) {
+		return false
+	}
+	var retryable *retryableStreamError
+	if errors.As(err, &retryable) {
+		return true
+	}
 	var repeated *repeatedFailure
 	if errors.As(err, &repeated) {
 		return true

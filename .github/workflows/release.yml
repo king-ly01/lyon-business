@@ -21,12 +21,17 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
       - name: Verify formatting, vet, and tests
         run: |
           unformatted=$(gofmt -l .)
           if [ -n "$unformatted" ]; then echo "$unformatted"; exit 1; fi
-          export LYONEX_CHROME_BIN="$(command -v google-chrome)"
-          test -x "$LYONEX_CHROME_BIN"
+          export LYON_BUSINESS_CHROME_BIN="$(command -v google-chrome)"
+          test -x "$LYON_BUSINESS_CHROME_BIN"
           go vet ./...
           CGO_ENABLED=0 go test -p 1 -count=1 ./...
           go test -p 1 -count=1 -race ./...
@@ -38,14 +43,19 @@ jobs:
           mkdir -p dist
           for os in linux darwin windows; do
             for arch in amd64 arm64; do
-              name="lyonex-$os-$arch"
+              name="lyon-business-$os-$arch"
               if [[ "$os" == windows ]]; then name="$name.exe"; fi
-              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/$name" ./cmd/lyonex
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags="-s -w" -o "dist/$name" ./cmd/lyon-business
             done
           done
-          dist/lyonex-linux-amd64 --version
+          dist/lyon-business-linux-amd64 --version
           cd dist
-          sha256sum lyonex-* > SHA256SUMS
+          sha256sum lyon-business-* > SHA256SUMS
+          cd ..
+          node --check npm/lyon-business/bin/lyon-business.js
+          node scripts/pack-npm.mjs dist dist/npm "${GITHUB_REF_NAME#v}"
+          cd dist/npm
+          sha256sum lyon-business-*.tgz > NPM_SHA256SUMS
       - uses: actions/upload-artifact@v4
         with:
           name: binaries
@@ -56,9 +66,11 @@ jobs:
       matrix:
         include:
           - runner: windows-latest
-            binary: lyonex-windows-amd64.exe
-          - runner: macos-15
-            binary: lyonex-darwin-arm64
+            binary: lyon-business-windows-amd64.exe
+          - runner: macos-14
+            binary: lyon-business-darwin-arm64
+          - runner: macos-14
+            binary: lyon-business-darwin-amd64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/download-artifact@v4
@@ -81,7 +93,29 @@ jobs:
       - run: cd dist && sha256sum -c SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            dist/*
+            dist/npm/*
           fail_on_unmatched_files: true
           make_latest: true
           generate_release_notes: true
+
+  npm:
+    needs: publish
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/') && github.event.repository.private == false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: binaries
+          path: dist
+      - name: Publish to npm (optional)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -eu
+          if [ -z "$NODE_AUTH_TOKEN" ]; then echo "NPM_TOKEN not set; skipping npm publish"; exit 0; fi
+          cd dist/npm
+          sha256sum -c NPM_SHA256SUMS
+          npm config set //registry.npmjs.org/:_authToken="$NODE_AUTH_TOKEN"
+          for tgz in lyon-business-*.tgz; do npm publish --access public "$tgz"; done

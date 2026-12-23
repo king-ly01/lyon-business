@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 type ApplyPatchTool struct{}

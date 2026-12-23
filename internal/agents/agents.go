@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/plugins"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/plugins"
 )
 
 const (
@@ -49,7 +49,7 @@ func Discover(workspace string) ([]AgentDef, error) {
 	var dirs []DirSpec
 	if workspace = strings.TrimSpace(workspace); workspace != "" {
 		dirs = append(dirs,
-			DirSpec{Dir: filepath.Join(workspace, ".lyonex", "agents"), Scope: ScopeProject},
+			DirSpec{Dir: config.WorkspacePath(workspace, "agents"), Scope: ScopeProject},
 			DirSpec{Dir: filepath.Join(workspace, ".lyon", "agents"), Scope: ScopeProject},
 		)
 	}

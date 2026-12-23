@@ -17,14 +17,14 @@ func openNotes(workspace string, write bool) (*os.File, error) {
 	}
 	defer root.Close()
 	if write {
-		if err := root.Mkdir(".lyonex", 0700); err != nil && !os.IsExist(err) {
+		if err := root.Mkdir(".lyon-business", 0700); err != nil && !os.IsExist(err) {
 			return nil, err
 		}
 	}
-	if info, err := root.Lstat(".lyonex"); err != nil || !info.IsDir() {
+	if info, err := root.Lstat(".lyon-business"); err != nil || !info.IsDir() {
 		return nil, os.ErrInvalid
 	}
-	path := filepath.Join(".lyonex", "notes.md")
+	path := filepath.Join(".lyon-business", "notes.md")
 	info, err := root.Lstat(path)
 	flags := os.O_RDONLY
 	if write {

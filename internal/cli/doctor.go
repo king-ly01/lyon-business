@@ -9,10 +9,10 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 // Doctor statuses. PASS needs nothing, WARN works but carries a risk worth
@@ -42,6 +42,8 @@ type doctorInput struct {
 	workspace  string
 	perms      *permissions.Manager
 	configured bool
+	// configErr is the model selection's own fixed-text failure, if any.
+	configErr error
 }
 
 // runDoctor evaluates every check in order. It is read-only: nothing is
@@ -52,7 +54,7 @@ func runDoctor(in doctorInput) []doctorCheck {
 		doctorSandbox(in.workspace, in.perms),
 		doctorPermissions(in.perms),
 		doctorAuditStorage(),
-		doctorModelConfig(in.configured),
+		doctorModelConfig(in.configured, in.configErr),
 		doctorDesktopEnv(),
 	}
 }
@@ -85,7 +87,7 @@ func writeDoctorText(w io.Writer, checks []doctorCheck) error {
 }
 
 func doctorNoPerms(id string) doctorCheck {
-	return doctorCheck{ID: id, Status: doctorFail, Summary: "permission manager unavailable", Fix: "re-run lyonex in the workspace"}
+	return doctorCheck{ID: id, Status: doctorFail, Summary: "permission manager unavailable", Fix: "re-run lyon-business in the workspace"}
 }
 
 // cmdDoctor prints the same ordered checks as --doctor against the live
@@ -98,14 +100,14 @@ func doctorWorkspace(workspace string, perms *permissions.Manager) doctorCheck {
 	c := doctorCheck{ID: "workspace"}
 	info, err := os.Stat(workspace)
 	if err != nil || !info.IsDir() {
-		c.Status, c.Summary, c.Fix = doctorFail, "workspace is not an accessible directory", "lyonex -C <project directory>"
+		c.Status, c.Summary, c.Fix = doctorFail, "workspace is not an accessible directory", "lyon-business -C <project directory>"
 		return c
 	}
 	if home, herr := os.UserHomeDir(); herr == nil {
 		if h, err := os.Stat(home); err == nil && os.SameFile(h, info) {
 			c.Status, c.Summary, c.Fix = doctorWarn,
 				"workspace is the home directory, so workspace-write covers every file you own",
-				"lyonex -C <project directory>"
+				"lyon-business -C <project directory>"
 			return c
 		}
 	}
@@ -245,14 +247,14 @@ func auditStorageDirs() ([]doctorStorageDir, error) {
 func dataDirExpr() string {
 	if strings.TrimSpace(os.Getenv("XDG_DATA_HOME")) != "" {
 		if runtime.GOOS == "windows" {
-			return `%XDG_DATA_HOME%\lyonex`
+			return `%XDG_DATA_HOME%\lyon-business`
 		}
-		return `$XDG_DATA_HOME/lyonex`
+		return `$XDG_DATA_HOME/lyon-business`
 	}
 	if runtime.GOOS == "windows" {
-		return `%USERPROFILE%\.local\share\lyonex`
+		return `%USERPROFILE%\.local\share\lyon-business`
 	}
-	return `$HOME/.local/share/lyonex`
+	return `$HOME/.local/share/lyon-business`
 }
 
 // doctorQuote wraps a shell expression in double quotes so the variable
@@ -302,15 +304,21 @@ func doctorAuditStorage() doctorCheck {
 	return c
 }
 
-func doctorModelConfig(configured bool) doctorCheck {
+func doctorModelConfig(configured bool, configErr error) doctorCheck {
 	c := doctorCheck{ID: "model_config"}
 	if configured {
 		c.Status, c.Summary = doctorPass, "configured: true; a profile and credential are available"
 		return c
 	}
+	if configErr != nil {
+		c.Status, c.Summary, c.Fix = doctorFail,
+			"configured: false; "+configErr.Error(),
+			"run /connect, or correct the selected profile or --api value"
+		return c
+	}
 	c.Status, c.Summary, c.Fix = doctorFail,
 		"configured: false; no usable profile or credential",
-		"run /connect, or set LYONEX_BASE_URL and LYONEX_MODEL (plus LYONEX_API_KEY when the endpoint needs one)"
+		"run /connect, or set LYON_BUSINESS_BASE_URL and LYON_BUSINESS_MODEL (plus LYON_BUSINESS_API_KEY when the endpoint needs one)"
 	return c
 }
 

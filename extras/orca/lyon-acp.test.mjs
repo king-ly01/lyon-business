@@ -104,8 +104,8 @@ function fixture(t, script) {
   writeFileSync(cli, '#!/bin/sh\n' + script, { mode: 0o700 })
   const cwd = join(root, 'work')
   mkdirSync(cwd)
-  async function start(args = [], dir = cwd, binary = cli) {
-    const child = spawn(process.execPath, [bridge, binary, ...args], {
+  async function start(args = [], dir = cwd, binary = cli, preload) {
+    const child = spawn(process.execPath, [...(preload ? ['--import', preload] : []), bridge, binary, ...args], {
       cwd: dir, env: { ...process.env, XDG_STATE_HOME: root }
     })
     let stderr = ''
@@ -422,3 +422,35 @@ function alive(pid) {
   try { return readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1][0] !== 'Z' }
   catch { return true }
 }
+
+test('a backend that exited unreaped is nothing left to stop', {
+  // macOS answers kill(-pgid) with EPERM while the group holds only exited, unreaped
+  // members: XNU's killpg1 walks past zombies and reports the empty walk as EPERM, and
+  // that is the state a backend is in while its last lines are read. Linux signals such
+  // a group without error, so its rule is emulated from /proc here; macOS runs the real
+  // one in the cancel and malformed-stream tests above.
+  skip: process.platform !== 'linux' || !existsSync('/proc/self/stat'), timeout: 10000
+}, async t => {
+  const { root, start } = fixture(t, `
+input=$(cat)
+echo '{"type":"tool_start","call_id":"t","name":"read_file"}'
+echo 'invalid'
+exit 1`)
+  const shim = join(root, 'xnu-kill.mjs')
+  writeFileSync(shim, `import { readdirSync, readFileSync } from 'node:fs'
+const kill = process.kill
+process.kill = (pid, sig) => {
+  if (pid < 0) {
+    const members = readdirSync('/proc').filter(name => /^\\d+$/.test(name)).map(name => {
+      try { const stat = readFileSync('/proc/' + name + '/stat', 'utf8'); return stat.slice(stat.lastIndexOf(') ') + 2).split(' ') }
+      catch { return null }
+    }).filter(stat => stat && Number(stat[2]) === -pid)
+    if (members.length && members.every(stat => stat[0] === 'Z')) throw Object.assign(new Error('kill EPERM'), { code: 'EPERM' })
+  }
+  return kill(pid, sig)
+}`)
+  const client = await start([], undefined, undefined, shim)
+  const { error, updates } = await client.prompt(await client.open(), 'bad')
+  assert.match(error.message, /Invalid CLI stream/)
+  assert.deepEqual(updates.map(u => u.status), ['in_progress', 'failed'])
+})

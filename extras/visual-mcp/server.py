@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Optional, workspace-scoped visual inspection server for Lyon and Lyonex."""
+"""Optional, workspace-scoped visual inspection server for Lyon and Lyon Business."""
 import argparse
 import asyncio
 import base64
@@ -790,7 +790,7 @@ tool('inspect_image', '按 paths 顺序并排查看相对路径图片。crop=[x,
      obj({'paths': array(PATH, 6), 'crop': array(integer(0, 16384), 4, 4),
           'background': string(7), 'max_side': integer(256, 2048)}, 'paths'))
 tool('references', '仅在明确要求时使用。save 必传 items，新建具名清单；load 禁传 items，仅返回清单及哈希核验，不返回图片。',
-     obj({'action': choice('save', 'load'), 'client': choice('lyon', 'lyonex'), 'name': string(48),
+     obj({'action': choice('save', 'load'), 'client': choice('lyon', 'lyon-business'), 'name': string(48),
           'items': array(obj(ITEM, 'path', 'purpose'), 8)}, 'action', 'client', 'name'))
 tool('browser_open', '打开获准本地源的站内路径，默认 /，不得传 URL。复用隔离上下文。', obj({'path': string(512)}))
 tool('browser_click', '点击单一 CSS selector 或视口像素 x,y，二选一。',

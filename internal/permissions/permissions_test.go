@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 func isolateConfig(t *testing.T) string {
@@ -26,7 +26,7 @@ func isolateConfig(t *testing.T) string {
 
 func globalPolicyPath(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "permissions.json")
+	return filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "permissions.json")
 }
 
 func writeGlobalPolicy(t *testing.T, body string) {
@@ -40,11 +40,11 @@ func writeGlobalPolicy(t *testing.T, body string) {
 	}
 }
 
-// writeProjectPolicy writes <ws>/.lyonex/permissions.json directly, which keeps ws untrusted
+// writeProjectPolicy writes <ws>/.lyon-business/permissions.json directly, which keeps ws untrusted
 // unlike SetRule(ScopeProject, ...), which auto-trusts the workspace.
 func writeProjectPolicy(t *testing.T, ws, body string) {
 	t.Helper()
-	path := filepath.Join(ws, ".lyonex", "permissions.json")
+	path := filepath.Join(ws, ".lyon-business", "permissions.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func writeProjectPolicy(t *testing.T, ws, body string) {
 
 func readTrustedFile(t *testing.T) []string {
 	t.Helper()
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "trusted.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read trusted.json: %v", err)
@@ -169,7 +169,7 @@ func TestGlobalAutoApprove(t *testing.T) {
 			t.Fatal(active.EffectiveSummary())
 		}
 	}
-	for path, want := range map[string]string{globalPolicyPath(t): global, filepath.Join(ws, ".lyonex", "permissions.json"): project} {
+	for path, want := range map[string]string{globalPolicyPath(t): global, filepath.Join(ws, ".lyon-business", "permissions.json"): project} {
 		if got, err := os.ReadFile(path); err != nil || string(got) != want {
 			t.Fatalf("policy changed: %s: %s (%v)", path, got, err)
 		}
@@ -956,7 +956,7 @@ func TestNewManagerRejectsUnreadableOrMalformedPolicy(t *testing.T) {
 		}},
 		{"corrupt project policy", nil, false, func(t *testing.T, ws string) string {
 			writeProjectPolicy(t, ws, `{bad`)
-			return filepath.Join(ws, ".lyonex", "permissions.json")
+			return filepath.Join(ws, ".lyon-business", "permissions.json")
 		}},
 		{"directory as global policy", syscall.EISDIR, false, func(t *testing.T, _ string) string {
 			path := globalPolicyPath(t)
@@ -966,7 +966,7 @@ func TestNewManagerRejectsUnreadableOrMalformedPolicy(t *testing.T) {
 			return path
 		}},
 		{"directory as project policy", syscall.EISDIR, false, func(t *testing.T, ws string) string {
-			path := filepath.Join(ws, ".lyonex", "permissions.json")
+			path := filepath.Join(ws, ".lyon-business", "permissions.json")
 			if err := os.MkdirAll(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
@@ -980,7 +980,7 @@ func TestNewManagerRejectsUnreadableOrMalformedPolicy(t *testing.T) {
 		}},
 		{"unreadable project policy", os.ErrPermission, true, func(t *testing.T, ws string) string {
 			writeProjectPolicy(t, ws, `{"rules":{"write":"allow"}}`)
-			path := filepath.Join(ws, ".lyonex", "permissions.json")
+			path := filepath.Join(ws, ".lyon-business", "permissions.json")
 			makeUnreadable(t, path)
 			return path
 		}},
@@ -1041,7 +1041,7 @@ func TestReloadWorkspaceCorruptProjectPolicyFailsClosed(t *testing.T) {
 	if err == nil {
 		t.Fatal("ReloadWorkspace with a corrupt project policy must fail")
 	}
-	if want := filepath.Join(corruptWS, ".lyonex", "permissions.json"); !strings.Contains(err.Error(), want) {
+	if want := filepath.Join(corruptWS, ".lyon-business", "permissions.json"); !strings.Contains(err.Error(), want) {
 		t.Errorf("ReloadWorkspace error = %q, want it to name %s", err, want)
 	}
 	assertFailClosed(t, m)
@@ -1078,7 +1078,7 @@ func TestReloadWorkspaceCorruptProjectPolicyFailsClosed(t *testing.T) {
 func TestTrustStoreRoundTripAndFileMode(t *testing.T) {
 	isolateConfig(t)
 	ws := t.TempDir()
-	trustPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
+	trustPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "trusted.json")
 
 	if trusted, err := IsWorkspaceTrusted(ws); err != nil || trusted {
 		t.Fatalf("fresh workspace: trusted=%v err=%v, want false nil", trusted, err)
@@ -1235,7 +1235,7 @@ func TestTrustStoreIsSortedUniqueAndCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "trusted.json")
 	if err := os.WriteFile(path, handEdited, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1317,7 +1317,7 @@ func TestTrustStoreRejectsBlankWorkspaces(t *testing.T) {
 func TestTrustStoreCorruptFileFailsClosed(t *testing.T) {
 	isolateConfig(t)
 	ws := t.TempDir()
-	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
+	path := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "trusted.json")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -1969,7 +1969,7 @@ func TestSubprocessTrustWorkspaceNoLostUpdates(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("trusted workspaces after concurrent subprocess trusts:\ngot:  %v\nwant: %v", got, want)
 	}
-	trustPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex", "trusted.json")
+	trustPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business", "trusted.json")
 	requirePrivateFile(t, trustPath)
 
 	// Concurrent revokes + new trusts across processes also serialize cleanly.
@@ -2148,7 +2148,7 @@ func TestSubprocessSetRuleNoLostUpdates(t *testing.T) {
 			t.Fatalf("project sandbox = %s, want %s", got, sandbox.ModeReadOnly)
 		}
 
-		projDir := filepath.Join(ws, ".lyonex")
+		projDir := filepath.Join(ws, ".lyon-business")
 		entries, err := os.ReadDir(projDir)
 		if err != nil {
 			t.Fatalf("ReadDir(%s): %v", projDir, err)

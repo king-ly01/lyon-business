@@ -50,17 +50,17 @@ func TestFileToolsRefuseHardLinksToOutsideWorkspace(t *testing.T) {
 		t.Fatal(err)
 	}
 	memSrc := filepath.Join(outside, "memory.json")
-	data, err := os.ReadFile(filepath.Join(realWS, ".lyonex", "memory.json"))
+	data, err := os.ReadFile(filepath.Join(realWS, ".lyon-business", "memory.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(memSrc, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(realWS, ".lyonex", "memory.json")); err != nil {
+	if err := os.Remove(filepath.Join(realWS, ".lyon-business", "memory.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Link(memSrc, filepath.Join(realWS, ".lyonex", "memory.json")); err != nil {
+	if err := os.Link(memSrc, filepath.Join(realWS, ".lyon-business", "memory.json")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := (&RememberTool{}).Execute(ctx, mustJSON(t, map[string]any{"key": "k2", "content": "v2"}), env); err == nil || !strings.Contains(err.Error(), "hard-linked") {

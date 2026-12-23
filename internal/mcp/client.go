@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"io"
 	"os"
 	"os/exec"
@@ -19,8 +19,8 @@ import (
 
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 const (
@@ -195,8 +195,8 @@ func StartClientWithOptions(ctx context.Context, name string, cfg config.MCPServ
 		"protocolVersion": "2024-11-05",
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
-			"name":    "lyonex",
-			"version": "0.15.3",
+			"name":    "lyon-business",
+			"version": "0.16.0",
 		},
 	})
 	if err != nil {
@@ -251,7 +251,7 @@ func newStdioTransportWithOptions(cfg config.MCPServerConfig, opts StartOptions)
 		return nil, fmt.Errorf("stdio: %w", err)
 	}
 	cmd := exec.Command(cfg.Command, cfg.Args...)
-	cmd.Env = mergeEnv(os.Environ(), cfg.Env)
+	cmd.Env = mergeEnv(config.WithoutProviderCredentials(os.Environ()), cfg.Env)
 	osport.Group(cmd)
 
 	stderrBuf := newBoundedBuffer(maxStderrBytes)
@@ -292,6 +292,8 @@ func newStdioTransportWithOptions(cfg config.MCPServerConfig, opts StartOptions)
 	return t, nil
 }
 
+// mergeEnv joins a filtered inheritance with explicit per-server overrides;
+// only the overrides may re-add a provider credential deliberately.
 func mergeEnv(base []string, overrides map[string]string) []string {
 	out := make([]string, 0, len(base)+len(overrides))
 	for _, kv := range base {

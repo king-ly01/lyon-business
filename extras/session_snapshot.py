@@ -37,8 +37,8 @@ def _path(value):
     path = Path(value).absolute()
     # Refuse even explicit paths into the default Go layout, without querying
     # HOME, XDG, or the filesystem for any live session directory.
-    if not path.name or re.search(r'/lyonex/(?:runtime/)?sessions(?:/|$)', str(path)):
-        raise ValueError('use an isolated copy outside the Lyonex sessions layout')
+    if not path.name or re.search(r'/lyon-business/(?:runtime/)?sessions(?:/|$)', str(path)):
+        raise ValueError('use an isolated copy outside the Lyon Business sessions layout')
     return path
 
 

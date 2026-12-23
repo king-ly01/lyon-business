@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func fileRuleEngine(t *testing.T, rules string) *Engine {
@@ -23,10 +23,10 @@ func fileRuleEngine(t *testing.T, rules string) *Engine {
 		t.Fatal(err)
 	}
 	if rules != "" {
-		if err := os.MkdirAll(filepath.Join(ws, ".lyonex"), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(ws, ".lyonex", "permission-rules.json"), []byte(rules), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "permission-rules.json"), []byte(rules), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -119,12 +119,12 @@ func TestFileRuleDenyAcrossTools(t *testing.T) {
 		t.Fatalf("command rules: %q %v", d, err)
 	}
 	// A rule added while the turn runs is honored by the next call.
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "permission-rules.json"), []byte(`{"deny":["read_file(public.txt)"]}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "permission-rules.json"), []byte(`{"deny":["read_file(public.txt)"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	blocked("read_file", path("public.txt"))
 	// A broken rule file blocks file access like it blocks the shell.
-	if err := os.WriteFile(filepath.Join(ws, ".lyonex", "permission-rules.json"), []byte(`{"deny":["read_file(]}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, ".lyon-business", "permission-rules.json"), []byte(`{"deny":["read_file(]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	blocked("read_file", path("docs/readme.txt"))
@@ -172,7 +172,7 @@ func TestFileRuleMandatoryAsk(t *testing.T) {
 	}
 	// Rules are rechecked after the review and before execution.
 	e.Approve = func(context.Context, string, permissions.Capability, json.RawMessage) (ApprovalChoice, error) {
-		if err := os.WriteFile(filepath.Join(e.Workspace, ".lyonex", "permission-rules.json"), []byte(`{"deny":["write_file(out.txt)"]}`), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(e.Workspace, ".lyon-business", "permission-rules.json"), []byte(`{"deny":["write_file(out.txt)"]}`), 0600); err != nil {
 			t.Fatal(err)
 		}
 		return ApproveOnce, nil
@@ -226,7 +226,7 @@ func TestFileRuleWaveAndRecheck(t *testing.T) {
 	if result.Status != ToolBlocked || !strings.Contains(result.Output, "authorization changed") {
 		t.Fatalf("recheck: %+v", result)
 	}
-	if err := os.WriteFile(filepath.Join(e.Workspace, ".lyonex", "permission-rules.json"), []byte(`{}`), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(e.Workspace, ".lyon-business", "permission-rules.json"), []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if result := e.runApprovedTool(t.Context(), makeToolCall("call", "read_file", string(args)), tool, args); result.Status != ToolSucceeded {
@@ -289,7 +289,7 @@ func TestFileRuleAttachedAndHomePaths(t *testing.T) {
 			t.Fatalf("attached read %s: %+v", target, out)
 		}
 	}
-	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyonex")
+	cfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "lyon-business")
 	if err := os.MkdirAll(cfg, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -304,9 +304,9 @@ func TestFileRuleAttachedAndHomePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	setRules(`{"deny":["read_file(` + filepath.Join(attached, "secret.txt") + `)","read_file(~/.lyonex-test-secret)"]}`)
-	putFile(t, filepath.Join(home, ".lyonex-test-secret"), "TOPSECRET\n")
-	for _, target := range []string{"@docs/secret.txt", "@docs/./secret.txt", "~/.lyonex-test-secret", filepath.Join(home, ".lyonex-test-secret")} {
+	setRules(`{"deny":["read_file(` + filepath.Join(attached, "secret.txt") + `)","read_file(~/.lyon-business-test-secret)"]}`)
+	putFile(t, filepath.Join(home, ".lyon-business-test-secret"), "TOPSECRET\n")
+	for _, target := range []string{"@docs/secret.txt", "@docs/./secret.txt", "~/.lyon-business-test-secret", filepath.Join(home, ".lyon-business-test-secret")} {
 		if out := read(target); out.Status != ToolBlocked || strings.Contains(out.Output, "TOPSECRET") {
 			t.Fatalf("%s: %+v", target, out)
 		}

@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 type AttachClient struct {

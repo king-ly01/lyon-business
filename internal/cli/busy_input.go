@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 // busyInputPoll is how long the busy key reader waits for a key before it

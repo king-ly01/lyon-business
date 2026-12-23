@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 const scheduleUsage = "/agents schedule auto|eco|balanced|performance|turbo|manual N|batch N|tasks N|requests N|tokens N|reset\n  /agents model status | explore|core|audit ID"

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyon-business/internal/config"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,8 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/osport"
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 const (
@@ -125,13 +126,10 @@ func canonicalWS(p string) string {
 }
 
 func WorkflowsRoot() string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "lyonex", "workflows")
+	if dir, err := config.ConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "workflows")
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".config", "lyonex", "workflows")
-	}
-	return filepath.Join(".lyonex", "workflows")
+	return filepath.Join(".lyon-business", "workflows")
 }
 
 func utf8Prefix(s string, maxBytes int) string {
@@ -226,7 +224,7 @@ func TopologicalWaves(spec Spec) ([][]string, error) {
 	return waves, nil
 }
 
-// validRunID accepts the identifiers Lyonex generates (`wf-<unix-ms>`) and simple
+// validRunID accepts the identifiers Lyon Business generates (`wf-<unix-ms>`) and simple
 // test names: letters, digits, `-` and `_`, nothing that could name a path outside
 // the runs directory.
 func validRunID(runID string) bool {
@@ -384,7 +382,7 @@ func RunnableShellNodes(st RunState, assumeApproved string) ([]Node, error) {
 
 func depEnvKey(dep string) string {
 	var b strings.Builder
-	b.WriteString("LYONEX_WF_DEP_")
+	b.WriteString("LYON_BUSINESS_WF_DEP_")
 	for _, r := range dep {
 		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
 			b.WriteRune(r)

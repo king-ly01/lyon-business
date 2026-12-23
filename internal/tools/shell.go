@@ -14,10 +14,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/logging"
-	"github.com/king-ly01/lyonex/internal/osport"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/logging"
+	"github.com/king-ly01/lyon-business/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 const (

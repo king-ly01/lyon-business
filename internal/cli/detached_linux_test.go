@@ -20,7 +20,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/store"
+	"github.com/king-ly01/lyon-business/internal/store"
 	"golang.org/x/sys/unix"
 )
 
@@ -112,7 +112,7 @@ func TestDetachedGroupStart(t *testing.T) {
 }
 
 func auditDir() string {
-	return filepath.Join(os.Getenv("XDG_DATA_HOME"), "lyonex", "sessions", "execution-audit")
+	return filepath.Join(os.Getenv("XDG_DATA_HOME"), "lyon-business", "sessions", "execution-audit")
 }
 
 func auditCount(t *testing.T) int {
@@ -476,7 +476,7 @@ func TestDetachedCancelSelf(t *testing.T) {
 
 func TestDetachedRunsRoot(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
-	data := filepath.Join(os.Getenv("XDG_DATA_HOME"), "lyonex")
+	data := filepath.Join(os.Getenv("XDG_DATA_HOME"), "lyon-business")
 	id := strings.Repeat("0", 32)
 	if _, err := runsRoot(false); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing runs root: %v", err)

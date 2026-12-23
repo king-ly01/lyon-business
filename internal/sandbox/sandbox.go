@@ -13,7 +13,7 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 )
 
 // Mode controls the filesystem policy applied to shell commands.

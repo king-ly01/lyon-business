@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 func TestViewImage(t *testing.T) {

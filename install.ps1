@@ -1,11 +1,11 @@
-# [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyonex/main/install.ps1 | iex
+# [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; irm https://raw.githubusercontent.com/king-ly01/lyon-business/main/install.ps1 | iex
 & {
     $ErrorActionPreference = 'Stop'
-    $version = if ($env:LYONEX_VERSION) { $env:LYONEX_VERSION } else { 'latest' }
-    # The release source has a variable of its own: LYONEX_BASE_URL names the model
+    $version = if ($env:LYON_BUSINESS_VERSION) { $env:LYON_BUSINESS_VERSION } else { 'latest' }
+    # The release source has a variable of its own: LYON_BUSINESS_BASE_URL names the model
     # endpoint the CLI talks to and must never decide where a program comes from.
-    $base = if ($env:LYONEX_RELEASE_BASE) { $env:LYONEX_RELEASE_BASE } else { 'https://github.com/king-ly01/lyonex' }
-    $installDir = if ($env:LYONEX_INSTALL_DIR) { $env:LYONEX_INSTALL_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
+    $base = if ($env:LYON_BUSINESS_RELEASE_BASE) { $env:LYON_BUSINESS_RELEASE_BASE } else { 'https://github.com/king-ly01/lyon-business' }
+    $installDir = if ($env:LYON_BUSINESS_INSTALL_DIR) { $env:LYON_BUSINESS_INSTALL_DIR } else { Join-Path $env:USERPROFILE '.local\bin' }
     $installDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($installDir)
     if ($installDir.Contains(';')) { throw 'Install directory cannot contain a semicolon' }
     $cpu = $env:PROCESSOR_ARCHITEW6432
@@ -17,7 +17,10 @@
         'ARM64' { 'arm64' }
         default { throw "Unsupported architecture: $cpu" }
     }
-    $asset = "lyonex-windows-$arch.exe"
+    $asset = "lyon-business-windows-$arch.exe"
+    # Offline local package: .\install.ps1 .\lyon-business-windows-amd64.zip  (or $env:LYON_BUSINESS_FILE)
+    #   Single .exe, .zip or .tar.gz. A SHA256SUMS next to the package (or inside it) is verified.
+    $package = if ($env:LYON_BUSINESS_FILE) { $env:LYON_BUSINESS_FILE } elseif ($args.Count -gt 0) { $args[0] } else { $null }
     # HTTPS anywhere, or plain HTTP to this machine only; a host, and nothing before it.
     function Test-SafeUri([uri]$candidate) {
         $candidate.IsAbsoluteUri -and $candidate.Host -and !$candidate.UserInfo -and
@@ -32,12 +35,57 @@
     $url = "$($base.TrimEnd('/'))/releases/$route"
 
     Add-Type -AssemblyName System.Net.Http
-    $tmp = Join-Path $env:TEMP "lyonex-$([guid]::NewGuid())"
+    $tmp = Join-Path $env:TEMP "lyon-business-$([guid]::NewGuid())"
     $stage = $null
     $client = $null
     $tls = [Net.ServicePointManager]::SecurityProtocol
     New-Item -ItemType Directory -Path $tmp | Out-Null
     try {
+        $binary = $null
+        if ($package) {
+            $package = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($package)
+            if (![IO.File]::Exists($package)) { throw "Package not found: $package" }
+            $sums = $null
+            if ($package -match '\.(zip|tar\.gz|tgz)$') {
+                $x = Join-Path $tmp 'x'
+                [IO.Directory]::CreateDirectory($x) | Out-Null
+                if ($package -match '\.zip$') {
+                    Add-Type -AssemblyName System.IO.Compression.FileSystem
+                    [IO.Compression.ZipFile]::ExtractToDirectory($package, $x)
+                } else {
+                    if (!(Get-Command tar.exe -ErrorAction SilentlyContinue)) { throw 'Install tar.exe (Windows 10 1803+) or use the .zip package' }
+                    & tar.exe -xzf $package -C $x
+                    if ($LASTEXITCODE -ne 0) { throw "tar failed for $package" }
+                }
+                $binary = Get-ChildItem -LiteralPath $x -Recurse -File | Where-Object { $_.Name -eq $asset } | Select-Object -First 1
+                if (!$binary) { $binary = Get-ChildItem -LiteralPath $x -Recurse -File | Where-Object { $_.Name -eq 'lyon-business.exe' } | Select-Object -First 1 }
+                if (!$binary) { throw "No $asset in $package" }
+                $binary = $binary.FullName
+                $sums = Get-ChildItem -LiteralPath $x -Recurse -File -Filter SHA256SUMS | Select-Object -First 1
+                if ($sums) { $sums = $sums.FullName }
+            } else {
+                $binary = $package
+            }
+            if (!$sums) {
+                $candidate = Join-Path (Split-Path -Parent $package) 'SHA256SUMS'
+                if ([IO.File]::Exists($candidate)) { $sums = $candidate }
+            }
+            if ($sums) {
+                $pattern = '^(\S+)\s+\*?' + [regex]::Escape((Split-Path -Leaf $binary)) + '(?<extra>\s.*)?$'
+                $hashes = @(foreach ($line in [IO.File]::ReadAllLines($sums)) {
+                    if ($line -cmatch $pattern) {
+                        $hash = $Matches[1]
+                        if ($Matches['extra'] -or $hash -cnotmatch '^[a-fA-F0-9]{64}$') { throw 'Invalid SHA-256 entry' }
+                        $hash
+                    }
+                })
+                if ($hashes.Count -ne 1 -or (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash -ne $hashes[0]) {
+                    throw "Missing, ambiguous or mismatched SHA-256 for $(Split-Path -Leaf $binary)"
+                }
+            }
+            if (([IO.FileInfo]::new($binary)).Length -eq 0) { throw 'Empty executable' }
+        }
+        if (!$binary) {
         [Net.ServicePointManager]::SecurityProtocol = $tls -bor [Net.SecurityProtocolType]::Tls12
         $handler = [Net.Http.HttpClientHandler]::new()
         $handler.AllowAutoRedirect = $false
@@ -75,10 +123,11 @@
             throw "Missing, ambiguous or mismatched SHA-256 for $asset"
         }
         if (([IO.FileInfo]::new($binary)).Length -eq 0) { throw 'Empty executable' }
+        }
         [IO.Directory]::CreateDirectory($installDir) | Out-Null
-        $stage = Join-Path $installDir "lyonex-$([guid]::NewGuid()).exe"
+        $stage = Join-Path $installDir "lyon-business-$([guid]::NewGuid()).exe"
         [IO.File]::Copy($binary, $stage)
-        $exe = Join-Path $installDir 'lyonex.exe'
+        $exe = Join-Path $installDir 'lyon-business.exe'
         if ([IO.File]::Exists($exe)) {
             try { [IO.File]::Replace($stage, $exe, [System.Management.Automation.Language.NullString]::Value) }
             catch [IO.IOException], [UnauthorizedAccessException] {
@@ -100,7 +149,7 @@
         }
         Write-Host "Installed $exe"
         & $exe --version
-        if ($LASTEXITCODE -ne 0) { throw 'lyonex --version failed' }
+        if ($LASTEXITCODE -ne 0) { throw 'lyon-business --version failed' }
     } finally {
         if ($client) { $client.Dispose() }
         [Net.ServicePointManager]::SecurityProtocol = $tls

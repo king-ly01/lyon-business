@@ -39,6 +39,11 @@ type Message struct {
 	OutputMetadata   string        `json:"lyon_output_metadata,omitempty"`
 	CompactFacts     *CompactFacts `json:"lyon_compact_facts,omitempty"`
 	Name             string        `json:"name,omitempty"`
+	// Native is the private replay envelope of a native-protocol reply: the
+	// signed thinking and call references the producing provider needs back
+	// verbatim. It rides only in session persistence and never leaves the
+	// process on a wire built from this message.
+	Native *NativeReplay `json:"lyon_native,omitempty"`
 }
 
 type CompactFacts struct {
@@ -106,6 +111,7 @@ type ChatResponse struct {
 	ReasoningSource  string
 	ToolCalls        []ToolCall
 	Usage            Usage
+	Native           *NativeReplay
 }
 
 type ModelInfo struct {

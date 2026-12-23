@@ -15,9 +15,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 const badFD = ^uintptr(0)
@@ -41,7 +41,7 @@ func assertNoForbiddenSeqs(t *testing.T, out string) {
 
 func TestRenderBanner(t *testing.T) {
 	info := BannerInfo{
-		Version:    "0.15.3",
+		Version:    "0.16.0",
 		Provider:   "demo-provider",
 		Model:      "demo-model",
 		API:        "chat",
@@ -58,7 +58,7 @@ func TestRenderBanner(t *testing.T) {
 		t.Fatalf("plain banner must not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Lyonex 0.15.3 · Go",
+		"Lyon Business 0.16.0 · Go",
 		"╱╱",
 		"demo-provider",
 		"demo-model",
@@ -80,7 +80,7 @@ func TestRenderBanner(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("colored banner should contain ANSI color codes")
 	}
-	for _, want := range []string{"Lyonex 0.15.3 · Go", "EDGE", "╱", "/workspace/sample"} {
+	for _, want := range []string{"Lyon Business 0.16.0 · Go", "EDGE", "╱", "/workspace/sample"} {
 		if !strings.Contains(colored, want) {
 			t.Errorf("colored banner missing %q:\n%s", want, colored)
 		}
@@ -89,7 +89,7 @@ func TestRenderBanner(t *testing.T) {
 
 	configured := BannerInfo{Lang: "en", Configured: true}
 	out := RenderBanner(configured, false)
-	if !strings.Contains(out, "Lyonex 0.15.3 · Go") {
+	if !strings.Contains(out, "Lyon Business 0.16.0 · Go") {
 		t.Errorf("default version missing: %s", out)
 	}
 	if strings.Contains(out, "No model configured yet") {
@@ -267,6 +267,45 @@ func TestReadPromptSlashMenuAndEditing(t *testing.T) {
 		}
 		if line2 != "" {
 			t.Fatalf("history down restore = %q, want empty", line2)
+		}
+	})
+
+	t.Run("requires-arg commands complete on enter instead of submitting", func(t *testing.T) {
+		cmds := []SlashCommand{
+			{Name: "rename", TakesArg: true, RequiresArg: true},
+			{Name: "remember", TakesArg: true, RequiresArg: true},
+			{Name: "forget", TakesArg: true, RequiresArg: true},
+			{Name: "pin", TakesArg: true, RequiresArg: true},
+			{Name: "unpin", TakesArg: true, RequiresArg: true},
+			{Name: "btw", TakesArg: true, RequiresArg: true},
+			{Name: "models", TakesArg: true},
+			{Name: "resume"},
+			{Name: "exit"},
+		}
+		for input, want := range map[string]string{
+			// /ren + Enter completes to "/rename " and waits; the second Enter submits.
+			"/ren\r\r":       "/rename ",
+			"/ren\r我的标题\r":   "/rename 我的标题",
+			"/rem\r买牛奶\r":    "/remember 买牛奶",
+			"/for\r旧记忆\r":    "/forget 旧记忆",
+			"/pi\r\r":        "/pin ",
+			"/unp\r\r":       "/unpin ",
+			"/bt\r什么是装饰器？\r": "/btw 什么是装饰器？",
+			// Menu pick after explicit navigation completes the picked command too.
+			"/\x1b[B\r\r": "/remember ",
+			// A full-width space (U+3000) closes the menu like an ASCII space.
+			"/rename\u3000我的标题\r": "/rename\u3000我的标题",
+			"/ren\u3000我的标题\r":    "/ren\u3000我的标题",
+			// Optional-arg and no-arg commands still submit directly from the menu.
+			"/mod\r": "/models",
+			"/res\r": "/resume",
+			"/ex\r":  "/exit",
+		} {
+			term := NewTestTerminal(strings.NewReader(input), io.Discard, 80, 24, false)
+			line, canceled, eof, err := term.ReadPrompt("> ", cmds, nil, "en")
+			if err != nil || canceled || eof || line != want {
+				t.Errorf("input %q: got %q canceled=%v eof=%v err=%v, want %q", input, line, canceled, eof, err, want)
+			}
 		}
 	})
 
@@ -849,7 +888,10 @@ func TestReadLine(t *testing.T) {
 // Replay the inline renderer's row moves and erases, retaining reverse video on visible rows.
 func assertColoredCleanup(t *testing.T, output, summary string) {
 	t.Helper()
-	const erase = "\r\x1b[2K\x1b[0m"
+	erase := "\r\x1b[J\x1b[0m"
+	if !strings.Contains(output, erase) {
+		erase = "\r\x1b[2K\x1b[0m" // one-line spinner
+	}
 	end := strings.LastIndex(output, erase)
 	if end < 0 || StripANSI(output[end+len(erase):]) != summary {
 		t.Fatalf("expected colored erase followed by %q, got %q", summary, output)
@@ -862,6 +904,12 @@ func assertColoredCleanup(t *testing.T, output, summary string) {
 		switch {
 		case token == "\n":
 			row++
+		case token == "\x1b[J":
+			for r := range rows {
+				if r >= row {
+					delete(rows, r)
+				}
+			}
 		case token == "\x1b[2K" || token == "\x1b[K":
 			delete(rows, row)
 		case strings.HasPrefix(token, "\x1b["):
@@ -1021,7 +1069,7 @@ func TestStreamPrinter(t *testing.T) {
 		out.Reset()
 		sp.OnThinkingDelta("abc")
 		sp.OnThinkingDone(0, time.Second)
-		assertColoredCleanup(t, out.String(), "▸ Thought (3 chars, 1.0s)\n")
+		assertColoredCleanup(t, out.String(), "▸ Thinking · 1.0s\n")
 	})
 	t.Run("thinking folded", func(t *testing.T) {
 		var out bytes.Buffer
@@ -1030,7 +1078,7 @@ func TestStreamPrinter(t *testing.T) {
 		sp.OnThinkingDelta("abcdef")
 		sp.OnThinkingDone(6, 1500*time.Millisecond)
 		text := out.String()
-		if !strings.Contains(text, "▸") || !strings.Contains(text, "Thought (6 chars, 1.5s)") {
+		if !strings.Contains(text, "▸ Thinking · 1.5s") {
 			t.Fatalf("missing folded summary: %q", text)
 		}
 		if strings.Contains(text, "abcdef") {
@@ -1372,7 +1420,7 @@ func TestRenderStateInlineErase(t *testing.T) {
 		t.Fatalf("lines = %d, want 0", rs.Lines())
 	}
 	text := out.String()
-	if !strings.Contains(text, "\x1b[1A") || !strings.Contains(text, "\x1b[2K") {
+	if !strings.Contains(text, "\x1b[1A\r\x1b[J") {
 		t.Errorf("expected inline erase sequences: %q", text)
 	}
 	assertNoForbiddenSeqs(t, text)
@@ -1471,7 +1519,7 @@ func TestContextCancelWidgets(t *testing.T) {
 			time.Sleep(25 * time.Millisecond)
 			cancel()
 		}()
-		draft, canceled, eof, rerr := term.ReadPromptDraft(ctx, "lyonex> ", "", nil, nil, "en")
+		draft, canceled, eof, rerr := term.ReadPromptDraft(ctx, "lyon-business> ", "", nil, nil, "en")
 		if !errors.Is(rerr, context.Canceled) || !canceled || eof {
 			t.Fatalf("got (%q, canceled=%v, eof=%v, err=%v)", draft, canceled, eof, rerr)
 		}
@@ -1482,7 +1530,7 @@ func TestContextCancelWidgets(t *testing.T) {
 		go func() {
 			_, _ = pw.Write([]byte("lo\r"))
 		}()
-		finalLine, c2, e2, rerr2 := term.ReadPromptDraft(context.Background(), "lyonex> ", draft, nil, nil, "en")
+		finalLine, c2, e2, rerr2 := term.ReadPromptDraft(context.Background(), "lyon-business> ", draft, nil, nil, "en")
 		if rerr2 != nil || c2 || e2 || finalLine != "hello" {
 			t.Fatalf("resumed prompt = (%q, %v, %v, %v), want %q", finalLine, c2, e2, rerr2, "hello")
 		}

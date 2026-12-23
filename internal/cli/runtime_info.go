@@ -9,9 +9,10 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 // Only expose statuses produced by probeOne, never arbitrary cache contents.
@@ -70,15 +71,36 @@ func executionReport(workspace string, mode sandbox.Mode) map[string]any {
 	return map[string]any{"workspace_is_home": he == nil && we == nil && os.SameFile(h, w), "process": map[string]any{"uid": os.Getuid(), "euid": os.Geteuid(), "root": os.Geteuid() == 0, "parent_no_new_privs": nnp}, "shell_preflight": preflight}
 }
 
-func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Manager, out, stderr io.Writer) int {
-	profile := config.SelectedRuntimeProfile(opts.Profile, opts.BaseURL, opts.Model, opts.API)
-	model, api := profile.Model, profile.API
-	vision := cachedVisionStatus(readProbes(probePath(true)), profile, cmp.Or(opts.VisionModel, model))
-	if strings.EqualFold(strings.TrimSpace(api), "responses") {
-		api = "responses"
-	} else {
-		api = "chat"
+// providerTuning is the nonsecret tuning the runtime info reports: the
+// Azure version, the Bedrock region and the auth mode, each only when one
+// is in effect. The transient flags land with the same precedence the
+// client applies; the resolver's own refusals are the run's to report.
+func providerTuning(p config.Profile, api string, opts cliOptions) map[string]string {
+	o := p.Options()
+	if v := strings.ToLower(strings.TrimSpace(opts.AWSRegion)); v != "" && api == string(model.APIBedrock) {
+		o.AWSRegion = v
 	}
+	if v := strings.TrimSpace(opts.APIVersion); v != "" {
+		o.APIVersion = v
+	}
+	tuning := map[string]string{}
+	if o.APIVersion != "" {
+		tuning["api_version"] = o.APIVersion
+	}
+	if o.AWSRegion != "" {
+		tuning["region"] = strings.ToLower(o.AWSRegion)
+	}
+	if o.AuthMode != "" {
+		tuning["auth"] = o.AuthMode
+	}
+	return tuning
+}
+
+func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Manager, out, stderr io.Writer) int {
+	profile, _ := config.ResolveRuntimeProfile(opts.Profile, opts.BaseURL, opts.Model, opts.API)
+	model, api := profile.Model, effectiveAPI(profile, profile.Model)
+	vision := cachedVisionStatus(readProbes(probePath(true)), profile, cmp.Or(opts.VisionModel, model))
+	tuning := providerTuning(profile, api, opts)
 	mode, policy := "unknown", sandbox.Mode("unknown")
 	var rules map[permissions.Capability]permissions.Decision
 	if perms != nil {
@@ -91,8 +113,8 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 	}
 	// The doctor reads the same selection a real run would make and keeps only
 	// the boolean; no key, profile or endpoint reaches the output.
-	_, _, configured := config.SelectedConnection(opts.Profile, opts.BaseURL, opts.Model, opts.API)
-	checks := runDoctor(doctorInput{workspace: workspace, perms: perms, configured: configured})
+	_, configured, configErr := config.ResolveConnectionMetadata(opts.Profile, opts.BaseURL, opts.Model, opts.API, opts.AWSRegion)
+	checks := runDoctor(doctorInput{workspace: workspace, perms: perms, configured: configured, configErr: configErr})
 	var err error
 	if opts.JSONOutput || opts.OutputFormat == "json" || opts.OutputFormat == "stream-json" {
 		assurance := "PARTIAL"
@@ -104,7 +126,7 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 		}
 		// Only expose explicit fields, never a profile, client or environment.
 		err = json.NewEncoder(out).Encode(map[string]any{
-			"runtime": "lyonex-go", "version": Version,
+			"runtime": "lyon-business-go", "version": Version,
 			"execution_report": executionReport(workspace, policy),
 			"model":            model, "protocol": api, "vision": vision,
 			"executor": executor, "sandbox": policy, "mode": mode, "permissions": rules,
@@ -112,6 +134,7 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 			"vision_model": opts.VisionModel, "review_model": opts.ReviewModel,
 			"sandbox_backend": executor, "sandbox_assurance": assurance,
 			"shell_network_policy": shellNetworkPolicy(os.Getenv("LYON_SHELL_NETWORK")),
+			"provider_tuning":      tuning,
 			"checks":               checks,
 		})
 	} else if opts.Doctor {
@@ -121,8 +144,15 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 		for _, capability := range permissions.AllCapabilities {
 			summary = append(summary, fmt.Sprintf("%s=%s", capability, rules[capability]))
 		}
-		_, err = fmt.Fprintf(out, "Lyonex %s\nModel: %q\nProtocol: %s\nVision: %s\nExecutor: %s\nSandbox: %s\nMode: %s\nPermissions: %s\n",
+		_, err = fmt.Fprintf(out, "Lyon Business %s\nModel: %q\nProtocol: %s\nVision: %s\nExecutor: %s\nSandbox: %s\nMode: %s\nPermissions: %s\n",
 			Version, model, api, vision, executor, policy, mode, strings.Join(summary, " "))
+		if err == nil {
+			for _, line := range []struct{ key, label string }{{"api_version", "API version"}, {"region", "Region"}, {"auth", "Auth"}} {
+				if v := tuning[line.key]; v != "" {
+					_, err = fmt.Fprintf(out, "%s: %s\n", line.label, v)
+				}
+			}
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(stderr, err)

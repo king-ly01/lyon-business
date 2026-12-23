@@ -25,7 +25,7 @@ func privateDesktop(sid *windows.SID, job windows.Handle) (*uint16, func(), erro
 	if _, err = rand.Read(nonce[:]); err != nil {
 		return nil, nil, err
 	}
-	name := "Lyonex" + hex.EncodeToString(nonce[:])
+	name := "Lyon Business" + hex.EncodeToString(nonce[:])
 	stationName, _ := windows.UTF16PtrFromString(name)
 	desktopName, _ := windows.UTF16PtrFromString("Trial")
 	api := windows.NewLazySystemDLL("user32.dll")

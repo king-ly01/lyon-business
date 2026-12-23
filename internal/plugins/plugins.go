@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/king-ly01/lyon-business/internal/config"
 	"io"
 	"os"
 	"os/exec"
@@ -40,13 +41,10 @@ type manifest struct {
 }
 
 func PluginsRoot() string {
-	if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
-		return filepath.Join(xdg, "lyonex", "plugins")
+	if dir, err := config.ConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "plugins")
 	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return filepath.Join(home, ".config", "lyonex", "plugins")
-	}
-	return filepath.Join(".lyonex", "plugins")
+	return filepath.Join(".lyon-business", "plugins")
 }
 
 func LoadLockfileStrict(root string) (Lockfile, error) {

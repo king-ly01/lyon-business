@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 // The two tests below start a grandchild that keeps the output pipe open after the

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/model"
+	"github.com/king-ly01/lyon-business/internal/model"
 )
 
 var errThinkTimeout = errors.New("pure reasoning time limit exceeded")

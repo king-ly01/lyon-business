@@ -115,7 +115,7 @@ func snapshotAssertNoLeak(t *testing.T, dst, secret string) {
 
 func TestSnapshotExcluded(t *testing.T) {
 	excluded := []string{
-		".git", ".GIT", ".lyonex", ".LYONEX", ".lyonex-tmp", ".lyon", ".LYON.", ".codex", ".config", ".kube",
+		".git", ".GIT", ".lyon-business", ".LYONEX", ".lyon-business-tmp", ".lyon", ".LYON.", ".codex", ".config", ".kube",
 		".env", ".ENV", ".env.local", ".env.production", ".envrc",
 		".ssh", ".aws", ".azure", ".docker", ".gnupg", ".netrc", "_netrc", ".npmrc", ".pypirc",
 		".htpasswd", ".pgpass", ".git-credentials", "credentials", "credentials.json", "auth.json",
@@ -143,14 +143,14 @@ func TestSnapshotExcluded(t *testing.T) {
 func TestCopySnapshotCopiesWorkspace(t *testing.T) {
 	ws := t.TempDir()
 	snapshotWriteTree(t, ws, map[string]string{
-		"main.go":       "package main\n",
-		"run.sh":        "#!/bin/sh\necho ok\n",
-		"docs/guide.md": "# guide\n",
-		"src/a/b/c.txt": "deep\n",
-		".git/config":   "[core]\n",
-		".lyonex/state": "{}\n",
-		".env":          "TOKEN=x\n",
-		"deploy.pem":    "PRIVATE\n",
+		"main.go":              "package main\n",
+		"run.sh":               "#!/bin/sh\necho ok\n",
+		"docs/guide.md":        "# guide\n",
+		"src/a/b/c.txt":        "deep\n",
+		".git/config":          "[core]\n",
+		".lyon-business/state": "{}\n",
+		".env":                 "TOKEN=x\n",
+		"deploy.pem":           "PRIVATE\n",
 	}, "empty")
 	if err := os.Chmod(filepath.Join(ws, "run.sh"), 0o755); err != nil {
 		t.Fatal(err)

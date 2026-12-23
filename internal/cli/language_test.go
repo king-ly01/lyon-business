@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 // TestSetLanguageConfirmsInPreviousLanguageAndPersists: en -> zh-CN prints the
@@ -20,7 +20,7 @@ func TestSetLanguageConfirmsInPreviousLanguageAndPersists(t *testing.T) {
 	a := &app{stdout: &out, stderr: &errOut, lang: "en", engine: &agent.Engine{}}
 	a.setLanguage("zh-CN")
 
-	want := "Language switched to: zh-CN (简体中文). Restart Lyonex to apply to the full UI."
+	want := "Language switched to: zh-CN (简体中文). Restart Lyon Business to apply to the full UI."
 	if got := out.String(); !strings.Contains(got, want) || strings.Contains(got, "界面语言已切换") {
 		t.Errorf("setLanguage output = %q, want the English notice %q", got, want)
 	}
@@ -36,7 +36,7 @@ func TestSetLanguageConfirmsInPreviousLanguageAndPersists(t *testing.T) {
 
 	out.Reset()
 	a.setLanguage("ja")
-	if got := out.String(); !strings.Contains(got, "界面语言已切换为: ja (日本語)。重启 Lyonex 后全部界面生效。") {
+	if got := out.String(); !strings.Contains(got, "界面语言已切换为: ja (日本語)。重启 Lyon Business 后全部界面生效。") {
 		t.Errorf("setLanguage output = %q, want the Simplified Chinese notice", got)
 	}
 	if a.lang != "ja" || config.LoadLanguage() != "ja" {

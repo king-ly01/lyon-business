@@ -16,7 +16,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 const maxHTTPResponse = 16 << 20

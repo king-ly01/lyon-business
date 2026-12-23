@@ -12,8 +12,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 var (
@@ -121,7 +121,7 @@ func TestDoctorTextReportOrderedAndActionable(t *testing.T) {
 		t.Fatalf("a FAIL must exit 1, got %d", code)
 	}
 	// Read-only: no session store, audit or run storage was created.
-	for _, created := range []string{filepath.Join(data, "lyonex", "sessions"), filepath.Join(data, "lyonex", "runs")} {
+	for _, created := range []string{filepath.Join(data, "lyon-business", "sessions"), filepath.Join(data, "lyon-business", "runs")} {
 		if _, err := os.Stat(created); !os.IsNotExist(err) {
 			t.Fatalf("doctor created %s: %v", created, err)
 		}
@@ -129,8 +129,8 @@ func TestDoctorTextReportOrderedAndActionable(t *testing.T) {
 }
 
 var runtimeInfoTopLevelKeys = []string{
-	"checks", "execution_report", "executor", "mode", "model", "permissions", "protocol", "quality",
-	"review_model", "runtime", "sandbox", "sandbox_assurance", "sandbox_backend", "shell_network_policy",
+	"checks", "execution_report", "executor", "mode", "model", "permissions", "protocol", "provider_tuning",
+	"quality", "review_model", "runtime", "sandbox", "sandbox_assurance", "sandbox_backend", "shell_network_policy",
 	"verify", "version", "vision", "vision_model",
 }
 
@@ -257,8 +257,8 @@ func TestDoctorAuditStorageUnsafeFailsWithoutRepair(t *testing.T) {
 	ws, _, data := setupEnv(t, "en")
 	srv := newCLIChatServer(t)
 	configureProfile(t, srv.URL(), "test")
-	audit := filepath.Join(data, "lyonex", "sessions", "execution-audit")
-	runs := filepath.Join(data, "lyonex", "runs")
+	audit := filepath.Join(data, "lyon-business", "sessions", "execution-audit")
+	runs := filepath.Join(data, "lyon-business", "runs")
 	doctorMust(t, os.MkdirAll(audit, 0o755))
 	doctorMust(t, os.Chmod(audit, 0o755))
 
@@ -268,7 +268,7 @@ func TestDoctorAuditStorageUnsafeFailsWithoutRepair(t *testing.T) {
 	if code != 1 || c.Status != doctorFail || !strings.Contains(c.Summary, "execution-audit has mode 0755 instead of 0700") {
 		t.Fatalf("0755 audit directory must FAIL: code=%d %+v\n%s", code, c, out)
 	}
-	if c.Fix != `chmod 700 "$XDG_DATA_HOME/lyonex/sessions/execution-audit"` {
+	if c.Fix != `chmod 700 "$XDG_DATA_HOME/lyon-business/sessions/execution-audit"` {
 		t.Fatalf("fix must be an actionable command without the real path: %q", c.Fix)
 	}
 	if strings.Contains(out, data) {
@@ -290,7 +290,7 @@ func TestDoctorAuditStorageUnsafeFailsWithoutRepair(t *testing.T) {
 	doctorMust(t, os.MkdirAll(runs, 0o755))
 	doctorMust(t, os.Chmod(runs, 0o755))
 	code, checks, _ = doctorText(t, ws, "--sandbox", "off")
-	if c := doctorByID(checks)["audit_storage"]; code != 1 || c.Status != doctorFail || !strings.Contains(c.Summary, "runs has mode 0755 instead of 0700") || c.Fix != `chmod 700 "$XDG_DATA_HOME/lyonex/runs"` {
+	if c := doctorByID(checks)["audit_storage"]; code != 1 || c.Status != doctorFail || !strings.Contains(c.Summary, "runs has mode 0755 instead of 0700") || c.Fix != `chmod 700 "$XDG_DATA_HOME/lyon-business/runs"` {
 		t.Fatalf("0755 runs directory must FAIL: code=%d %+v", code, c)
 	}
 	if dirMode(t, runs) != 0o755 || dirMode(t, audit) != 0o700 {
@@ -307,7 +307,7 @@ func TestDoctorAuditStorageUnsafeFailsWithoutRepair(t *testing.T) {
 	doctorMust(t, os.Remove(audit))
 	doctorMust(t, os.Symlink(runs, audit))
 	code, checks, _ = doctorText(t, ws, "--sandbox", "off")
-	if c := doctorByID(checks)["audit_storage"]; code != 1 || c.Status != doctorFail || !strings.Contains(c.Summary, "execution-audit is a symbolic link") || c.Fix != `rm "$XDG_DATA_HOME/lyonex/sessions/execution-audit"` {
+	if c := doctorByID(checks)["audit_storage"]; code != 1 || c.Status != doctorFail || !strings.Contains(c.Summary, "execution-audit is a symbolic link") || c.Fix != `rm "$XDG_DATA_HOME/lyon-business/sessions/execution-audit"` {
 		t.Fatalf("symlinked audit directory must FAIL: code=%d %+v", code, c)
 	}
 	if info, err := os.Lstat(audit); err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -329,17 +329,17 @@ func TestDoctorAuditStorageUnsafeFailsWithoutRepair(t *testing.T) {
 func TestDoctorNeverLeaksSecrets(t *testing.T) {
 	ws, cfg, data := setupEnv(t, "en")
 	srv := newCLIChatServer(t, sseHandler("done", "", nil))
-	t.Setenv("LYONEX_TEST_API_KEY", "sk-r43secret999999")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "sk-r43secret999999")
 	t.Setenv("OPENAI_API_KEY", "sk-openai-leak-777")
 	t.Setenv("LYON_SHELL_NETWORK", "https://secret.invalid/?token=private")
 	profile := config.Profile{Name: "secret-profile", Provider: "custom", Model: "hidden-model", API: "chat",
-		BaseURL: "https://user:secret@invalid.test/v1?token=private", APIKeyEnv: "LYONEX_TEST_API_KEY",
+		BaseURL: "https://user:secret@invalid.test/v1?token=private", APIKeyEnv: "LYON_BUSINESS_TEST_API_KEY",
 		Env: map[string]string{"PRIVATE_TOKEN": "hidden-value"}}
 	doctorMust(t, config.SaveProfiles(&config.ProfilesFile{Active: profile.Name, Profiles: []config.Profile{profile}}))
 	// The model name is part of --runtime-info's documented output, so it is only
 	// forbidden inside the checks themselves and the doctor text.
 	everywhere := []string{"sk-r43secret999999", "sk-openai-leak-777", "secret-profile", "hidden-value", "PRIVATE_TOKEN",
-		"LYONEX_TEST_API_KEY", "invalid.test", "token=private", "user:secret", "secret.invalid", "allow-network", ws, cfg, data}
+		"LYON_BUSINESS_TEST_API_KEY", "invalid.test", "token=private", "user:secret", "secret.invalid", "allow-network", ws, cfg, data}
 	checksOnly := append(slices.Clone(everywhere), "hidden-model")
 
 	code, out, stderr := runHeadlessCLI(t, []string{"--doctor", "-C", ws})
@@ -422,7 +422,7 @@ func TestDoctorFlagConflicts(t *testing.T) {
 	if _, code, done := parseFlags([]string{"--help"}, &help, &stderr); !done || code != 0 || stderr.Len() != 0 {
 		t.Fatalf("--help: code=%d done=%v stderr=%q", code, done, stderr.String())
 	}
-	for _, want := range []string{"\n      --doctor\n          ", "exit 1 on any FAIL", "\n  /new /sessions /resume /theme /density /compact /diff /cd /tasks /skills /clear /doctor /status /exit\n"} {
+	for _, want := range []string{"\n      --doctor\n          ", "exit 1 on any FAIL", "\n  /new /sessions /resume /theme /density /copy-mode /copy /compact /diff /cd /tasks /skills /clear /doctor /status /exit\n"} {
 		if !strings.Contains(help.String(), want) {
 			t.Errorf("help missing %q", want)
 		}
@@ -435,7 +435,7 @@ func slashDoctorReport(t *testing.T, out string) string {
 	if start < 0 {
 		t.Fatalf("missing doctor report: %s", out)
 	}
-	report, _, _ := strings.Cut(out[start:], "lyonex>")
+	report, _, _ := strings.Cut(out[start:], "lyon-business>")
 	return strings.TrimSpace(report)
 }
 
@@ -483,18 +483,18 @@ func TestDoctorPermissionsAndWorkspaceStates(t *testing.T) {
 	if c := check("--mode", "accept-edits")["permissions"]; c.Status != doctorWarn || !strings.HasPrefix(c.Summary, "write allowed without asking: ") {
 		t.Fatalf("accept-edits: %+v", c)
 	}
-	writeConfigFile(t, filepath.Join(cfg, "lyonex", "auto-approve"), "on\n")
+	writeConfigFile(t, filepath.Join(cfg, "lyon-business", "auto-approve"), "on\n")
 	if c := check()["permissions"]; c.Status != doctorWarn || c.Fix != "/permissions global off" || !strings.HasPrefix(c.Summary, "global auto-approve on: ") {
 		t.Fatalf("global auto-approve: %+v", c)
 	}
-	writeConfigFile(t, filepath.Join(cfg, "lyonex", "auto-approve"), "off\n")
+	writeConfigFile(t, filepath.Join(cfg, "lyon-business", "auto-approve"), "off\n")
 	if c := check()["permissions"]; c.Status != doctorPass {
 		t.Fatalf("auto-approve off: %+v", c)
 	}
 
 	// An untrusted workspace with project extensions warns until it is trusted.
-	doctorMust(t, os.MkdirAll(filepath.Join(ws, ".lyonex"), 0o755))
-	doctorMust(t, os.WriteFile(filepath.Join(ws, ".lyonex", "hooks.json"), []byte("{}"), 0o644))
+	doctorMust(t, os.MkdirAll(filepath.Join(ws, ".lyon-business"), 0o755))
+	doctorMust(t, os.WriteFile(filepath.Join(ws, ".lyon-business", "hooks.json"), []byte("{}"), 0o644))
 	if c := check()["workspace"]; c.Status != doctorWarn || !strings.Contains(c.Summary, "untrusted workspace: project hooks are disabled") || c.Fix != "/trust" {
 		t.Fatalf("untrusted hooks: %+v", c)
 	}
@@ -504,11 +504,11 @@ func TestDoctorPermissionsAndWorkspaceStates(t *testing.T) {
 	}
 
 	// The home directory as workspace is a WARN on every platform.
-	doctorMust(t, os.RemoveAll(filepath.Join(ws, ".lyonex")))
+	doctorMust(t, os.RemoveAll(filepath.Join(ws, ".lyon-business")))
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	if c := check("-C", home)["workspace"]; c.Status != doctorWarn || !strings.Contains(c.Summary, "home directory") || !strings.Contains(c.Fix, "lyonex -C") {
+	if c := check("-C", home)["workspace"]; c.Status != doctorWarn || !strings.Contains(c.Summary, "home directory") || !strings.Contains(c.Fix, "lyon-business -C") {
 		t.Fatalf("home workspace: %+v", c)
 	}
 	// A vanished workspace is a FAIL rather than a panic.

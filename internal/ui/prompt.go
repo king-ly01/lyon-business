@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
 )
 
 type SlashCommand struct {
@@ -15,6 +16,7 @@ type SlashCommand struct {
 	Aliases     []string
 	Description string
 	TakesArg    bool
+	RequiresArg bool
 }
 
 func canonicalCommandName(name string) string {
@@ -26,7 +28,7 @@ func FuzzyMatchCommands(query string, cmds []SlashCommand) []SlashCommand {
 	q := strings.TrimSpace(query)
 	q = strings.TrimPrefix(q, "/")
 	q = strings.ToLower(q)
-	if strings.ContainsAny(q, " \t\r\n") {
+	if strings.IndexFunc(q, unicode.IsSpace) >= 0 {
 		return nil
 	}
 	if q == "" {
@@ -167,10 +169,10 @@ func applyLineEdit(buf []rune, cursor int, ke KeyEvent) (newBuf []rune, newCurso
 	case KeyCtrlW:
 		if cursor > 0 {
 			start := cursor
-			for start > 0 && (buf[start-1] == ' ' || buf[start-1] == '\t') {
+			for start > 0 && unicode.IsSpace(buf[start-1]) {
 				start--
 			}
-			for start > 0 && buf[start-1] != ' ' && buf[start-1] != '\t' {
+			for start > 0 && !unicode.IsSpace(buf[start-1]) {
 				start--
 			}
 			buf = append(buf[:start], buf[cursor:]...)
@@ -372,7 +374,7 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 
 read:
 	for {
-		menuOpen := !menuDismissed && strings.HasPrefix(string(buf), "/") && !strings.ContainsAny(string(buf), " \t\r\n")
+		menuOpen := !menuDismissed && strings.HasPrefix(string(buf), "/") && strings.IndexFunc(string(buf), unicode.IsSpace) < 0
 		var matches []SlashCommand
 		if menuOpen {
 			matches = FuzzyMatchCommands(string(buf), cmds)
@@ -413,6 +415,11 @@ read:
 				break
 			}
 			if c, r := t.Size(); c != cols || r != rows {
+				// Forget the old frame before a fullscreen hook repaints the
+				// transcript; erasing it afterwards could wipe fresh content.
+				if err := clear(); err != nil {
+					return "", false, false, err
+				}
 				t.resized()
 				continue read
 			}
@@ -433,6 +440,33 @@ read:
 				continue
 			}
 		}
+		// Alternate-screen transcript review: wheel and PgUp/PgDn scroll the
+		// history while the slash menu is closed. Esc/End return to the live
+		// bottom; any other key falls through and new input resets the view.
+		if kerr == nil && docked && t.InAltScreen() && (len(matches) == 0 || menuDismissed) {
+			switch ke.Kind {
+			case KeyScrollUp, KeyScrollDown:
+				_, rows := t.Size()
+				step := max(1, min(3, rows-dockRows))
+				if ke.Kind == KeyScrollDown {
+					step = -step
+				}
+				t.ScrollTranscript(step)
+				continue
+			case KeyPageUp, KeyPageDown:
+				_, rows := t.Size()
+				page := max(1, rows-t.reservedRows()-1)
+				if ke.Kind == KeyPageDown {
+					page = -page
+				}
+				t.ScrollTranscript(page)
+				continue
+			case KeyEnd:
+				t.ScrollTranscriptToBottom()
+				continue
+			}
+		}
+		t.ScrollTranscriptToBottom()
 		if kerr != nil || ke.Kind == KeyCtrlC || ke.Kind == KeyEsc || (ke.Kind == KeyCtrlD && len(buf) == 0) {
 			draft := string(buf)
 			if ctx.Err() != nil && errors.Is(kerr, ctx.Err()) {
@@ -454,8 +488,18 @@ read:
 				edited = true
 			}
 		case KeyEnter:
+			menuPick := menuOpen && len(matches) > 0 && menuSel >= 0 && menuSel < len(matches)
+			// A command that needs an argument is completed in place so the
+			// user can type it; a bare Enter must not submit it empty.
+			if menuPick && matches[menuSel].RequiresArg {
+				buf = []rune(canonicalCommandName(matches[menuSel].Name) + " ")
+				cursor = len(buf)
+				menuSel = 0
+				edited = true
+				break
+			}
 			submit := string(buf)
-			if menuOpen && len(matches) > 0 && menuSel >= 0 && menuSel < len(matches) {
+			if menuPick {
 				submit = canonicalCommandName(matches[menuSel].Name)
 			}
 			if err := clear(); err != nil {
@@ -499,6 +543,7 @@ read:
 			if werr := t.writeString(echo); werr != nil {
 				return submit, false, false, werr
 			}
+			t.record(echo)
 			return submit, false, false, nil
 		case KeyTab:
 			if menuOpen && len(matches) > 0 && menuSel >= 0 && menuSel < len(matches) {

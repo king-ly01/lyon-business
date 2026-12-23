@@ -34,7 +34,7 @@ func TestRuntimeInfoReportsCanonicalShellNetworkPolicy(t *testing.T) {
 			t.Fatalf("LYON_SHELL_NETWORK=%q: runtime info leaked the raw value: %s", tc.raw, out)
 		}
 	}
-	if _, err := os.Stat(data + "/lyonex/sessions"); !os.IsNotExist(err) {
+	if _, err := os.Stat(data + "/lyon-business/sessions"); !os.IsNotExist(err) {
 		t.Fatal("runtime-info opened session store")
 	}
 }

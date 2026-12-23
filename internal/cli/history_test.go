@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 func TestWorkspaceSwitchReloadsTurnHooks(t *testing.T) {
@@ -21,7 +21,7 @@ func TestWorkspaceSwitchReloadsTurnHooks(t *testing.T) {
 	if err := permissions.TrustWorkspace(nextDir); err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(ws, "next", ".lyonex")
+	dir := filepath.Join(ws, "next", ".lyon-business")
 	if err := os.MkdirAll(filepath.Join(dir, "agents"), 0700); err != nil {
 		t.Fatal(err)
 	}

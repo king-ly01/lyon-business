@@ -16,8 +16,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/osport"
 )
 
 const commandFile = "permission-rules.json"
@@ -296,7 +296,7 @@ func (m *Manager) evaluateCommandRLocked(tool, command string) (Decision, bool, 
 			continue
 		}
 		// Workspace tools can edit project files. Only the user config can grant access.
-		local, err := matchCommand(filepath.Join(root, ".lyonex", commandFile), tool, command, false)
+		local, err := matchCommand(filepath.Join(root, ".lyon-business", commandFile), tool, command, false)
 		if err != nil {
 			return Deny, false, err
 		}
@@ -523,7 +523,7 @@ func (m *Manager) rulePaths() []string {
 	}
 	for _, root := range []string{m.parentRuleRoot, m.workspace} {
 		if root != "" {
-			paths = append(paths, filepath.Join(root, ".lyonex", commandFile))
+			paths = append(paths, filepath.Join(root, ".lyon-business", commandFile))
 		}
 	}
 	return paths

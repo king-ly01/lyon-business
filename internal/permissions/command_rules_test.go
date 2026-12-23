@@ -9,7 +9,7 @@ import (
 )
 
 func TestCommandBoundaries(t *testing.T) {
-	cfg := filepath.Join(isolateConfig(t), "lyonex")
+	cfg := filepath.Join(isolateConfig(t), "lyon-business")
 	ws := t.TempDir()
 	m, err := NewManager(ws, CLIOverrides{})
 	if err != nil {
@@ -38,7 +38,7 @@ func TestCommandBoundaries(t *testing.T) {
 	for _, cmd := range []string{"git statusx", "git status; echo ok", "git status $(echo ok)", "git status\necho ok", "git status > marker"} {
 		check(m, "shell", cmd, Ask, false)
 	}
-	project := filepath.Join(ws, ".lyonex")
+	project := filepath.Join(ws, ".lyon-business")
 	write(project, `{"allow":["command_prefix(echo)"],"ask":["command_prefix(git status)"]}`)
 	check(m, "shell", "echo new", Ask, false)
 	if err := m.SetGlobalAutoApprove(true); err != nil {
@@ -99,7 +99,7 @@ func TestExactCommandRule(t *testing.T) {
 // project's, refuses the save; a project file is never written, so an
 // untrusted checkout cannot grant anything.
 func TestRememberGlobalAllow(t *testing.T) {
-	cfg := filepath.Join(isolateConfig(t), "lyonex")
+	cfg := filepath.Join(isolateConfig(t), "lyon-business")
 	ws := t.TempDir()
 	m, err := NewManager(ws, CLIOverrides{})
 	if err != nil {
@@ -139,7 +139,7 @@ func TestRememberGlobalAllow(t *testing.T) {
 		t.Fatalf("background_run after: %s", d)
 	}
 
-	project := filepath.Join(ws, ".lyonex")
+	project := filepath.Join(ws, ".lyon-business")
 	write := func(dir, body string) {
 		t.Helper()
 		if err := os.MkdirAll(dir, 0700); err != nil {

@@ -1,0 +1,28 @@
+{
+  "name": "@king-ly01/lyon-business",
+  "version": "0.16.0",
+  "description": "Lyon Business — All-In standard-terminal AI coding CLI (self-contained binaries, no download at install time).",
+  "license": "MIT",
+  "bin": {
+    "lyon-business": "bin/lyon-business.js"
+  },
+  "files": [
+    "bin",
+    "vendor"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "darwin",
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64",
+    "arm64"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -19,13 +19,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 var (
@@ -48,8 +48,9 @@ func assertNoForbiddenCLI(t *testing.T, out string) {
 func setupEnv(t *testing.T, lang string) (workspace, cfgDir, dataDir string) {
 	t.Helper()
 	for _, key := range []string{
-		"LYONEX_BASE_URL", "LYONEX_MODEL", "LYONEX_API", "LYONEX_API_KEY", "LYONEX_LANG",
+		"LYON_BUSINESS_BASE_URL", "LYON_BUSINESS_MODEL", "LYON_BUSINESS_API", "LYON_BUSINESS_API_KEY", "LYON_BUSINESS_LANG",
 		"OPENAI_BASE_URL", "OPENAI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY",
+		"LYON_BUSINESS_API_VERSION", "LYON_BUSINESS_AWS_REGION", "AWS_REGION", "AWS_DEFAULT_REGION",
 	} {
 		t.Setenv(key, "")
 	}
@@ -57,12 +58,12 @@ func setupEnv(t *testing.T, lang string) (workspace, cfgDir, dataDir string) {
 	dataDir = filepath.Join(t.TempDir(), "data")
 	t.Setenv("XDG_CONFIG_HOME", cfgDir)
 	t.Setenv("XDG_DATA_HOME", dataDir)
-	lyonexCfg := filepath.Join(cfgDir, "lyonex")
-	if err := os.MkdirAll(lyonexCfg, 0o700); err != nil {
+	LyonBusinessCfg := filepath.Join(cfgDir, "lyon-business")
+	if err := os.MkdirAll(LyonBusinessCfg, 0o700); err != nil {
 		t.Fatalf("mkdir config: %v", err)
 	}
 	if lang != "" {
-		if err := os.WriteFile(filepath.Join(lyonexCfg, "language"), []byte(lang+"\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(LyonBusinessCfg, "language"), []byte(lang+"\n"), 0o600); err != nil {
 			t.Fatalf("write language: %v", err)
 		}
 	}
@@ -72,7 +73,7 @@ func setupEnv(t *testing.T, lang string) (workspace, cfgDir, dataDir string) {
 
 func configureProfile(t *testing.T, baseURL, modelName string) {
 	t.Helper()
-	t.Setenv("LYONEX_TEST_API_KEY", "test-key")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "test-key")
 	pf := &config.ProfilesFile{
 		Active: "test",
 		Profiles: []config.Profile{
@@ -82,7 +83,7 @@ func configureProfile(t *testing.T, baseURL, modelName string) {
 				BaseURL:   baseURL,
 				Model:     modelName,
 				API:       "chat",
-				APIKeyEnv: "LYONEX_TEST_API_KEY",
+				APIKeyEnv: "LYON_BUSINESS_TEST_API_KEY",
 			},
 		},
 	}
@@ -287,7 +288,7 @@ func TestGlobalApprovalShortcutUsesDisplayedState(t *testing.T) {
 	output := menuOutputFunc(func(p []byte) (int, error) {
 		n, err := out.Write(p)
 		if !changed && strings.Contains(out.String(), "Global auto-approve: off") {
-			writeConfigFile(t, filepath.Join(cfg, "lyonex", "auto-approve"), "on\n")
+			writeConfigFile(t, filepath.Join(cfg, "lyon-business", "auto-approve"), "on\n")
 			changed = true
 		}
 		return n, err
@@ -315,7 +316,7 @@ func TestGlobalAutoApproveRuleMenus(t *testing.T) {
 			}
 			check("\r", "OFF", "ask")
 			check(down+"\x03", "OFF", "ask") // Cancel with ON highlighted.
-			if _, err := os.Stat(filepath.Join(cfg, "lyonex", "auto-approve")); !os.IsNotExist(err) {
+			if _, err := os.Stat(filepath.Join(cfg, "lyon-business", "auto-approve")); !os.IsNotExist(err) {
 				t.Fatalf("default selection wrote the switch: %v", err)
 			}
 			check(down+"\r", "OFF", "allow")
@@ -343,7 +344,7 @@ func TestGlobalAutoApproveCLI(t *testing.T) {
 	run("/permissions global off\r/status\r", "Global auto-approve: off", "shell=ask")
 	run("/permissions global on extra\r/permissions global status\r", "Usage: /permissions global", "Global auto-approve: off")
 	run("/permissions global on\r", "Global auto-approve: on")
-	writeConfigFile(t, filepath.Join(ws, ".lyonex", "permissions.json"), `{"rules":{"write":"ask"}}`)
+	writeConfigFile(t, filepath.Join(ws, ".lyon-business", "permissions.json"), `{"rules":{"write":"ask"}}`)
 	srv := newCLIChatServer(t, sseHandler("", "", []model.ToolCall{
 		toolCall("write", "write_file", `{"path":"approved.txt","content":"ok"}`),
 	}), sseHandler("done", "", nil))
@@ -360,7 +361,7 @@ func TestVersionAndHelp(t *testing.T) {
 	if code := Run([]string{"--version"}, term, &out, &stderr); code != 0 {
 		t.Fatalf("--version exit code = %d, want 0", code)
 	}
-	wantVersion := fmt.Sprintf("Lyonex %s (%s/%s)", Version, runtime.GOOS, runtime.GOARCH)
+	wantVersion := fmt.Sprintf("Lyon Business %s (%s/%s)", Version, runtime.GOOS, runtime.GOARCH)
 	if !strings.Contains(out.String(), wantVersion) {
 		t.Fatalf("version output = %q, want %q", out.String(), wantVersion)
 	}
@@ -489,8 +490,8 @@ func TestInteractiveHelpAndExit(t *testing.T) {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
 	}
 	for _, want := range []string{
-		"Lyonex 0.15.3 · Go",
-		"Lyonex Commands",
+		"Lyon Business 0.16.0 · Go",
+		"Lyon Business Commands",
 		"/help",
 		"/language",
 		"/permissions",
@@ -532,7 +533,7 @@ func TestInteractiveLanguageAndPermissionsAndMode(t *testing.T) {
 	for _, want := range []string{
 		"Saved permission (project): write = allow",
 		"Mode switched to: plan",
-		"Lyonex Status",
+		"Lyon Business Status",
 		"Mode: plan",
 		"Permissions: read=allow write=deny shell=deny web=deny mcp=deny",
 	} {
@@ -540,7 +541,7 @@ func TestInteractiveLanguageAndPermissionsAndMode(t *testing.T) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
 	}
-	permData, err := os.ReadFile(filepath.Join(ws2, ".lyonex", "permissions.json"))
+	permData, err := os.ReadFile(filepath.Join(ws2, ".lyon-business", "permissions.json"))
 	if err != nil {
 		t.Fatalf("read project permissions: %v", err)
 	}
@@ -590,7 +591,7 @@ func TestLyonexLangEnvStartsInJapaneseAndLanguageStillOverrides(t *testing.T) {
 	}
 	assertNoForbiddenCLI(t, out)
 	// The override lasts for this run only: the file still says en.
-	data, err := os.ReadFile(filepath.Join(cfgDir, "lyonex", "language"))
+	data, err := os.ReadFile(filepath.Join(cfgDir, "lyon-business", "language"))
 	if err != nil || strings.TrimSpace(string(data)) != "en" {
 		t.Errorf("persisted language = %q, %v; want en", strings.TrimSpace(string(data)), err)
 	}
@@ -601,7 +602,7 @@ func TestLyonexLangEnvStartsInJapaneseAndLanguageStillOverrides(t *testing.T) {
 	}
 	// /language still switches in-session and persists as usual. The notice speaks
 	// Japanese, the language the session started in via the environment override.
-	for _, want := range []string{"Language: ja (日本語)", "言語を切り替えました: en (English)。Lyonex を再起動すると全画面に適用されます。", "Goodbye!"} {
+	for _, want := range []string{"Language: ja (日本語)", "言語を切り替えました: en (English)。Lyon Business を再起動すると全画面に適用されます。", "Goodbye!"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("override output missing %q:\n%s", want, out)
 		}
@@ -961,7 +962,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 
 	t.Run("skills status clear", func(t *testing.T) {
 		ws, _, _ := setupEnv(t, "en")
-		skillDir := filepath.Join(ws, ".lyonex", "skills", "demo")
+		skillDir := filepath.Join(ws, ".lyon-business", "skills", "demo")
 		if err := os.MkdirAll(skillDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -979,7 +980,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 			"Loaded Skills",
 			"demo-skill",
 			"Demo helper",
-			"Lyonex Status",
+			"Lyon Business Status",
 			"Model: mock-model",
 			"Workspace: " + ws,
 			"Mode: auto",
@@ -994,7 +995,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 		if !strings.Contains(out, "\x1b[H\x1b[2J") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
-		if count := strings.Count(out, "Lyonex 0.15.3 · Go"); count < 2 {
+		if count := strings.Count(out, "Lyon Business 0.16.0 · Go"); count < 2 {
 			t.Errorf("banner count = %d, want at least 2 after clear", count)
 		}
 		assertNoForbiddenCLI(t, out)
@@ -1086,7 +1087,7 @@ func TestInteractiveOnceUnderAuto(t *testing.T) {
 			prompted := func() bool {
 				got := out.String()
 				i := strings.LastIndex(got, "✗ deny: shell")
-				return i >= 0 && strings.Contains(got[i:], "lyonex>")
+				return i >= 0 && strings.Contains(got[i:], "lyon-business>")
 			}
 			waitFor(t, "the turn to end", prompted)
 			typeLine("/exit")
@@ -1199,8 +1200,8 @@ func TestInteractiveQuotaErrorKeepsREPL(t *testing.T) {
 
 func TestInteractiveMemoryAndPinPickers(t *testing.T) {
 	ws, _, _ := setupEnv(t, "en")
-	script := "/remember\rbuild\ruse make\rgo, ci\r/memory ci\r/forget\r\r/memory\r" +
-		"/pin first\r/pin second\r/unpin\r\x1b[B\r/exit\r"
+	script := "/remember\r\rbuild\ruse make\rgo, ci\r/memory ci\r/forget\r\r\r/memory\r" +
+		"/pin first\r/pin second\r/unpin\r\r\x1b[B\r/exit\r"
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, script)
 	if code != 0 || !strings.Contains(out, "[build] (tags: go, ci): use make") || !strings.Contains(out, "(no matching memories)") {
 		t.Fatalf("code=%d %s %s", code, out, stderr)
@@ -1230,7 +1231,7 @@ func TestUpdateRejectsInvalidOrOlderTags(t *testing.T) {
 	oldURL, oldPath := releaseAPIURL, executablePath
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 	executablePath = func() (string, error) { return filepath.Join(ws, "missing"), nil }
-	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.14.0": "newer than release", "v0.15.3": "up to date", "v0.4.invalid": "invalid release version", "v0.15.4": "has no lyonex-"} {
+	for tag, want := range map[string]string{"v0.3.9": "newer than release", "v0.4.4": "newer than release", "v0.14.0": "newer than release", "v0.16.0": "up to date", "v0.4.invalid": "invalid release version", "v0.16.1": "has no lyon-business-"} {
 		t.Run(tag, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				fmt.Fprintf(w, `{"tag_name":%q}`, tag)
@@ -1261,8 +1262,8 @@ func TestInteractiveNoModelHint(t *testing.T) {
 
 func TestMCPFailureIsNonFatal(t *testing.T) {
 	ws, cfgDir, _ := setupEnv(t, "en")
-	lyonexCfg := filepath.Join(cfgDir, "lyonex")
-	if err := os.WriteFile(filepath.Join(lyonexCfg, "mcp.json"), []byte(`{"mcpServers":{"broken":{"command":"/nonexistent/lyonex-mcp-test"}}}`), 0o600); err != nil {
+	LyonBusinessCfg := filepath.Join(cfgDir, "lyon-business")
+	if err := os.WriteFile(filepath.Join(LyonBusinessCfg, "mcp.json"), []byte(`{"mcpServers":{"broken":{"command":"/nonexistent/lyon-business-mcp-test"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{})
@@ -1445,7 +1446,7 @@ func TestTrustAllowPersistsWorkspace(t *testing.T) {
 	if !strings.Contains(out, i18n.T("en", "trust_allowed", ws)) {
 		t.Errorf("output missing trust confirmation:\n%s", out)
 	}
-	data, err := os.ReadFile(filepath.Join(cfgDir, "lyonex", "trusted.json"))
+	data, err := os.ReadFile(filepath.Join(cfgDir, "lyon-business", "trusted.json"))
 	var tf struct {
 		Workspaces []string `json:"workspaces"`
 	}
@@ -1472,9 +1473,9 @@ func TestStartupHooksFallbackKeepsGlobalHooks(t *testing.T) {
 	if err := permissions.TrustWorkspace(ws); err != nil {
 		t.Fatal(err)
 	}
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "hooks.json"),
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "hooks.json"),
 		`{"pre_tool":[{"matcher":"write_file","command":"echo blocked-by-global; exit 1"}]}`)
-	writeConfigFile(t, filepath.Join(ws, ".lyonex", "hooks.json"), `{"pre_tool": [`)
+	writeConfigFile(t, filepath.Join(ws, ".lyon-business", "hooks.json"), `{"pre_tool": [`)
 	srv := newCLIChatServer(t, sseHandler("", "", []model.ToolCall{
 		toolCall("w", "write_file", `{"path":"out","content":"x"}`),
 	}), sseHandler("done", "", nil))
@@ -1484,7 +1485,7 @@ func TestStartupHooksFallbackKeepsGlobalHooks(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)\n%s", code, stderr, out)
 	}
-	if !strings.Contains(stderr, "warning: load hooks: parse ") || !strings.Contains(stderr, filepath.Join(".lyonex", "hooks.json")) {
+	if !strings.Contains(stderr, "warning: load hooks: parse ") || !strings.Contains(stderr, filepath.Join(".lyon-business", "hooks.json")) {
 		t.Errorf("stderr missing project hooks warning: %q", stderr)
 	}
 	if strings.Count(stderr, "warning: load hooks") != 1 {
@@ -1506,8 +1507,8 @@ func TestStartupHooksFallbackWithBrokenGlobalHooks(t *testing.T) {
 	if err := permissions.TrustWorkspace(ws); err != nil {
 		t.Fatal(err)
 	}
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "hooks.json"), `{`)
-	writeConfigFile(t, filepath.Join(ws, ".lyonex", "hooks.json"), `{"pre_tool":[{"matcher":"write_file","command":"echo blocked-by-project; exit 1"}]}`)
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "hooks.json"), `{`)
+	writeConfigFile(t, filepath.Join(ws, ".lyon-business", "hooks.json"), `{"pre_tool":[{"matcher":"write_file","command":"echo blocked-by-project; exit 1"}]}`)
 	srv := newCLIChatServer(t, sseHandler("done", "", nil))
 	configureProfile(t, srv.URL(), "mock-model")
 
@@ -1534,11 +1535,11 @@ func TestWorkspaceSwitchKeepsGlobalHooksWhenProjectHooksInvalid(t *testing.T) {
 	if err := permissions.TrustWorkspace(next); err != nil {
 		t.Fatal(err)
 	}
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "hooks.json"),
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "hooks.json"),
 		`{"pre_tool":[{"matcher":"list_dir","command":"echo blocked-by-global; exit 1"}]}`)
-	writeConfigFile(t, filepath.Join(ws, ".lyonex", "hooks.json"),
+	writeConfigFile(t, filepath.Join(ws, ".lyon-business", "hooks.json"),
 		`{"pre_tool":[{"matcher":"write_file","command":"echo blocked-by-project; exit 1"}]}`)
-	writeConfigFile(t, filepath.Join(next, ".lyonex", "hooks.json"), `{invalid`)
+	writeConfigFile(t, filepath.Join(next, ".lyon-business", "hooks.json"), `{invalid`)
 	calls := []model.ToolCall{
 		toolCall("l", "list_dir", `{"path":"."}`),
 		toolCall("w", "write_file", `{"path":"b","content":"b"}`),
@@ -1564,7 +1565,7 @@ func TestWorkspaceSwitchKeepsGlobalHooksWhenProjectHooksInvalid(t *testing.T) {
 	if result, ok := findToolMessage(srv.bodies[1], "w"); !ok || !strings.Contains(result, "blocked-by-project") {
 		t.Errorf("project hook should block before /cd: ok=%v result=%q", ok, result)
 	}
-	if !strings.Contains(stderr, "warning: parse ") || !strings.Contains(stderr, filepath.Join("next", ".lyonex", "hooks.json")) {
+	if !strings.Contains(stderr, "warning: parse ") || !strings.Contains(stderr, filepath.Join("next", ".lyon-business", "hooks.json")) {
 		t.Errorf("stderr missing /cd hooks warning: %q", stderr)
 	}
 	first, second := strings.Index(out, "Hooks: 2 pre_tool, 0 post_tool"), strings.LastIndex(out, "Hooks: 1 pre_tool, 0 post_tool")
@@ -1843,7 +1844,7 @@ func TestMCPStatusShowsTransportAndRedactsURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeConfigFile(t, filepath.Join(ws, ".lyonex", "mcp.json"), string(data))
+	writeConfigFile(t, filepath.Join(ws, ".lyon-business", "mcp.json"), string(data))
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/mcps\r\r/status\r/exit\r")
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)\n%s", code, stderr, out)

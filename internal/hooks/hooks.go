@@ -1,5 +1,5 @@
 // Package hooks runs user-defined shell commands before and after tool calls.
-// Rules come from the global config dir and from <workspace>/.lyonex/hooks.json.
+// Rules come from the global config dir and from <workspace>/.lyon-business/hooks.json.
 package hooks
 
 import (
@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,8 +18,8 @@ import (
 
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/plugins"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/plugins"
 )
 
 const (
@@ -36,9 +36,9 @@ const (
 	EventStop             = "stop"
 
 	// Every hook gets these three variables. Inherited copies are dropped first.
-	EnvHookEvent = "LYONEX_HOOK_EVENT"
-	EnvToolName  = "LYONEX_TOOL_NAME"
-	EnvWorkspace = "LYONEX_WORKSPACE"
+	EnvHookEvent = "LYON_BUSINESS_HOOK_EVENT"
+	EnvToolName  = "LYON_BUSINESS_TOOL_NAME"
+	EnvWorkspace = "LYON_BUSINESS_WORKSPACE"
 
 	// DefaultTimeout bounds a hook that sets no timeout_ms.
 	DefaultTimeout = 5 * time.Second
@@ -105,12 +105,12 @@ type Manager struct {
 	projectAllowed   bool
 }
 
-// HasProjectFile reports whether <workspace>/.lyonex/hooks.json exists as a non-directory file.
+// HasProjectFile reports whether <workspace>/.lyon-business/hooks.json exists as a non-directory file.
 func HasProjectFile(workspace string) bool {
 	if strings.TrimSpace(workspace) == "" {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(workspace, ".lyonex", "hooks.json"))
+	info, err := os.Stat(config.WorkspacePath(workspace, "hooks.json"))
 	return err == nil && !info.IsDir()
 }
 
@@ -146,13 +146,13 @@ func LoadGlobal(workspace string) (*Manager, error) {
 	return m, nil
 }
 
-// Load reads global rules followed by rules from <workspace>/.lyonex/hooks.json.
+// Load reads global rules followed by rules from <workspace>/.lyon-business/hooks.json.
 func Load(workspace string) (*Manager, error) {
 	return LoadWithTrust(workspace, true)
 }
 
 // LoadWithTrust loads global rules and, when projectTrusted is true, also loads
-// rules from <workspace>/.lyonex/hooks.json.
+// rules from <workspace>/.lyon-business/hooks.json.
 func LoadWithTrust(workspace string, projectTrusted bool) (*Manager, error) {
 	m, err := LoadGlobal(workspace)
 	if err != nil || !projectTrusted {
@@ -160,7 +160,7 @@ func LoadWithTrust(workspace string, projectTrusted bool) (*Manager, error) {
 	}
 	m.projectAllowed = true
 	if workspace != "" {
-		lr, err := loadFile(filepath.Join(workspace, ".lyonex", "hooks.json"), ScopeProject)
+		lr, err := loadFile(config.WorkspacePath(workspace, "hooks.json"), ScopeProject)
 		if err != nil {
 			return nil, err
 		}
@@ -537,11 +537,12 @@ func normalizeJSON(raw json.RawMessage) json.RawMessage {
 	return raw
 }
 
-// hookEnv returns the inherited environment with the three hook variables
-// replaced, so a hook never sees a stale LYONEX_* value from its parent.
+// hookEnv returns the inherited environment without any model provider
+// credential, with the three hook variables replaced, so a hook never sees a
+// stale LYON_BUSINESS_* value or the user's upstream keys.
 func hookEnv(event, tool, workspace string) []string {
 	env := make([]string, 0, len(os.Environ())+3)
-	for _, kv := range os.Environ() {
+	for _, kv := range config.WithoutProviderCredentials(os.Environ()) {
 		if key, _, _ := strings.Cut(kv, "="); key == EnvHookEvent || key == EnvToolName || key == EnvWorkspace {
 			continue
 		}

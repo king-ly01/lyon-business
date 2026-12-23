@@ -19,13 +19,13 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/skills"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/skills"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 type fakeResponseFunc func(w http.ResponseWriter, r *http.Request, body []byte)
@@ -1515,12 +1515,12 @@ func TestCompact(t *testing.T) {
 	})
 }
 
-// checkSkillInstallGuidance verifies the prompt establishes Lyonex's own identity
-// and names the directories where Lyonex actually installs skills.
+// checkSkillInstallGuidance verifies the prompt establishes Lyon Business's own identity
+// and names the directories where Lyon Business actually installs skills.
 func checkSkillInstallGuidance(t *testing.T, prompt, workspace string) {
 	t.Helper()
 	for _, want := range []string{
-		"You are Lyonex",
+		"You are Lyon Business",
 		"not Codex",
 		"not Claude Code",
 		"not OpenCode",
@@ -1558,18 +1558,18 @@ func TestBuildSystemPrompt(t *testing.T) {
 	t.Setenv("HOME", home)
 	ws := t.TempDir()
 	agentsContent := "AGENTS-RULES-XYZ"
-	lyonexContent := "LYONEX-RULES-ABC"
+	LyonBusinessContent := "LYONEX-RULES-ABC"
 	if err := os.WriteFile(filepath.Join(ws, "AGENTS.md"), []byte(agentsContent), 0o644); err != nil {
 		t.Fatalf("write AGENTS.md: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(ws, "LYONEX.md"), []byte(lyonexContent), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(ws, "LYONEX.md"), []byte(LyonBusinessContent), 0o644); err != nil {
 		t.Fatalf("write LYONEX.md: %v", err)
 	}
 	loaded := []skills.Skill{
 		{
 			Name:        "demo",
 			Description: "Demo skill description",
-			Path:        filepath.Join(ws, ".lyonex", "skills", "demo", "SKILL.md"),
+			Path:        filepath.Join(ws, ".lyon-business", "skills", "demo", "SKILL.md"),
 			Body:        "Follow the demo steps.",
 			Scope:       "project",
 		},
@@ -1587,13 +1587,13 @@ func TestBuildSystemPrompt(t *testing.T) {
 		"edit_file",
 		i18n.SystemPromptHint("en"),
 		agentsContent,
-		lyonexContent,
+		LyonBusinessContent,
 		"## Available Skills",
 		"demo",
 		"Demo skill description",
 		"Follow the demo steps.",
 		// Every directory Discover scans is named, so the model knows where skills come from.
-		".lyonex/skills",
+		".lyon-business/skills",
 		".agents/skills",
 		"~/.agents/skills",
 		"~/.codex/skills",
@@ -1608,7 +1608,7 @@ func TestBuildSystemPrompt(t *testing.T) {
 	}
 	checkSkillInstallGuidance(t, prompt, ws)
 	if strings.Contains(prompt, "does not read") {
-		t.Errorf("prompt still claims Lyonex ignores other tools' skills:\n%s", prompt)
+		t.Errorf("prompt still claims Lyon Business ignores other tools' skills:\n%s", prompt)
 	}
 	if strings.Contains(strings.ToLower(prompt), "verifier") {
 		t.Errorf("default system prompt must not reference non-existent verifier agent:\n%s", prompt)
@@ -1630,7 +1630,7 @@ func TestBuildSystemPrompt(t *testing.T) {
 
 			prompt := BuildSystemPrompt(ws, "en", loaded)
 			checkSkillInstallGuidance(t, prompt, ws)
-			if want := "Global skills directory: " + filepath.Join(xdg, "lyonex", "skills") + " "; !strings.Contains(prompt, want) {
+			if want := "Global skills directory: " + filepath.Join(xdg, "lyon-business", "skills") + " "; !strings.Contains(prompt, want) {
 				t.Errorf("prompt missing %q\nprompt:\n%s", want, prompt)
 			}
 			if strings.Contains(prompt, "Global skills directory: ~/.config") {
@@ -1739,7 +1739,7 @@ func TestBuildSystemPrompt(t *testing.T) {
 
 		t.Run("sorted dirs and files deterministic across calls", func(t *testing.T) {
 			dir := t.TempDir()
-			for _, sub := range []string{".git", ".lyonex", "docs", "alpha"} {
+			for _, sub := range []string{".git", ".lyon-business", "docs", "alpha"} {
 				if err := os.Mkdir(filepath.Join(dir, sub), 0o755); err != nil {
 					t.Fatalf("mkdir %s: %v", sub, err)
 				}
@@ -1752,7 +1752,7 @@ func TestBuildSystemPrompt(t *testing.T) {
 
 			first := BuildSystemPrompt(dir, "en", nil)
 			line := extractSnapshotLine(t, first)
-			want := "Top-level files: .lyonex/, alpha/, beta.go, docs/, zeta.txt"
+			want := "Top-level files: .lyon-business/, alpha/, beta.go, docs/, zeta.txt"
 			if line != want {
 				t.Errorf("snapshot = %q, want %q", line, want)
 			}

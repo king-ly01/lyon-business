@@ -10,25 +10,27 @@ import (
 	"io"
 	"net/url"
 	"os"
+
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/king-ly01/lyonex/internal/agents"
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/mcp"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/plugins"
-	"github.com/king-ly01/lyonex/internal/sandbox"
-	"github.com/king-ly01/lyonex/internal/skills"
-	"github.com/king-ly01/lyonex/internal/tools"
-	"github.com/king-ly01/lyonex/internal/ui"
-	"github.com/king-ly01/lyonex/internal/workflow"
+	"github.com/king-ly01/lyon-business/internal/agents"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/mcp"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/plugins"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/skills"
+	"github.com/king-ly01/lyon-business/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/workflow"
 )
 
 func (a *app) selectAction(title string, items []ui.SelectItem) (int, error) {
@@ -236,7 +238,7 @@ func (a *app) syncMCP(force bool) error {
 	}
 	var mgr *mcp.Manager
 	var errs []error
-	if os.Getenv("LYONEX_LAZY_MCP") == "1" {
+	if osport.Getenv("LAZY_MCP") == "1" {
 		mgr, errs = mcp.NewLazyManager(globalCfg, projectCfg, trusted)
 	} else {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -404,7 +406,7 @@ func (a *app) cmdAgents(arg string) error {
 		fmt.Fprintf(a.stdout, "  Active: %s (use /agents off to reset)\n", a.activeAgent)
 	}
 	if len(a.agents) == 0 {
-		fmt.Fprintln(a.stdout, "  No custom agents loaded (checked .lyonex/agents, .lyon/agents, and global agents).")
+		fmt.Fprintln(a.stdout, "  No custom agents loaded (checked .lyon-business/agents, .lyon/agents, and global agents).")
 		return a.scheduleMenu()
 	}
 	var items []ui.SelectItem
@@ -427,7 +429,7 @@ func (a *app) cmdAgents(arg string) error {
 		fmt.Fprintf(a.stdout, "%s\n    %s (%s)\n", line, desc, def.Path)
 		items = append(items, ui.SelectItem{Label: def.Name, Description: desc, Value: def.Name, Selected: isActive})
 	}
-	fmt.Fprintln(a.stdout, "  Sources: .lyonex/agents, .lyon/agents, global agents")
+	fmt.Fprintln(a.stdout, "  Sources: .lyon-business/agents, .lyon/agents, global agents")
 	if a.term == nil || !a.term.TTY() {
 		return nil
 	}
@@ -600,7 +602,7 @@ func (a *app) cmdPlugins(arg string) error {
 	}
 	if !strings.EqualFold(trimmed, "reload") {
 		pre, post := a.hooks.Rules()
-		fmt.Fprintf(a.stdout, "Lyonex native extensions\n  MCP servers: %d (/mcps)\n  Hooks: %d pre_tool, %d post_tool (/hooks)\n  Custom Agents: %d (/agents)\n  Skills: %d (/skills)\n", len(a.mcp.ServerStatuses()), len(pre), len(post), len(a.agents), len(a.skills))
+		fmt.Fprintf(a.stdout, "Lyon Business native extensions\n  MCP servers: %d (/mcps)\n  Hooks: %d pre_tool, %d post_tool (/hooks)\n  Custom Agents: %d (/agents)\n  Skills: %d (/skills)\n", len(a.mcp.ServerStatuses()), len(pre), len(post), len(a.agents), len(a.skills))
 		if locked := plugins.FormatList(plugins.PluginsRoot()); locked != "" {
 			fmt.Fprintln(a.stdout, locked)
 		}
@@ -618,7 +620,7 @@ func (a *app) cmdPlugins(arg string) error {
 	}
 	err := errors.Join(a.reloadLocal(), a.reloadMCP())
 	if err == nil {
-		fmt.Fprintln(a.stdout, "Lyonex extensions reloaded")
+		fmt.Fprintln(a.stdout, "Lyon Business extensions reloaded")
 	}
 	return err
 }

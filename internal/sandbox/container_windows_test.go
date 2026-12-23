@@ -168,7 +168,7 @@ func TestContainerEnvironmentIsMinimal(t *testing.T) {
 	for _, key := range []string{"WINDIR", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "OS"} {
 		t.Setenv(key, "not-inherited")
 	}
-	for _, key := range []string{"USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "ComSpec", "LYON_SHELL_NETWORK", "LYONEX_API_KEY", "GITHUB_TOKEN"} {
+	for _, key := range []string{"USERPROFILE", "HOME", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "ComSpec", "LYON_SHELL_NETWORK", "LYON_BUSINESS_API_KEY", "GITHUB_TOKEN"} {
 		t.Setenv(key, `C:\leak\`+key)
 	}
 	const cmdExe = `C:\Windows\System32\cmd.exe`
@@ -279,16 +279,15 @@ func TestContainerWorkspaceRefusesLinks(t *testing.T) {
 		t.Fatal("a file was accepted as the workspace")
 	}
 	link := filepath.Join(root, "link")
-	if err := os.Symlink(real, link); err != nil {
-		t.Skipf("cannot create a link here: %v", err)
-	}
+	linkDirectory(t, link, real)
+	t.Cleanup(func() { _ = os.Remove(link) })
 	if _, err := containerWorkspace(link); err == nil {
 		t.Fatal("a link was accepted as the workspace")
 	}
 }
 
 func TestSetWorkspaceAccessGrantsAndRevokes(t *testing.T) {
-	sid := deriveAppContainerSid(t, "lyonex.sandbox.test")
+	sid := deriveAppContainerSid(t, "lyon-business.sandbox.test")
 	defer windows.FreeSid(sid)
 	ws := t.TempDir()
 	sub := filepath.Join(ws, "sub")
@@ -353,7 +352,9 @@ func TestSetWorkspaceAccessGrantsAndRevokes(t *testing.T) {
 }
 
 // linkDirectory makes link a directory link to target: a symbolic link where the
-// process may create one, a junction otherwise.
+// process may create one, a junction otherwise. An unprivileged CI runner
+// fails os.Symlink with ERROR_PRIVILEGE_NOT_HELD (1314); a junction needs no
+// privilege and carries the same reparse attribute the refusals test.
 func linkDirectory(t *testing.T, link, target string) {
 	t.Helper()
 	if err := os.Symlink(target, link); err == nil {
@@ -369,7 +370,7 @@ func linkDirectory(t *testing.T, link, target string) {
 // before anything is granted, the directory behind the link stays as it was, and
 // while the walk's ancestors are held none of them can be renamed out from under it.
 func TestSetWorkspaceAccessRefusesALinkOnTheWay(t *testing.T) {
-	sid := deriveAppContainerSid(t, "lyonex.sandbox.test")
+	sid := deriveAppContainerSid(t, "lyon-business.sandbox.test")
 	defer windows.FreeSid(sid)
 	root := t.TempDir()
 	real := filepath.Join(root, "real")

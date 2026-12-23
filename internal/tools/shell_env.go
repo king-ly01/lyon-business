@@ -9,13 +9,13 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/osport"
-	"github.com/king-ly01/lyonex/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/sandbox"
 )
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-var reservedEnv = regexp.MustCompile(`^(?:LYONEX_|LYON_|XDG_|GODEBUG|GOFLAGS|GOTOOLCHAIN|LD_|DYLD_|BASH|GIT_|SSH_|AWS_|AZURE_|GOOGLE_|BWRAP_|SANDBOX_|(?:HOME|USER|LOGNAME|SHELL|PATH|PWD|OLDPWD|TMPDIR|TEMP|TMP|ENV|IFS|CDPATH|SHELLOPTS|NODE_OPTIONS|PYTHONPATH|PYTHONHOME|RUBYOPT|PERL5OPT|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|USERPROFILE|USERNAME|APPDATA|LOCALAPPDATA)$)|TOKEN|SECRET|PASS(?:WORD|WD)?|AUTH|CREDENTIAL|KEY|COOKIE|BEARER`)
+var reservedEnv = regexp.MustCompile(`^(?:LYON_BUSINESS_|LYONEX_|LYON_|XDG_|GODEBUG|GOFLAGS|GOTOOLCHAIN|LD_|DYLD_|BASH|GIT_|SSH_|AWS_|AZURE_|GOOGLE_|BWRAP_|SANDBOX_|(?:HOME|USER|LOGNAME|SHELL|PATH|PWD|OLDPWD|TMPDIR|TEMP|TMP|ENV|IFS|CDPATH|SHELLOPTS|NODE_OPTIONS|PYTHONPATH|PYTHONHOME|RUBYOPT|PERL5OPT|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|USERPROFILE|USERNAME|APPDATA|LOCALAPPDATA)$)|TOKEN|SECRET|PASS(?:WORD|WD)?|AUTH|CREDENTIAL|KEY|COOKIE|BEARER`)
 
 type profileSettings struct {
 	env map[string]string
@@ -82,7 +82,7 @@ func (tm *TaskManager) sessionTemp(key tempKey) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path, err := os.MkdirTemp(base, "lyonex-session-*")
+	path, err := os.MkdirTemp(base, "lyon-business-session-*")
 	if err != nil {
 		return "", err
 	}

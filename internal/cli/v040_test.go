@@ -20,13 +20,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/i18n"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/sharing"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/ui"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 // listingAttemptsPerFailure is how often a /models refresh tries an endpoint
@@ -38,9 +38,9 @@ const listingAttemptsPerFailure = 2
 func v040SetupEnv(t *testing.T) (workspace, cfgDir string) {
 	t.Helper()
 	ws, cfg, _ := e2eSetupEnv(t, "en")
-	t.Setenv("LYONEX_NO_BG_REFRESH", "")
-	t.Setenv("LYONEX_TEST_API_KEY", "test-key")
-	t.Setenv("LYONEX_TEST_API_KEY_B", "test-key-b")
+	t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY", "test-key")
+	t.Setenv("LYON_BUSINESS_TEST_API_KEY_B", "test-key-b")
 	return ws, cfg
 }
 
@@ -174,7 +174,7 @@ func v040WriteCache(t *testing.T, cfgDir string, age time.Duration, entries ...c
 	if err != nil {
 		t.Fatalf("marshal model cache: %v", err)
 	}
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "model-cache.json"), string(data))
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "model-cache.json"), string(data))
 }
 
 func v040CachedIDs(t *testing.T, baseURL string) []string {
@@ -202,8 +202,8 @@ func TestV040ModelsRefreshKeepsCachedModelsWhenUpstreamFails(t *testing.T) {
 	providerA := newV040Provider(t, "")
 	providerB := newV040Provider(t, v040ModelsJSON("m-gamma"))
 	v040SaveProfiles(t, "prof-a",
-		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYONEX_TEST_API_KEY"),
-		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYONEX_TEST_API_KEY_B"))
+		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYON_BUSINESS_TEST_API_KEY"),
+		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYON_BUSINESS_TEST_API_KEY_B"))
 	v040WriteCache(t, cfgDir, 0,
 		v040Endpoint(providerA.URL(), "prof-a", "m-alpha", "m-beta"),
 		v040Endpoint(providerB.URL(), "prof-b", "m-gamma"))
@@ -265,8 +265,8 @@ func TestV040ModelsPickerListsOtherProviders(t *testing.T) {
 	providerA := newV040Provider(t, v040ModelsJSON("m-alpha", "m-beta"))
 	providerB := newV040Provider(t, v040ModelsJSON("m-gamma"))
 	v040SaveProfiles(t, "prof-a",
-		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYONEX_TEST_API_KEY"),
-		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYONEX_TEST_API_KEY_B"))
+		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYON_BUSINESS_TEST_API_KEY"),
+		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYON_BUSINESS_TEST_API_KEY_B"))
 	v040WriteCache(t, cfgDir, 0,
 		v040Endpoint(providerA.URL(), "prof-a", "m-alpha", "m-beta"),
 		v040Endpoint(providerB.URL(), "prof-b", "m-gamma"))
@@ -298,8 +298,8 @@ func TestV040ModelsRefreshFromPickerReopensMenu(t *testing.T) {
 	providerA := newV040Provider(t, v040ModelsJSON("m-alpha", "m-beta", "m-delta"))
 	providerB := newV040Provider(t, v040ModelsJSON("m-gamma"))
 	v040SaveProfiles(t, "prof-a",
-		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYONEX_TEST_API_KEY"),
-		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYONEX_TEST_API_KEY_B"))
+		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYON_BUSINESS_TEST_API_KEY"),
+		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYON_BUSINESS_TEST_API_KEY_B"))
 	v040WriteCache(t, cfgDir, 0,
 		v040Endpoint(providerA.URL(), "prof-a", "m-alpha", "m-beta"),
 		v040Endpoint(providerB.URL(), "prof-b", "m-gamma"))
@@ -330,8 +330,8 @@ func TestV040ModelsSwitchMovesSessionAcrossProviders(t *testing.T) {
 	providerA := newV040Provider(t, v040ModelsJSON("m-alpha", "m-beta"))
 	providerB := newV040Provider(t, v040ModelsJSON("m-gamma"))
 	v040SaveProfiles(t, "prof-a",
-		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYONEX_TEST_API_KEY"),
-		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYONEX_TEST_API_KEY_B"))
+		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYON_BUSINESS_TEST_API_KEY"),
+		v040Profile("prof-b", providerB.URL(), "m-gamma", "LYON_BUSINESS_TEST_API_KEY_B"))
 	v040WriteCache(t, cfgDir, 0,
 		v040Endpoint(providerA.URL(), "prof-a", "m-alpha", "m-beta"),
 		v040Endpoint(providerB.URL(), "prof-b", "m-gamma"))
@@ -384,8 +384,8 @@ func TestV040ModelsSlashDisambiguationStaysOnActiveProvider(t *testing.T) {
 	providerA := newV040Provider(t, v040ModelsJSON("vendor/m-nested"))
 	providerVendor := newV040Provider(t, v040ModelsJSON("m-other"))
 	v040SaveProfiles(t, "prof-a",
-		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYONEX_TEST_API_KEY"),
-		v040Profile("vendor", providerVendor.URL(), "m-other", "LYONEX_TEST_API_KEY_B"))
+		v040Profile("prof-a", providerA.URL(), "m-alpha", "LYON_BUSINESS_TEST_API_KEY"),
+		v040Profile("vendor", providerVendor.URL(), "m-other", "LYON_BUSINESS_TEST_API_KEY_B"))
 	v040WriteCache(t, cfgDir, 0,
 		v040Endpoint(providerA.URL(), "prof-a", "vendor/m-nested"),
 		v040Endpoint(providerVendor.URL(), "vendor", "m-other"))
@@ -415,8 +415,8 @@ func TestV040BackgroundModelRefresh(t *testing.T) {
 		providerA = newV040Provider(t, v040ModelsJSON("m-alpha", "m-beta", "m-delta"))
 		providerB = newV040Provider(t, v040ModelsJSON("m-gamma"))
 		v040SaveProfiles(t, "prof-a",
-			v040Profile("prof-a", providerA.URL(), "m-alpha", "LYONEX_TEST_API_KEY"),
-			v040Profile("prof-b", providerB.URL(), "m-gamma", "LYONEX_TEST_API_KEY_B"))
+			v040Profile("prof-a", providerA.URL(), "m-alpha", "LYON_BUSINESS_TEST_API_KEY"),
+			v040Profile("prof-b", providerB.URL(), "m-gamma", "LYON_BUSINESS_TEST_API_KEY_B"))
 		return ws, cfg, providerA, providerB
 	}
 	entries := func(providerA, providerB *v040Provider) []config.EndpointModelCache {
@@ -484,10 +484,10 @@ func TestV040BackgroundModelRefresh(t *testing.T) {
 		}
 	})
 
-	t.Run("LYONEX_NO_BG_REFRESH opts out", func(t *testing.T) {
+	t.Run("LYON_BUSINESS_NO_BG_REFRESH opts out", func(t *testing.T) {
 		ws, cfgDir, providerA, providerB := setup(t)
 		v040WriteCache(t, cfgDir, time.Hour, entries(providerA, providerB)...)
-		t.Setenv("LYONEX_NO_BG_REFRESH", "1")
+		t.Setenv("LYON_BUSINESS_NO_BG_REFRESH", "1")
 
 		if code, _, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/exit\r"); code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
@@ -546,7 +546,7 @@ func (b *v040PromptBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n, err := b.buf.Write(p)
-	if !b.shown && strings.Contains(b.buf.String(), "lyonex>") {
+	if !b.shown && strings.Contains(b.buf.String(), "lyon-business>") {
 		b.shown = true
 		close(b.ready)
 	}
@@ -616,13 +616,13 @@ func v040WaitCached(t *testing.T, baseURL, want string) {
 
 func TestV040CorruptPermissionsFailClosed(t *testing.T) {
 	ws, cfgDir := v040SetupEnv(t)
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "permissions.json"), `{"mode":"plan",`)
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "permissions.json"), `{"mode":"plan",`)
 
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/exit\r")
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1 for unreadable permissions (out=%q stderr=%q)", code, out, stderr)
 	}
-	if !strings.Contains(stderr, "permissions") || strings.Contains(out, "lyonex>") {
+	if !strings.Contains(stderr, "permissions") || strings.Contains(out, "lyon-business>") {
 		t.Errorf("unreadable permissions must stop before the prompt: out=%q stderr=%q", out, stderr)
 	}
 }
@@ -630,7 +630,7 @@ func TestV040CorruptPermissionsFailClosed(t *testing.T) {
 func TestV040VersionAndHelp(t *testing.T) {
 	v040SetupEnv(t)
 	code, out, stderr := runHeadlessCLI(t, []string{"--version"})
-	wantVersion := fmt.Sprintf("Lyonex 0.15.3 (%s/%s)", runtime.GOOS, runtime.GOARCH)
+	wantVersion := fmt.Sprintf("Lyon Business 0.16.0 (%s/%s)", runtime.GOOS, runtime.GOARCH)
 	if code != 0 || !strings.Contains(out, wantVersion) {
 		t.Fatalf("--version: code=%d out=%q stderr=%q, want %q", code, out, stderr, wantVersion)
 	}
@@ -639,7 +639,7 @@ func TestV040VersionAndHelp(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("--help: code=%d stderr=%q", code, stderr)
 	}
-	for _, want := range []string{"Lyonex 0.15.3 - AI coding agent CLI", "/models [refresh | default [<profile>/<model> | <model>] | <profile>/<model> | <model>]", "model-cache.json"} {
+	for _, want := range []string{"Lyon Business 0.16.0 - AI coding agent CLI", "/models [refresh | default [<profile>/<model> | <model>] | <profile>/<model> | <model>]", "model-cache.json"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("--help output missing %q:\n%s", want, out)
 		}
@@ -655,8 +655,8 @@ func TestV040LastSelectionPersistenceAndContinueOrder(t *testing.T) {
 		pf := &config.ProfilesFile{
 			Active: "prof-a",
 			Profiles: []config.Profile{
-				{Name: "prof-a", Provider: "openai", BaseURL: pA.URL(), Model: "m-alpha", API: "chat", APIKeyEnv: "LYONEX_TEST_API_KEY"},
-				{Name: "prof-b", Provider: "deepseek", BaseURL: pB.URL(), Model: "m-beta", API: "chat", APIKeyEnv: "LYONEX_TEST_API_KEY_B"},
+				{Name: "prof-a", Provider: "openai", BaseURL: pA.URL(), Model: "m-alpha", API: "chat", APIKeyEnv: "LYON_BUSINESS_TEST_API_KEY"},
+				{Name: "prof-b", Provider: "deepseek", BaseURL: pB.URL(), Model: "m-beta", API: "chat", APIKeyEnv: "LYON_BUSINESS_TEST_API_KEY_B"},
 			},
 		}
 		if err := config.SaveProfiles(pf); err != nil {
@@ -800,13 +800,13 @@ func TestV040MCPConfigFingerprintSkipsUnchangedCD(t *testing.T) {
 	defer mcpSrv.Close()
 
 	// Global MCP config shared across ws1 and ws2 -> /cd ws2 must NOT restart MCP.
-	writeConfigFile(t, filepath.Join(cfgDir, "lyonex", "mcp.json"),
+	writeConfigFile(t, filepath.Join(cfgDir, "lyon-business", "mcp.json"),
 		fmt.Sprintf(`{"mcpServers":{"demo":{"url":%q}}}`, mcpSrv.URL))
 	// ws3 overrides MCP config -> /cd ws3 MUST restart MCP cleanly.
 	if err := permissions.TrustWorkspace(ws3); err != nil {
 		t.Fatal(err)
 	}
-	writeConfigFile(t, filepath.Join(ws3, ".lyonex", "mcp.json"),
+	writeConfigFile(t, filepath.Join(ws3, ".lyon-business", "mcp.json"),
 		fmt.Sprintf(`{"mcpServers":{"demo":{"url":%q},"extra":{"url":%q,"disabled":true}}}`, mcpSrv.URL, mcpSrv.URL))
 
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws1},
@@ -825,7 +825,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 	t.Cleanup(func() { releaseAPIURL, executablePath = oldURL, oldPath })
 
 	binDir := t.TempDir()
-	fakeBin := filepath.Join(binDir, "lyonex-bin")
+	fakeBin := filepath.Join(binDir, "lyon-business-bin")
 	oldBackup := fakeBin + ".old"
 	if err := os.WriteFile(fakeBin, []byte("old-bin"), 0o755); err != nil {
 		t.Fatal(err)
@@ -835,7 +835,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 	}
 	executablePath = func() (string, error) { return fakeBin, nil }
 
-	assetName := "lyonex-" + runtime.GOOS + "-" + runtime.GOARCH
+	assetName := "lyon-business-" + runtime.GOOS + "-" + runtime.GOARCH
 	newBinary := []byte("#!/bin/sh\necho new-bin\n")
 	sum := sha256.Sum256(newBinary)
 	sumHex := hex.EncodeToString(sum[:])
@@ -847,7 +847,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 		switch r.URL.Path {
 		case "/latest":
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprintf(w, `{"tag_name":"v0.15.4","assets":[{"name":%q,"size":%d,"browser_download_url":%q},{"name":"SHA256SUMS","size":%d,"browser_download_url":%q}]}`,
+			fmt.Fprintf(w, `{"tag_name":"v0.16.1","assets":[{"name":%q,"size":%d,"browser_download_url":%q},{"name":"SHA256SUMS","size":%d,"browser_download_url":%q}]}`,
 				assetName, len(newBinary), srv.URL+"/bin", len(sumHex)+len(assetName)+3, srv.URL+"/sums")
 		case "/sums":
 			fmt.Fprintf(w, "%s  %s\n", sumHex, assetName)
@@ -873,7 +873,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 	// Interactive commands must execute immediately while /bin download is still blocked.
 	sess.send(t, "/status\r")
 	deadline := time.Now().Add(3 * time.Second)
-	for !strings.Contains(sess.out.String(), "Version: 0.15.3") {
+	for !strings.Contains(sess.out.String(), "Version: 0.16.0") {
 		if time.Now().After(deadline) {
 			t.Fatalf("/status blocked while async /update apply was in progress:\n%s", sess.out.String())
 		}
@@ -886,7 +886,7 @@ func TestV040AsyncManualUpdateNonBlockingAndPreservesOldBackup(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit=%d stderr=%q\n%s", code, stderr, out)
 	}
-	if !strings.Contains(out, "Updated Lyonex 0.15.3 -> 0.15.4") {
+	if !strings.Contains(out, "Updated Lyon Business 0.16.0 -> 0.16.1") {
 		t.Fatalf("expected completion notice before exit:\n%s", out)
 	}
 	if got, err := os.ReadFile(oldBackup); err != nil || string(got) != "user-backup" {
@@ -932,13 +932,13 @@ func TestV040ReplayThinkingAndCircuitBreakerCLI(t *testing.T) {
 	defer srv.Close()
 	configureProfile(t, srv.URL+"/v1", "mock-model")
 
-	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--allow-write"}, "save notes\r/exit\r")
+	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--allow-write", "--show-thinking"}, "save notes\r/exit\r")
 	if code != 0 || !strings.Contains(out, "saved notes") {
 		t.Fatalf("first run failed: code=%d stderr=%q\n%s", code, stderr, out)
 	}
 
 	// Re-open with --continue: full replay must render thinking, tool args, and result preview.
-	code, out, stderr = runInteractiveCLI(t, []string{"-C", ws, "-c"}, "follow up\rkeep failing\r/exit\r")
+	code, out, stderr = runInteractiveCLI(t, []string{"-C", ws, "-c", "--show-thinking"}, "follow up\rkeep failing\r/exit\r")
 	if code != 0 {
 		t.Fatalf("second run failed: code=%d stderr=%q\n%s", code, stderr, out)
 	}

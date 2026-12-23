@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/agent"
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/agent"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 func TestSchedulerPersistence(t *testing.T) {
@@ -28,7 +28,7 @@ func TestSchedulerPersistence(t *testing.T) {
 	if err != nil || cfg.Concurrency != 24 || cfg.Batch != 72 || cfg.Audit != "org/id" {
 		t.Fatal(cfg, err)
 	}
-	st, err := os.Stat(filepath.Join(dir, "lyonex", "agent-scheduler.json"))
+	st, err := os.Stat(filepath.Join(dir, "lyon-business", "agent-scheduler.json"))
 	if err != nil || st.Mode().Perm()&0077 != 0 {
 		t.Fatal(st, err)
 	}
@@ -60,7 +60,7 @@ func TestSchedulerBudgetsAndModelIDs(t *testing.T) {
 		t.Fatal(cfg, err)
 	}
 	for _, invalid := range []string{`{"mode":"bad","core":"unsafe"}`, `{"tokens":null,"audit":"unsafe"}`, `{"requests":0,"core":"unsafe"}`, `{"explore":"sk-test123456","audit":"unsafe"}`, `{"core":"unsafe","requests":"1"}`, `{"core":"unsafe","typo":1}`} {
-		if err := os.WriteFile(filepath.Join(dir, "lyonex", "agent-scheduler.json"), []byte(invalid), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "lyon-business", "agent-scheduler.json"), []byte(invalid), 0600); err != nil {
 			t.Fatal(err)
 		}
 		if cfg, err := config.LoadSchedule(); err == nil || cfg != config.DefaultSchedule() {

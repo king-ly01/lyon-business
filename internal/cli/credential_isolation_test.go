@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 func TestMissingProfileCredential(t *testing.T) {

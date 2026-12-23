@@ -40,13 +40,13 @@ func TestReadmeBootstrapEnablesTLS12BeforeIRM(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"README.md", "docs/README.en.md"} {
-		if text := repoFile(t, name); strings.Contains(text, "LYONEX_MIRROR") || strings.Contains(text, "`LYONEX_BASE_URL` 优先") {
+		if text := repoFile(t, name); strings.Contains(text, "LYON_BUSINESS_MIRROR") || strings.Contains(text, "`LYON_BUSINESS_BASE_URL` 优先") {
 			t.Errorf("%s: still documents model endpoint variables as installer sources", name)
 		}
 	}
 }
 
-// The installers take the release source from LYONEX_RELEASE_BASE alone. The
+// The installers take the release source from LYON_BUSINESS_RELEASE_BASE alone. The
 // variables that name the model endpoint the CLI talks to never decide where a
 // program comes from, whatever a user's environment has in them.
 func TestInstallersReadOnlyTheReleaseBase(t *testing.T) {
@@ -54,10 +54,10 @@ func TestInstallersReadOnlyTheReleaseBase(t *testing.T) {
 		{"install.sh", repoFile(t, "install.sh")},
 		{"install.ps1", repoFile(t, "install.ps1")},
 	} {
-		if !strings.Contains(script.text, "LYONEX_RELEASE_BASE") || !strings.Contains(script.text, "https://github.com/king-ly01/lyonex") {
-			t.Errorf("%s: no LYONEX_RELEASE_BASE defaulting to GitHub", script.name)
+		if !strings.Contains(script.text, "LYON_BUSINESS_RELEASE_BASE") || !strings.Contains(script.text, "https://github.com/king-ly01/lyon-business") {
+			t.Errorf("%s: no LYON_BUSINESS_RELEASE_BASE defaulting to GitHub", script.name)
 		}
-		for _, token := range []string{"$LYONEX_BASE_URL", "${LYONEX_BASE_URL", "$LYONEX_MIRROR", "${LYONEX_MIRROR", "$env:LYONEX_BASE_URL", "$env:LYONEX_MIRROR"} {
+		for _, token := range []string{"$LYON_BUSINESS_BASE_URL", "${LYON_BUSINESS_BASE_URL", "$LYON_BUSINESS_MIRROR", "${LYON_BUSINESS_MIRROR", "$env:LYON_BUSINESS_BASE_URL", "$env:LYON_BUSINESS_MIRROR"} {
 			if strings.Contains(script.text, token) {
 				t.Errorf("%s: installer reads %s", script.name, token)
 			}
@@ -131,7 +131,7 @@ func installEnv(env []string, set ...string) []string {
 	return append(out, set...)
 }
 
-// The shell installer fetches from LYONEX_RELEASE_BASE and nowhere else, checks
+// The shell installer fetches from LYON_BUSINESS_RELEASE_BASE and nowhere else, checks
 // the program against the checksum table before installing it, and refuses a
 // remote plain HTTP source. A local HTTP server stands in for the release host.
 func TestInstallScriptFetchesFromTheReleaseBaseOnly(t *testing.T) {
@@ -156,8 +156,8 @@ func TestInstallScriptFetchesFromTheReleaseBaseOnly(t *testing.T) {
 	if out, err := exec.Command(sh, "-n", script).CombinedOutput(); err != nil {
 		t.Fatalf("sh -n install.sh: %v %s", err, out)
 	}
-	asset = "lyonex-" + runtime.GOOS + "-" + asset
-	program := "#!/bin/sh\necho lyonex v0.0.0-test\n"
+	asset = "lyon-business-" + runtime.GOOS + "-" + asset
+	program := "#!/bin/sh\necho lyon-business v0.0.0-test\n"
 	digest := sha256.Sum256([]byte(program))
 	var mu sync.Mutex
 	sums := hex.EncodeToString(digest[:]) + "  " + asset + "\n"
@@ -188,33 +188,33 @@ func TestInstallScriptFetchesFromTheReleaseBaseOnly(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(sh, script)
 		cmd.Dir = home
-		cmd.Env = installEnv(os.Environ(), append([]string{"HOME=" + home, "LYONEX_INSTALL_DIR=" + dir}, set...)...)
+		cmd.Env = installEnv(os.Environ(), append([]string{"HOME=" + home, "LYON_BUSINESS_INSTALL_DIR=" + dir}, set...)...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
 	installed := func() bool {
-		_, err := os.Stat(filepath.Join(dir, "lyonex"))
+		_, err := os.Stat(filepath.Join(dir, "lyon-business"))
 		return err == nil
 	}
 
 	t.Run("the release base installs; the model endpoint is ignored", func(t *testing.T) {
-		out, err := run("LYONEX_RELEASE_BASE="+srv.URL, "LYONEX_BASE_URL="+srv.URL, "LYONEX_MIRROR="+srv.URL)
-		if err != nil || !installed() || !strings.Contains(out, "lyonex v0.0.0-test") {
+		out, err := run("LYON_BUSINESS_RELEASE_BASE="+srv.URL, "LYON_BUSINESS_BASE_URL="+srv.URL, "LYON_BUSINESS_MIRROR="+srv.URL)
+		if err != nil || !installed() || !strings.Contains(out, "lyon-business v0.0.0-test") {
 			t.Fatalf("install: %v\n%s", err, out)
 		}
-		if !strings.Contains(out, "Installed "+filepath.Join(dir, "lyonex")) {
+		if !strings.Contains(out, "Installed "+filepath.Join(dir, "lyon-business")) {
 			t.Fatalf("no install line: %s", out)
 		}
 	})
 	t.Run("only the model endpoint set does not fetch from it", func(t *testing.T) {
-		os.Remove(filepath.Join(dir, "lyonex"))
-		out, err := run("LYONEX_BASE_URL="+srv.URL, "LYONEX_MIRROR="+srv.URL, "LYONEX_RELEASE_BASE=https://127.0.0.1:"+strconv.Itoa(closedPort))
+		os.Remove(filepath.Join(dir, "lyon-business"))
+		out, err := run("LYON_BUSINESS_BASE_URL="+srv.URL, "LYON_BUSINESS_MIRROR="+srv.URL, "LYON_BUSINESS_RELEASE_BASE=https://127.0.0.1:"+strconv.Itoa(closedPort))
 		if err == nil || installed() {
 			t.Fatalf("installer used the model endpoint: %v\n%s", err, out)
 		}
 	})
 	t.Run("a remote plain HTTP source is refused before any download", func(t *testing.T) {
-		out, err := run("LYONEX_RELEASE_BASE=http://example.com")
+		out, err := run("LYON_BUSINESS_RELEASE_BASE=http://example.com")
 		if err == nil || !strings.Contains(out, "Use HTTPS for remote downloads") || installed() {
 			t.Fatalf("remote HTTP: %v\n%s", err, out)
 		}
@@ -224,7 +224,7 @@ func TestInstallScriptFetchesFromTheReleaseBaseOnly(t *testing.T) {
 		mu.Lock()
 		sums = hex.EncodeToString(other[:]) + "  " + asset + "\n"
 		mu.Unlock()
-		out, err := run("LYONEX_RELEASE_BASE=" + srv.URL)
+		out, err := run("LYON_BUSINESS_RELEASE_BASE=" + srv.URL)
 		if err == nil || !strings.Contains(out, "SHA-256 mismatch") || installed() {
 			t.Fatalf("mismatch: %v\n%s", err, out)
 		}
@@ -233,7 +233,7 @@ func TestInstallScriptFetchesFromTheReleaseBaseOnly(t *testing.T) {
 		mu.Lock()
 		sums = ""
 		mu.Unlock()
-		out, err := run("LYONEX_RELEASE_BASE=" + srv.URL)
+		out, err := run("LYON_BUSINESS_RELEASE_BASE=" + srv.URL)
 		if err == nil || !strings.Contains(out, "Missing or ambiguous SHA-256") || installed() {
 			t.Fatalf("missing checksum: %v\n%s", err, out)
 		}

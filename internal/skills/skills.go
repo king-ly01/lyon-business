@@ -2,7 +2,7 @@ package skills
 
 import (
 	"fmt"
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"io"
 	"io/fs"
 	"os"
@@ -11,8 +11,8 @@ import (
 	"syscall"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/config"
-	"github.com/king-ly01/lyonex/internal/plugins"
+	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/plugins"
 )
 
 // Skill is a discovered agent skill loaded from a SKILL.md file.
@@ -42,12 +42,12 @@ const (
 
 	// defaultGlobalDir is reported when neither the config directory nor a home
 	// directory can be resolved. It is informational and not expected to exist.
-	defaultGlobalDir = "~/.config/lyonex/skills"
+	defaultGlobalDir = "~/.config/lyon-business/skills"
 )
 
-// GlobalDir returns Lyonex's global skills directory: "skills" under the config
-// directory ($XDG_CONFIG_HOME/lyonex or ~/.config/lyonex). If the config
-// directory cannot be resolved it falls back to ~/.config/lyonex/skills under
+// GlobalDir returns Lyon Business's global skills directory: "skills" under the config
+// directory ($XDG_CONFIG_HOME/lyon-business or ~/.config/lyon-business). If the config
+// directory cannot be resolved it falls back to ~/.config/lyon-business/skills under
 // the user's home directory, or to that literal path when no home is available.
 func GlobalDir() string {
 	if cfgDir, err := config.ConfigDir(); err == nil {
@@ -57,24 +57,24 @@ func GlobalDir() string {
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if home = strings.TrimSpace(home); home != "" {
-			return filepath.Join(home, ".config", "lyonex", "skills")
+			return filepath.Join(home, ".config", "lyon-business", "skills")
 		}
 	}
 	return defaultGlobalDir
 }
 
 // ProjectDir returns the project skills directory inside workspace
-// (<workspace>/.lyonex/skills), or the relative .lyonex/skills when workspace is
+// (<workspace>/.lyon-business/skills), or the relative .lyon-business/skills when workspace is
 // empty or blank.
 func ProjectDir(workspace string) string {
 	workspace = strings.TrimSpace(workspace)
 	if workspace == "" {
-		return filepath.Join(".lyonex", "skills")
+		return filepath.Join(".lyon-business", "skills")
 	}
-	return filepath.Join(workspace, ".lyonex", "skills")
+	return config.WorkspacePath(workspace, "skills")
 }
 
-// CompatGlobalDirs lists the global directories Lyonex reads skills from, in
+// CompatGlobalDirs lists the global directories Lyon Business reads skills from, in
 // priority order: GlobalDir() followed by the shared .agents, .codex and
 // .claude skill directories under the home directory. Unresolvable entries
 // (the literal "~" fallback, empty paths) and duplicates are omitted, so the

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/osport"
+	"github.com/king-ly01/lyon-business/internal/osport"
 )
 
 func TestCanonicalModelEndpoint(t *testing.T) {

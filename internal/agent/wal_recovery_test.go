@@ -13,11 +13,11 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/king-ly01/lyonex/internal/hooks"
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
-	"github.com/king-ly01/lyonex/internal/store"
-	"github.com/king-ly01/lyonex/internal/tools"
+	"github.com/king-ly01/lyon-business/internal/hooks"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/store"
+	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
 func walEngine(t *testing.T, calls ...model.ToolCall) *Engine {
@@ -81,7 +81,7 @@ func TestWALCrashBeforeExecution(t *testing.T) {
 
 func TestWALProcessKilledAfterWrite(t *testing.T) {
 	isolateAgentTest(t)
-	if os.Getenv("LYONEX_TEST_WAL_CHILD") == "1" {
+	if os.Getenv("LYON_BUSINESS_TEST_WAL_CHILD") == "1" {
 		dir := t.TempDir()
 		st, err := store.OpenDir(filepath.Join(os.TempDir(), "sessions"))
 		if err != nil {
@@ -109,7 +109,7 @@ func TestWALProcessKilledAfterWrite(t *testing.T) {
 	dir := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestWALProcessKilledAfterWrite$")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "LYONEX_TEST_WAL_CHILD=1", "TMPDIR="+dir, "TMP="+dir, "TEMP="+dir)
+	cmd.Env = append(os.Environ(), "LYON_BUSINESS_TEST_WAL_CHILD=1", "TMPDIR="+dir, "TMP="+dir, "TEMP="+dir)
 	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || (runtime.GOOS != "windows" && exit.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL) {
@@ -164,7 +164,7 @@ func TestWALParallelCrashBeforePublishing(t *testing.T) {
 
 func setWALHooks(t *testing.T, e *Engine, data string) {
 	t.Helper()
-	path := filepath.Join(e.Workspace, ".lyonex", "hooks.json")
+	path := filepath.Join(e.Workspace, ".lyon-business", "hooks.json")
 	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}

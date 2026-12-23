@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 type WebFetchTool struct {
@@ -104,7 +104,7 @@ func (t *WebFetchTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Lyonex/0.15.3")
+	req.Header.Set("User-Agent", "Lyon Business/0.16.0")
 	req.Header.Set("Accept", "text/html, text/plain, application/json;q=0.9")
 
 	resp, err := client.Do(req)

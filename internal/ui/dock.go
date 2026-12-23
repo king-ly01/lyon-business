@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"sync"
 )
@@ -26,16 +27,38 @@ func (t *Terminal) EnterScreen() func() {
 		return func() {}
 	}
 	t.screenRows = rows
+	t.transcript = &transcript{}
+	clean := !t.classic
 	t.stateMu.Unlock()
-	_ = t.writeString("\x1b[?1049h\x1b[H\x1b[2J" + contentRegion(rows-dockRows))
+	seq := "\x1b[?1049h"
+	seq += mouseSequence(clean)
+	_ = t.writeString(seq + "\x1b[H\x1b[2J" + contentRegion(rows-dockRows))
 	return sync.OnceFunc(func() {
 		t.stateMu.Lock()
 		t.screenRows = 0
+		if t.transcript != nil {
+			t.transcript.reset()
+		}
 		t.stateMu.Unlock()
-		_ = t.writeString("\x1b[r\x1b[?1049l")
+		leave := "\x1b[r"
+		leave += "\x1b[?1006l\x1b[?1000l"
+		_ = t.writeString(leave + "\x1b[?1049l")
 	})
 }
 
+// mouseReporting enables SGR mouse reporting so the wheel can scroll the
+// transcript; LYON_MOUSE=0 turns it off for terminals that mishandle it.
+func mouseReporting() bool {
+	return os.Getenv("LYON_MOUSE") != "0"
+}
+
+func mouseSequence(clean bool) string {
+	if mouseReporting() && (!clean || os.Getenv("LYON_MOUSE") == "1") {
+		return "\x1b[?1000h\x1b[?1006h"
+	}
+	return "\x1b[?1006l\x1b[?1000l"
+}
+func (t *Terminal) setMouse(clean bool) { _ = t.writeString(mouseSequence(clean)) }
 func contentRegion(bottom int) string {
 	if bottom < 2 {
 		return "\x1b[r"
@@ -54,19 +77,27 @@ type promptDock struct {
 
 // Repaint clears the alternate screen, runs draw with the cursor at the top of
 // the content region and marks where draw ended as the output position the
-// dock resumes from. An inline terminal owns its scrollback and reports false.
+// dock resumes from. An inline terminal owns its scrollback and reports false:
+// it must never receive a clear or a scroll region, which would wipe the
+// primary screen (the inline resize bug).
 func (t *Terminal) Repaint(draw func()) bool {
-	if !t.FullScreen() {
+	t.stateMu.Lock()
+	active := t.screenRows != 0
+	t.stateMu.Unlock()
+	if !active {
 		return false
 	}
 	_, rows := t.Size()
 	t.stateMu.Lock()
-	if t.screenRows != 0 {
-		t.screenRows = rows
-	}
+	t.screenRows = rows
 	t.stateMu.Unlock()
+	if tr := t.transcript; tr != nil {
+		tr.reset()
+	}
 	_ = t.writeString("\x1b[r\x1b[H\x1b[2J" + contentRegion(rows-dockRows))
-	draw()
+	if draw != nil {
+		draw()
+	}
 	_ = t.writeString(savePos)
 	return true
 }
@@ -150,15 +181,22 @@ func reserveRows(b *strings.Builder, n int) {
 	}
 }
 
-func (d *promptDock) erase(b *strings.Builder, rows int) {
-	for row := d.rows - len(d.lines) + 1; row <= min(rows, d.rows); row++ {
-		fmt.Fprintf(b, "\x1b[%d;1H\x1b[2K", row)
+func (d *promptDock) erase(b *strings.Builder, cols, rows int) {
+	// Alternate screens can retain the old absolute rows or reflow the
+	// bottom-anchored block. Cover both footprints, including the status.
+	height := len(d.lines)
+	if cols < d.cols {
+		for _, line := range d.lines {
+			height += wrappedRows(cells(StripANSI(line)), cols) - 1
+		}
 	}
+	top := max(1, min(d.rows-len(d.lines), rows-height)+1)
+	fmt.Fprintf(b, "\x1b[%d;1H\x1b[J", top)
 }
 
 func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel, cols, rows int) error {
 	t := d.t
-	width := cols - 1
+	width := max(0, cols-1) // Keep ConPTY out of right-margin autowrap.
 	t.stateMu.Lock()
 	left, ready, screenRows := t.statusLeft, t.statusReady, t.screenRows
 	if t.taskProgress != "" {
@@ -193,6 +231,9 @@ func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel,
 		return d.inline.RenderWithCursor(lines, len(lines)-2, col)
 	}
 
+	t.stateMu.Lock()
+	t.dockHeight = len(lines)
+	t.stateMu.Unlock()
 	var b strings.Builder
 	// Either dimension redraws every row: the rows moved, or the lines were
 	// padded for a width that is no longer there.
@@ -201,7 +242,7 @@ func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel,
 		// Recover the output position *before* growing the dock. Saving it
 		// on every keystroke would instead save the editing cursor.
 		if d.rows != 0 {
-			d.erase(&b, rows)
+			d.erase(&b, cols, rows)
 			b.WriteString(restorePos)
 		}
 		reserved := len(d.lines)
@@ -234,7 +275,7 @@ func (d *promptDock) clear() error {
 	if d.rows == 0 {
 		return nil
 	}
-	_, rows := d.t.Size()
+	cols, rows := d.t.Size()
 	d.t.stateMu.Lock()
 	active := d.t.screenRows != 0
 	d.t.stateMu.Unlock()
@@ -243,9 +284,12 @@ func (d *promptDock) clear() error {
 		return nil
 	}
 	var b strings.Builder
-	d.erase(&b, rows)
+	d.erase(&b, cols, rows)
 	b.WriteString(contentRegion(rows - dockRows))
 	b.WriteString(restorePos)
+	d.t.stateMu.Lock()
+	d.t.dockHeight = dockRows
+	d.t.stateMu.Unlock()
 	d.cols, d.rows, d.lines = 0, 0, nil
 	return d.t.writeString(b.String())
 }

@@ -14,7 +14,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 func TestBrowserToolRegistration(t *testing.T) {
@@ -33,7 +33,7 @@ func TestBrowserToolRegistration(t *testing.T) {
 
 func TestValidateBrowserURL(t *testing.T) {
 	ctx := context.Background()
-	t.Setenv("LYONEX_BROWSER_ALLOW_LOCALHOST", "")
+	t.Setenv("LYON_BUSINESS_BROWSER_ALLOW_LOCALHOST", "")
 
 	blocked := []string{
 		"",
@@ -64,12 +64,12 @@ func TestValidateBrowserURL(t *testing.T) {
 		}
 	}
 
-	t.Setenv("LYONEX_BROWSER_ALLOW_LOCALHOST", "1")
+	t.Setenv("LYON_BUSINESS_BROWSER_ALLOW_LOCALHOST", "1")
 	if _, err := validateBrowserURL(ctx, "http://127.0.0.1:8080/test"); err != nil {
-		t.Errorf("expected localhost URL to pass with LYONEX_BROWSER_ALLOW_LOCALHOST=1, got: %v", err)
+		t.Errorf("expected localhost URL to pass with LYON_BUSINESS_BROWSER_ALLOW_LOCALHOST=1, got: %v", err)
 	}
 	if _, err := validateBrowserURL(ctx, "file:///etc/passwd"); err == nil {
-		t.Error("file:// scheme must remain blocked even with LYONEX_BROWSER_ALLOW_LOCALHOST=1")
+		t.Error("file:// scheme must remain blocked even with LYON_BUSINESS_BROWSER_ALLOW_LOCALHOST=1")
 	}
 }
 
@@ -167,16 +167,16 @@ func TestDiscoverChromeBinary(t *testing.T) {
 		return p
 	}
 
-	// 1. Explicit LYONEX_CHROME_BIN wins.
+	// 1. Explicit LYON_BUSINESS_CHROME_BIN wins.
 	custom := touch("custom-chrome")
 	got, err := discoverChromeBinaryWithEnv(custom, tmp, nil)
 	if err != nil || got != custom {
 		t.Fatalf("env override: got (%q, %v), want (%q, nil)", got, err, custom)
 	}
 
-	// Invalid LYONEX_CHROME_BIN returns error.
+	// Invalid LYON_BUSINESS_CHROME_BIN returns error.
 	if _, err := discoverChromeBinaryWithEnv(filepath.Join(tmp, "missing"), tmp, nil); err == nil {
-		t.Fatal("expected error for missing LYONEX_CHROME_BIN")
+		t.Fatal("expected error for missing LYON_BUSINESS_CHROME_BIN")
 	}
 
 	// 2. Playwright headless shell preferred over full chromium, newest version wins.
@@ -225,7 +225,7 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 	if _, err := discoverChromeBinary(); err != nil {
 		t.Skipf("no Chromium binary available: %v", err)
 	}
-	t.Setenv("LYONEX_BROWSER_ALLOW_LOCALHOST", "1")
+	t.Setenv("LYON_BUSINESS_BROWSER_ALLOW_LOCALHOST", "1")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -247,9 +247,9 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = io.WriteString(w, `<!doctype html>
 <html>
-<head><title>Lyonex CDP Test</title></head>
+<head><title>Lyon Business CDP Test</title></head>
 <body>
-  <h1 id="heading">Hello Lyonex</h1>
+  <h1 id="heading">Hello Lyon Business</h1>
   <input id="box" type="text" value="" />
   <img src="/sprite.svg?v=1"><img src="/empty.png"><img src="/missing.png"><img src="/choices.png">
   <button id="hidden" style="display:none">Hidden</button>
@@ -283,13 +283,13 @@ func TestBrowserToolEndToEndLocalServer(t *testing.T) {
 	}
 
 	navOut := run(map[string]any{"action": "navigate", "url": srv.URL})
-	if !strings.Contains(navOut, "Lyonex CDP Test") {
+	if !strings.Contains(navOut, "Lyon Business CDP Test") {
 		t.Fatalf("expected page title in navigate output, got: %q", navOut)
 	}
 
 	textOut := run(map[string]any{"action": "text", "selector": "#heading"})
-	if textOut != "Hello Lyonex" {
-		t.Fatalf("expected heading text 'Hello Lyonex', got: %q", textOut)
+	if textOut != "Hello Lyon Business" {
+		t.Fatalf("expected heading text 'Hello Lyon Business', got: %q", textOut)
 	}
 
 	typeOut := run(map[string]any{"action": "type", "selector": "#box", "text": "wave4"})

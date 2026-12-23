@@ -3,11 +3,13 @@ package logging
 import (
 	"log/slog"
 	"os"
+
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"github.com/king-ly01/lyonex/internal/config"
+	"github.com/king-ly01/lyon-business/internal/config"
 )
 
 const maxLogBytes = 10 * 1024 * 1024
@@ -18,7 +20,7 @@ var (
 )
 
 func parseLevel() (slog.Level, bool) {
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv("LYONEX_LOG_LEVEL")))
+	raw := strings.ToLower(strings.TrimSpace(osport.Getenv("LOG_LEVEL")))
 	switch raw {
 	case "off", "none", "0":
 		return slog.LevelInfo, false
@@ -34,14 +36,14 @@ func parseLevel() (slog.Level, bool) {
 }
 
 func logPath() string {
-	if p := strings.TrimSpace(os.Getenv("LYONEX_LOG_FILE")); p != "" {
+	if p := strings.TrimSpace(osport.Getenv("LOG_FILE")); p != "" {
 		return p
 	}
 	dir, err := config.ConfigDir()
 	if err != nil || strings.TrimSpace(dir) == "" {
 		return ""
 	}
-	return filepath.Join(dir, "logs", "lyonex.jsonl")
+	return filepath.Join(dir, "logs", "lyon-business.jsonl")
 }
 
 func getLogger() *slog.Logger {

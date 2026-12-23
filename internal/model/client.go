@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+
+	"github.com/king-ly01/lyon-business/internal/osport"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,7 +21,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/king-ly01/lyonex/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/i18n"
 )
 
 // QuotaError indicates a non-retryable quota or upstream account restriction error.
@@ -51,17 +53,27 @@ func (e *APIError) Error() string {
 }
 
 // errStyle is what an upstream error is reported with: the interface language
-// for advice, and the key that must never appear in anything the error says.
+// for advice, the key that must never appear in anything the error says, and
+// the wider set of secrets a multi-provider attempt resolved.
 type errStyle struct {
-	lang   string
-	apiKey string
+	lang    string
+	apiKey  string
+	secrets []string
 }
 
 func (c *Client) errStyle() errStyle {
 	if c == nil {
 		return errStyle{}
 	}
-	return errStyle{lang: c.Lang, apiKey: c.APIKey}
+	return errStyle{lang: c.Lang, apiKey: c.APIKey, secrets: c.secretSet()}
+}
+
+// redact strips every credential the style knows from upstream text.
+func (s errStyle) redact(text string) string {
+	if len(s.secrets) == 0 {
+		return redactSecrets(text, s.apiKey)
+	}
+	return redactMany(text, s.secrets)
 }
 
 // ErrTruncatedStream indicates an upstream SSE stream ended prematurely without
@@ -76,15 +88,26 @@ const (
 )
 
 type Client struct {
-	fallback          *fallbackPolicy
-	BaseURL           string
+	fallback *fallbackPolicy
+	// BaseURL is the legacy-normalized OpenAI root: trimmed and stripped of
+	// the copied /chat/completions, /responses and /models suffixes.
+	BaseURL string
+	// RawBaseURL is the endpoint as configured, before suffix stripping. The
+	// native routes strip only the suffixes of their own protocol from it.
+	RawBaseURL        string
 	APIKey            string
-	API               string // "chat" (default) or "responses"
+	API               string // selector: a label from APILabels, "auto" or blank
 	Lang              string
 	HTTPClient        *http.Client
+	profile           string // saved profile name; scopes the native replay binding
 	MaxRetries        int
 	RetryBaseDelay    time.Duration
 	StreamIdleTimeout time.Duration
+	opts              Options
+
+	// clock is the time a signed route dates its attempts with; nil means
+	// the system clock. Tests freeze it to prove each attempt re-signs.
+	clock func() time.Time
 
 	// responsesUnsupported remembers a 404/405 from /responses so later calls
 	// go straight to chat completions. It must not be copied by value, which
@@ -95,15 +118,90 @@ type Client struct {
 
 func NewClient(baseURL, apiKey, api, lang string) *Client {
 	return &Client{
+		RawBaseURL:        strings.TrimSpace(baseURL),
 		BaseURL:           NormalizeBaseURL(baseURL),
 		APIKey:            strings.TrimSpace(apiKey),
 		API:               strings.ToLower(strings.TrimSpace(api)),
 		Lang:              i18n.NormalizeLang(lang),
-		HTTPClient:        &http.Client{Transport: newTransport()},
+		HTTPClient:        &http.Client{Transport: newTransport(), CheckRedirect: refuseRedirect},
 		MaxRetries:        DefaultMaxRetries,
 		RetryBaseDelay:    500 * time.Millisecond,
-		StreamIdleTimeout: parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS")),
+		StreamIdleTimeout: parseIdleTimeout(osport.Getenv("MODEL_IDLE_SECS")),
 	}
+}
+
+// now is the clock a signature is dated with.
+func (c *Client) now() time.Time {
+	if c != nil && c.clock != nil {
+		return c.clock()
+	}
+	return time.Now()
+}
+
+// refuseRedirect keeps a credential on the endpoint it was configured for: a
+// 3xx answer is reported as the failure it is, never followed.
+func refuseRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+// rawBase is the endpoint as configured, for clients built field by field
+// as well as through NewClient.
+func (c *Client) rawBase() string {
+	if c == nil {
+		return ""
+	}
+	if raw := strings.TrimSpace(c.RawBaseURL); raw != "" {
+		return raw
+	}
+	return c.BaseURL
+}
+
+// secretSet lists the nonempty credentials this client resolved: the API
+// key, and on a Bedrock route the AWS pair, the session token and the
+// dedicated bearer token the route would sign or send with, read at the
+// moment of the call as the signer reads them. Error text is scrubbed of
+// every one of them, however short.
+func (c *Client) secretSet() []string {
+	if c == nil {
+		return nil
+	}
+	var out []string
+	if k := strings.TrimSpace(c.APIKey); k != "" {
+		out = append(out, k)
+	}
+	if c.usesAWSCredentials() {
+		if tok := strings.TrimSpace(os.Getenv(awsBearerTokenEnv)); tok != "" {
+			out = append(out, tok)
+		}
+		out = append(out, c.awsCredentials().secrets()...)
+	}
+	return out
+}
+
+// usesAWSCredentials reports whether the client's protocol is Bedrock, the
+// one route that may carry AWS credentials.
+func (c *Client) usesAWSCredentials() bool {
+	api, err := ResolveAPI(c.API, c.rawBase(), "")
+	return err == nil && api == APIBedrock
+}
+
+// minSecretLen is the shortest credential the display and data channels
+// treat as a literal: a shorter string cannot be told from prose, and
+// stripping every occurrence would mangle the reply instead of protecting
+// it. Error text keeps the unconditional rule above.
+const minSecretLen = 8
+
+// literalSecrets is secretSet limited to credentials long enough to match
+// as literals: what the display filters hold and what a reply may not
+// reflect into identifiers, arguments or signatures.
+func (c *Client) literalSecrets() []string {
+	var out []string
+	for _, s := range c.secretSet() {
+		if len(s) >= minSecretLen {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 func parseIdleTimeout(raw string) time.Duration {
@@ -136,21 +234,23 @@ func newTransport() *http.Transport {
 		MaxIdleConnsPerHost:   16,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS")),
+		ResponseHeaderTimeout: parseIdleTimeout(osport.Getenv("MODEL_IDLE_SECS")),
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 }
 
 // CloneWithMaxRetries returns a client for the same endpoint that retries at
-// most maxRetries times, sharing the HTTP pool, the backoff base and the
-// remembered /responses availability. The fields are copied one by one because
-// Client holds an atomic flag and must not be copied by value.
+// most maxRetries times, sharing the HTTP pool, the backoff base, the
+// provider options and the remembered /responses availability. The fields
+// are copied one by one because Client holds atomic flags and must not be
+// copied by value.
 func (c *Client) CloneWithMaxRetries(maxRetries int) *Client {
 	if c == nil {
 		return nil
 	}
 	clone := &Client{
 		BaseURL:           c.BaseURL,
+		RawBaseURL:        c.RawBaseURL,
 		APIKey:            c.APIKey,
 		API:               c.API,
 		Lang:              c.Lang,
@@ -158,6 +258,9 @@ func (c *Client) CloneWithMaxRetries(maxRetries int) *Client {
 		MaxRetries:        maxRetries,
 		RetryBaseDelay:    c.RetryBaseDelay,
 		StreamIdleTimeout: c.StreamIdleTimeout,
+		opts:              c.opts.clone(),
+		profile:           c.profile,
+		clock:             c.clock,
 	}
 	clone.discoveredV1.Store(c.discoveredV1.Load())
 	if c.responsesUnsupported.Load() {
@@ -192,9 +295,12 @@ func (c *Client) ReasoningSource(modelName string) string {
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
 	}
-	api := Protocol(c.API, modelName)
+	api, err := ResolveAPI(c.API, c.rawBase(), modelName)
+	if err != nil {
+		api = API(Protocol(c.API, modelName))
+	}
 	base := strings.ToLower(u.Scheme + "://" + u.Host + u.EscapedPath())
-	return base + "|" + api + "|" + strings.ToLower(strings.TrimSpace(modelName))
+	return base + "|" + string(api) + "|" + strings.ToLower(strings.TrimSpace(modelName))
 }
 
 func isBareHostPath(base string) bool {
@@ -301,7 +407,7 @@ func (c *Client) doAttemptWithRetry(
 				}
 				continue
 			}
-			return lastErr
+			return transportError(lastErr, c.errStyle().redact)
 		}
 		// From here every read of the body, the error body of a non-2xx answer
 		// included, waits no longer than the idle timeout for its next bytes: a
@@ -316,18 +422,21 @@ func (c *Client) doAttemptWithRetry(
 					notify()
 				}
 			}
-			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBody))
 			_ = resp.Body.Close()
 			held.release()
 
-			parsedErr := c.parseHTTPError(resp.StatusCode, bodyBytes)
+			parsedErr := c.parseHTTPError(resp.StatusCode, bodyBytes, resp.Header.Get("x-amzn-errortype"))
 			var qErr *QuotaError
 			if errors.As(parsedErr, &qErr) || (switching && limited(parsedErr)) {
 				return parsedErr
 			}
 
 			failures = 0
-			if isTransientStatus(resp.StatusCode) && attempt < retries {
+			// A provider that names a capacity failure by code rather than
+			// by status (AWS throttlingException) is retried like one.
+			var retryable *retryableStreamError
+			if (isTransientStatus(resp.StatusCode) || errors.As(parsedErr, &retryable)) && attempt < retries {
 				lastErr = parsedErr
 				if err := waitForRetry(c.retryDelay(attempt, resp.Header.Get("Retry-After"))); err != nil {
 					return err
@@ -364,7 +473,7 @@ func (c *Client) doAttemptWithRetry(
 		}
 		return err
 	}
-	return lastErr
+	return transportError(lastErr, c.errStyle().redact)
 }
 
 // StreamProgress describes a single SSE attempt, independently of event delivery.
@@ -428,6 +537,15 @@ func isRetryableStreamErr(err error) bool {
 	var quota *QuotaError
 	if errors.As(err, &quota) {
 		return false
+	}
+	var committed *committedError
+	if errors.As(err, &committed) {
+		// Output was already shown from this attempt: a retry would repeat it.
+		return false
+	}
+	var retryable *retryableStreamError
+	if errors.As(err, &retryable) {
+		return true
 	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
@@ -500,12 +618,12 @@ func responsesTruncatedEventError(style errStyle, eventType, status, reason, cod
 	}
 	// The reason is upstream text like code and message: a provider that
 	// echoes the request would otherwise put the key into the error.
-	reason = redactSecrets(strings.TrimSpace(reason), style.apiKey)
+	reason = style.redact(strings.TrimSpace(reason))
 	if reason != "" {
 		detail += ": " + reason
 	}
-	code = redactSecrets(strings.TrimSpace(code), style.apiKey)
-	msg = redactSecrets(strings.TrimSpace(msg), style.apiKey)
+	code = style.redact(strings.TrimSpace(code))
+	msg = style.redact(strings.TrimSpace(msg))
 	switch {
 	case code != "" && msg != "":
 		detail += " (" + code + ": " + msg + ")"
@@ -583,7 +701,7 @@ func (c *Client) idleTimeout() time.Duration {
 	if c.StreamIdleTimeout > 0 {
 		return c.StreamIdleTimeout
 	}
-	return parseIdleTimeout(os.Getenv("LYONEX_MODEL_IDLE_SECS"))
+	return parseIdleTimeout(osport.Getenv("MODEL_IDLE_SECS"))
 }
 
 func (c *Client) doStreamWithRetry(
@@ -596,10 +714,43 @@ func (c *Client) doStreamWithRetry(
 	var result *ChatResponse
 	err := c.doAttemptWithRetry(ctx, buildReq, func(resp *http.Response) (bool, Usage, error) {
 		var gate *streamEventGate
-		var emit func(StreamEvent)
+		// base is where a filtered event lands: the gate, or nothing when
+		// the caller takes no events. Tails and the usage event go there
+		// directly, so nothing passes the display filter twice.
+		var base func(StreamEvent)
 		if onEvent != nil {
 			gate = newStreamEventGate(onEvent)
-			emit = gate.emit
+			base = gate.emit
+		}
+		// Every route releases text and thinking through a display filter
+		// that holds back a tail which may be the start of a credential
+		// split over two deltas; only a verified terminal releases it. The
+		// usage event waits behind that tail so it stays the last event.
+		secrets := c.literalSecrets()
+		var text, thinking *displayFilter
+		var deferred *StreamEvent
+		emit := base
+		if base != nil && len(secrets) > 0 {
+			text, thinking = newDisplayFilter(secrets), newDisplayFilter(secrets)
+			emit = func(ev StreamEvent) {
+				var out string
+				switch ev.Type {
+				case StreamText:
+					out = text.push(ev.Delta)
+				case StreamThinking:
+					out = thinking.push(ev.Delta)
+				case StreamUsage:
+					copied := ev
+					deferred = &copied
+					return
+				default:
+					base(ev)
+					return
+				}
+				if out != "" {
+					base(StreamEvent{Type: ev.Type, Delta: out})
+				}
+			}
 		}
 		budget := turnBudget(ctx)
 		var reported Usage
@@ -621,6 +772,32 @@ func (c *Client) doStreamWithRetry(
 		if err != nil {
 			retry := isRetryableStreamErr(err) && (gate == nil || !gate.flushed)
 			return retry, reported, err
+		}
+		if res != nil {
+			// A credential reflected into a call would run or persist
+			// verbatim: the reply is refused, never rewritten.
+			if err := rejectReflectedCalls(c, res.ToolCalls); err != nil {
+				return false, reported, err
+			}
+			res.Content = redactLiterals(res.Content, secrets)
+			res.ReasoningContent = redactLiterals(res.ReasoningContent, secrets)
+		}
+		if text != nil {
+			// The held tails bypass the filter, which would hold them again.
+			if tail := text.flush(); tail != "" {
+				base(StreamEvent{Type: StreamText, Delta: tail})
+			}
+			if tail := thinking.flush(); tail != "" {
+				base(StreamEvent{Type: StreamThinking, Delta: tail})
+			}
+			// A failed stream never reports usage; the gate drops it with
+			// the other pending events, so it is only released here.
+			if deferred != nil {
+				if budget != nil && budget.limited {
+					reported = *deferred.Usage
+				}
+				base(*deferred)
+			}
 		}
 		if gate != nil {
 			gate.flush()
@@ -672,27 +849,64 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 }
 
 // isTransientStatus reports the statuses a provider fails with and recovers
-// from by itself, so the same request is worth sending again.
+// from by itself, so the same request is worth sending again. 529 is the
+// Anthropic overloaded answer.
 func isTransientStatus(code int) bool {
 	switch code {
-	case http.StatusInternalServerError, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+	case http.StatusInternalServerError, http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, 529:
 		return true
 	default:
 		return false
 	}
 }
 
-func (c *Client) parseHTTPError(status int, body []byte) error {
+// parseHTTPError reads the provider's error document: OpenAI's error object,
+// a bare string, Anthropic's top-level type, Gemini's status, Azure's
+// innererror, or the AWS type (__type after the last #, or the
+// x-amzn-errortype header before the first :). Whatever it says about the
+// request comes back without a credential; a body that is not an error
+// document yields at most a short plain sentence, never itself.
+func (c *Client) parseHTTPError(status int, body []byte, awsErrType string) error {
+	style := c.errStyle()
 	var payload struct {
 		Error   json.RawMessage `json:"error"`
 		Message string          `json:"message"`
 		Code    json.RawMessage `json:"code"`
+		Type    string          `json:"type"`
+		Status  string          `json:"status"`
+		AWSType string          `json:"__type"`
 	}
 	_ = json.Unmarshal(body, &payload)
-	if payload.Message == "" {
-		payload.Message = strings.TrimSpace(string(body))
+	if payload.Message == "" && len(payload.Error) == 0 {
+		payload.Message = safeLegacyMessage(string(body), style.secrets)
 	}
-	return classifyError(status, payload.Error, errorCode(payload.Code), payload.Message, c.errStyle())
+	err := classifyError(status, payload.Error, errorCode(payload.Code), payload.Message, style)
+	// The AWS type names the failure behind a coral namespace (__type
+	// after the last #) or in the x-amzn-errortype header (before the
+	// first :); it fills an otherwise unnamed code.
+	awsCode := awsExceptionType(payload.AWSType)
+	if awsCode == "" {
+		awsCode = awsExceptionType(awsErrType)
+	}
+	if apiErr, ok := err.(*APIError); ok && apiErr.Code == "" {
+		switch {
+		case awsCode != "":
+			apiErr.Code = style.redact(awsCode)
+		case payload.Type != "" && payload.Type != "error":
+			// A provider that names the failure only at the top level:
+			// Anthropic's type or Gemini's status.
+			apiErr.Code = redactSecrets(payload.Type, style.apiKey)
+		case payload.Status != "":
+			apiErr.Code = redactSecrets(payload.Status, style.apiKey)
+		}
+	}
+	// An AWS capacity failure named by code is worth sending again whatever
+	// status it arrived with: the classification an in-stream exception
+	// frame receives.
+	if apiErr, ok := err.(*APIError); ok && awsRetryableException(awsCode) {
+		return &retryableStreamError{APIError: apiErr}
+	}
+	return err
 }
 
 func errorCode(raw json.RawMessage) string {
@@ -718,25 +932,35 @@ func parseStreamError(raw json.RawMessage, style errStyle) error {
 // upstream that echoes the request must not put them into the error.
 func classifyError(status int, raw json.RawMessage, code, msg string, style errStyle) error {
 	var detail struct {
-		Message string          `json:"message"`
-		Type    string          `json:"type"`
-		Code    json.RawMessage `json:"code"`
+		Message    string          `json:"message"`
+		Type       string          `json:"type"`
+		Code       json.RawMessage `json:"code"`
+		Status     string          `json:"status"`
+		InnerError *struct {
+			Code string `json:"code"`
+		} `json:"innererror"`
 	}
 	if len(raw) > 0 && raw[0] == '"' {
 		_ = json.Unmarshal(raw, &msg)
 	} else if len(raw) > 0 {
 		_ = json.Unmarshal(raw, &detail)
-		if value := errorCode(detail.Code); value != "" {
+		if value := errorCode(detail.Code); value != "" && detail.Status == "" {
 			code = value
+		} else if detail.Status != "" {
+			// Gemini names the failure in status; its code only repeats
+			// the HTTP status.
+			code = detail.Status
 		} else if detail.Type != "" {
 			code = detail.Type
+		} else if detail.InnerError != nil && detail.InnerError.Code != "" {
+			code = detail.InnerError.Code
 		}
 		if detail.Message != "" {
 			msg = detail.Message
 		}
 	}
-	code = redactSecrets(code, style.apiKey)
-	msg = redactSecrets(msg, style.apiKey)
+	code = style.redact(code)
+	msg = style.redact(msg)
 
 	lowerAll := strings.ToLower(code + " " + detail.Type + " " + msg)
 	quotaTokens := []string{
@@ -772,17 +996,14 @@ func (c *Client) setHeaders(req *http.Request) {
 	}
 }
 
+// Protocol is the legacy selector helper for callers that only know the
+// OpenAI protocols: an explicit chat/responses wins, else the model family.
+// Native families are resolved by ResolveAPI, never from a model name.
 func Protocol(api, id string) string {
 	if api = strings.ToLower(strings.TrimSpace(api)); api != "" && api != "auto" {
 		return api
 	}
-	id = strings.ToLower(id)
-	for _, family := range []string{"gpt-5", "gpt-6", "o3", "o4", "codex"} {
-		if strings.Contains(id, family) {
-			return "responses"
-		}
-	}
-	return "chat"
+	return string(openAIFamily(id))
 }
 
 // AdoptV1 records only a path decision; discovery cannot override the origin.
@@ -797,8 +1018,21 @@ func (c *Client) ModelBase() string {
 	return base
 }
 
-// ListModels discovers available models from <base>/models, retrying <base>/v1/models on 404 for bare hosts.
+// ListModels discovers available models on the client's route: the OpenAI
+// protocols list <base>/models, retrying <base>/v1/models on 404 for bare
+// hosts; the native protocols page through their own endpoint; Azure has
+// no listing and says so without any HTTP.
 func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
+	api, err := ResolveAPI(c.API, c.rawBase(), "")
+	if err != nil {
+		return nil, err
+	}
+	switch api {
+	case APIAnthropic, APIGemini, APIOllama, APIBedrock:
+		return nativeAdapters[api].list(c, ctx)
+	case APIAzure, APIAzureResponses:
+		return nil, ErrUnsupportedList
+	}
 	base := NormalizeBaseURL(c.BaseURL)
 	models, err := c.fetchModelsURL(ctx, base+"/models")
 	if err != nil {
@@ -846,20 +1080,63 @@ func (c *Client) fetchModelsURL(ctx context.Context, endpoint string) ([]ModelIn
 	return models, nil
 }
 
-// streamOnce streams a chat completion using either Chat Completions API or Responses API.
+// streamOnce streams one completion on the protocol the client resolves for
+// req.Model: the explicit selector, else the endpoint and model family.
 //
-// Providers without a /responses endpoint answer it with 404 or 405. Such an
-// answer is remembered on the client and falls back to chat completions at
-// once; every later call on this client skips /responses.
+// OpenAI-compatible providers without a /responses endpoint answer it with
+// 404 or 405. On the OpenAI protocols such an answer is remembered on the
+// client and falls back to chat completions at once; every later call on
+// this client skips /responses. A native or Azure route never falls through
+// to another protocol: its errors are final.
 func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
-	if Protocol(c.API, req.Model) == "responses" && !c.responsesUnsupported.Load() {
-		resp, err := c.streamResponses(ctx, req, onEvent, progress)
-		if !isResponsesUnsupported(err) {
-			return resp, err
-		}
-		c.responsesUnsupported.Store(true)
+	api, err := c.ResolvedAPI(req.Model)
+	if err != nil {
+		return nil, err
 	}
-	return c.streamChatCompletions(ctx, req, onEvent, progress)
+	switch api {
+	case APIResponses:
+		if !c.responsesUnsupported.Load() {
+			resp, err := c.streamResponses(ctx, req, onEvent, progress)
+			if !isResponsesUnsupported(err) {
+				return resp, err
+			}
+			c.responsesUnsupported.Store(true)
+		}
+		return c.streamChatCompletions(ctx, req, onEvent, progress)
+	case APIChat:
+		return c.streamChatCompletions(ctx, req, onEvent, progress)
+	case APIAzure:
+		return c.streamAzure(ctx, req, APIAzure, onEvent, progress)
+	case APIAzureResponses:
+		return c.streamAzure(ctx, req, APIAzureResponses, onEvent, progress)
+	case APIAnthropic, APIGemini, APIOllama, APIBedrock:
+		return c.streamNative(ctx, req, api, onEvent, progress)
+	}
+	return nil, errNoNativeRoute
+}
+
+// postStream sends one serialized body through the shared retry pipeline and
+// decodes the answer with parse. Every attempt posts the same bytes from a
+// fresh reader with the client's OpenAI-compatible headers.
+func (c *Client) postStream(ctx context.Context, endpoint string, payload []byte, parse func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error), onEvent func(StreamEvent), source string) (*ChatResponse, error) {
+	return c.doStreamWithRetry(ctx, func() (*http.Request, error) {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+		if err != nil {
+			return nil, err
+		}
+		c.setHeaders(httpReq)
+		return httpReq, nil
+	}, parse, onEvent, source)
+}
+
+// parseChatAnswer decodes a Chat Completions answer: SSE by default, or the
+// whole JSON message a non-streaming provider returns.
+func (c *Client) parseChatAnswer(resp *http.Response, emit func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
+		return parseNonStreamingChatWith(limitedBody(resp.Body), emit, c.errStyle())
+	}
+	return parseChatStream(resp.Body, emit, c.errStyle(), &streamProgress{notify: progress})
 }
 
 // isResponsesUnsupported reports whether err is the APIError a provider
@@ -883,12 +1160,25 @@ func (r ChatRequest) reasoningEffort() string {
 }
 
 func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
-	endpoint := c.ModelBase() + "/chat/completions"
-	curSource := c.ReasoningSource(req.Model)
+	source := c.ReasoningSource(req.Model)
+	payload, err := buildChatBody(req, source)
+	if err != nil {
+		return nil, err
+	}
+	return c.postStream(ctx, c.ModelBase()+"/chat/completions", payload, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
+		return c.parseChatAnswer(resp, emit, progress)
+	}, onEvent, source)
+}
 
-	// Wire messages are built field by field: lyon_thinking, lyon_elapsed_ms
-	// and reasoning_source are local bookkeeping and never leave the process.
-	// Only reasoning_content is replayed, and only to the source that produced it.
+// chatBodyMap builds the Chat Completions request as a map, so the Azure
+// chat route can drop the model the deployment path already names. source
+// is the identity reasoning_content is replayed to.
+//
+// Wire messages are built field by field: lyon_thinking, lyon_elapsed_ms,
+// lyon_native and reasoning_source are local bookkeeping and never leave the
+// process. Only reasoning_content is replayed, and only to the source that
+// produced it.
+func chatBodyMap(req ChatRequest, source string) (map[string]any, error) {
 	wireMsgs := make([]map[string]any, 0, len(req.Messages))
 	for _, m := range req.Messages {
 		wm := map[string]any{
@@ -899,7 +1189,7 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 		} else if m.Content != "" || len(m.ToolCalls) == 0 {
 			wm["content"] = m.Content
 		}
-		if m.ReasoningContent != "" && m.ReasoningSource != "" && m.ReasoningSource == curSource {
+		if m.ReasoningContent != "" && m.ReasoningSource != "" && m.ReasoningSource == source {
 			wm["reasoning_content"] = m.ReasoningContent
 		}
 		if len(m.ToolCalls) > 0 {
@@ -934,27 +1224,16 @@ func (c *Client) streamChatCompletions(ctx context.Context, req ChatRequest, onE
 	if effort := req.reasoningEffort(); effort != "" {
 		bodyMap["reasoning_effort"] = effort
 	}
+	return bodyMap, nil
+}
 
-	payload, err := json.Marshal(bodyMap)
+// buildChatBody serializes the Chat Completions request.
+func buildChatBody(req ChatRequest, source string) ([]byte, error) {
+	bodyMap, err := chatBodyMap(req, source)
 	if err != nil {
 		return nil, err
 	}
-
-	return c.doStreamWithRetry(ctx, func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		c.setHeaders(httpReq)
-		return httpReq, nil
-	}, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
-		// Handle non-streaming JSON fallback if server returned application/json
-		ct := strings.ToLower(resp.Header.Get("Content-Type"))
-		if strings.Contains(ct, "application/json") && !strings.Contains(ct, "text/event-stream") {
-			return parseNonStreamingChatWith(resp.Body, emit, c.errStyle())
-		}
-		return parseChatStream(resp.Body, emit, c.errStyle(), &streamProgress{notify: progress})
-	}, onEvent, curSource)
+	return json.Marshal(bodyMap)
 }
 
 func parseNonStreamingChat(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error) {
@@ -1175,25 +1454,40 @@ func parseChatStream(r io.Reader, onEvent func(StreamEvent), style errStyle, pro
 
 // streamResponses implements OpenAI Responses API (/responses) SSE streaming.
 // Like the chat wire, the input is built field by field so the local-only
-// message fields (lyon_thinking, lyon_elapsed_ms, reasoning_source) stay home;
-// previous reasoning is not replayed on this API at all.
+// message fields (lyon_thinking, lyon_elapsed_ms, lyon_native,
+// reasoning_source) stay home; previous reasoning is not replayed on this
+// API at all.
 func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent func(StreamEvent), progress func(StreamProgress)) (*ChatResponse, error) {
-	endpoint := c.ModelBase() + "/responses"
+	payload, err := buildResponsesBody(req)
+	if err != nil {
+		return nil, err
+	}
+	return c.postStream(ctx, c.ModelBase()+"/responses", payload, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
+		return parseResponsesStream(resp.Body, emit, c.errStyle(), &streamProgress{notify: progress})
+	}, onEvent, c.ReasoningSource(req.Model))
+}
 
+// responsesBodyMap builds the Responses API request as a map, so the Azure
+// Responses route can carry it with its own model field. Only the contiguous
+// leading system messages ride as instructions: the first message of another
+// role ends the prefix, and a system message later in the history (a
+// compaction summary) keeps its place as a developer item. input[] never
+// carries role "system".
+func responsesBodyMap(req ChatRequest) (map[string]any, error) {
 	inputItems := make([]map[string]any, 0, len(req.Messages))
-	var instructions strings.Builder
+	var instructions []string
+	leading := true
 	for _, m := range req.Messages {
+		if leading && m.Role == "system" {
+			if m.Content != "" {
+				instructions = append(instructions, m.Content)
+			}
+			continue
+		}
+		leading = false
 		switch m.Role {
 		case "system":
-			// The official plan rejects a system input item with HTTP 400. The leading
-			// prompts ride as instructions; a mid-history system message (a compaction
-			// summary) keeps its place as a developer item instead of being hoisted.
-			if len(inputItems) == 0 {
-				if instructions.Len() > 0 {
-					instructions.WriteString("\n\n")
-				}
-				instructions.WriteString(m.Content)
-			} else if strings.TrimSpace(m.Content) != "" {
+			if strings.TrimSpace(m.Content) != "" {
 				inputItems = append(inputItems, map[string]any{
 					"role":    "developer",
 					"content": m.Content,
@@ -1273,8 +1567,8 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 	if req.probeTokens > 0 {
 		bodyMap["max_output_tokens"] = max(16, req.probeTokens)
 	}
-	if instructions.Len() > 0 {
-		bodyMap["instructions"] = instructions.String()
+	if len(instructions) > 0 {
+		bodyMap["instructions"] = strings.Join(instructions, "\n\n")
 	}
 	if len(respTools) > 0 {
 		bodyMap["tools"] = respTools
@@ -1283,24 +1577,17 @@ func (c *Client) streamResponses(ctx context.Context, req ChatRequest, onEvent f
 		bodyMap["reasoning"] = map[string]any{"effort": effort, "summary": "auto"}
 	}
 	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
-		bodyMap["prompt_cache_key"] = "lyonex:" + sessionID
+		bodyMap["prompt_cache_key"] = "lyon-business:" + sessionID
 	}
+	return bodyMap, nil
+}
 
-	payload, err := json.Marshal(bodyMap)
+func buildResponsesBody(req ChatRequest) ([]byte, error) {
+	bodyMap, err := responsesBodyMap(req)
 	if err != nil {
 		return nil, err
 	}
-
-	return c.doStreamWithRetry(ctx, func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		c.setHeaders(httpReq)
-		return httpReq, nil
-	}, func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
-		return parseResponsesStream(resp.Body, emit, c.errStyle(), &streamProgress{notify: progress})
-	}, onEvent, c.ReasoningSource(req.Model))
+	return json.Marshal(bodyMap)
 }
 
 func parseResponsesSSE(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error) {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/king-ly01/lyonex/internal/model"
-	"github.com/king-ly01/lyonex/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/model"
+	"github.com/king-ly01/lyon-business/internal/permissions"
 )
 
 func TestWorkspaceNotesExplicitFactsOnly(t *testing.T) {
@@ -17,7 +17,7 @@ func TestWorkspaceNotesExplicitFactsOnly(t *testing.T) {
 	t.Setenv("LYON_NO_NOTES", "")
 	ws := t.TempDir()
 	e := &Engine{Workspace: ws}
-	path := filepath.Join(ws, ".lyonex", "notes.md")
+	path := filepath.Join(ws, ".lyon-business", "notes.md")
 	for _, input := range []string{"please remember this", "fact: test\nthen run tests", "fact: api_key=example", "事实：密码是示例", "fact: hidden\u2028line", "fact: \x1b[31mred"} {
 		if got := e.workspaceNotes(input); got != "" {
 			t.Errorf("accepted %q", input)
@@ -60,7 +60,7 @@ func TestWorkspaceNotesFilterExistingDataAndPrompt(t *testing.T) {
 	isolateAgentTest(t)
 	t.Setenv("LYON_NO_NOTES", "")
 	ws := t.TempDir()
-	dir := filepath.Join(ws, ".lyonex")
+	dir := filepath.Join(ws, ".lyon-business")
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestWorkspaceNotesRejectLinkedFilesAndDirectories(t *testing.T) {
 	for _, kind := range []string{"file", "dir", "hardlink"} {
 		t.Run(kind, func(t *testing.T) {
 			e := &Engine{Workspace: t.TempDir()}
-			dir := filepath.Join(e.Workspace, ".lyonex")
+			dir := filepath.Join(e.Workspace, ".lyon-business")
 			outside := filepath.Join(t.TempDir(), "notes.md")
 			const original = "- unrelated data\n"
 			if err := os.WriteFile(outside, []byte(original), 0600); err != nil {
