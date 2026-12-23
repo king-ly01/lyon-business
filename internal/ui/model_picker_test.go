@@ -54,4 +54,8 @@ func TestCleanMarkdownTableBackticksAndBlockquoteInline(t *testing.T) {
 	if !strings.Contains(out, "a|b") || !strings.Contains(out, "引用 加粗 与 code") || !strings.Contains(out, "粗体 代码") {
 		t.Fatalf("missing expected rendered content:\n%s", out)
 	}
+	colored := md.cleanPush("- 见 [copy_art.go](file:///tmp/copy_art.go#L1)\n  - 子项\n> [!TIP] 提示\n", true, 80, true)
+	if !strings.Contains(colored, "\x1b]8;;file:///tmp/copy_art.go#L1\x1b\\") || !strings.Contains(colored, "• ") || !strings.Contains(colored, "◦ ") || !strings.Contains(colored, "▎ ") {
+		t.Fatalf("missing AGY styling (OSC 8 / bullets / quote bar):\n%q", colored)
+	}
 }

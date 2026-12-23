@@ -196,7 +196,7 @@ func StartClientWithOptions(ctx context.Context, name string, cfg config.MCPServ
 		"capabilities":    map[string]any{},
 		"clientInfo": map[string]any{
 			"name":    "lyon-business",
-			"version": "0.17.2",
+			"version": "0.18.0",
 		},
 	})
 	if err != nil {

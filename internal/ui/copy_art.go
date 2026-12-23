@@ -62,7 +62,7 @@ func LastCodeBlock(answer string) (string, bool) {
 	return last, ok && marker == ""
 }
 
-var inlineSpan = regexp.MustCompile("`[^`]+`|\\*\\*[^*]+\\*\\*")
+var inlineSpan = regexp.MustCompile("`[^`]+`|\\*\\*[^*]+\\*\\*|\\[[^\\]\\r\\n]+\\]\\((?:https?|file)://[^\\s\\)]+\\)")
 var tableDivider = regexp.MustCompile(`^:?-{3,}:?$`)
 
 func boldText(s string, color bool) string {
@@ -72,11 +72,20 @@ func boldText(s string, color bool) string {
 	return s
 }
 func artRule(w int, lang string, color bool) string {
-	s := "──────────────"
 	if lang != "" && cells(lang)+8 <= w {
-		s = "─── " + lang + " ───"
+		return paint("─── ", 0, color) + paint(lang, 1, color) + paint(" ───", 0, color)
 	}
-	return paint(fit(s, w), 4, color)
+	return paint(fit("──────────────", w), 0, color)
+}
+func artHR(w int, color bool) string {
+	n := w - 1
+	if n > 60 {
+		n = 60
+	}
+	if n < 3 {
+		return ""
+	}
+	return paint(strings.Repeat("─", n), 0, color)
 }
 func emitLine(b *strings.Builder, s string, lf bool) {
 	b.WriteString(s)
@@ -86,6 +95,17 @@ func emitLine(b *strings.Builder, s string, lf bool) {
 }
 func renderCleanInline(s string, color bool) string {
 	return inlineSpan.ReplaceAllStringFunc(s, func(v string) string {
+		if v[0] == '[' {
+			mid := strings.Index(v, "](")
+			if mid > 1 && strings.HasSuffix(v, ")") {
+				label := v[1:mid]
+				u := v[mid+2 : len(v)-1]
+				if color {
+					return "\x1b]8;;" + u + "\x1b\\\x1b[4m" + paint(label, 4, true) + "\x1b[0m\x1b]8;;\x1b\\"
+				}
+				return label
+			}
+		}
 		if v[0] == '`' {
 			return paint(v[1:len(v)-1], 11, color)
 		}
@@ -208,7 +228,7 @@ func (m *markdown) cleanTable(b *strings.Builder, w int, color bool) {
 			if w > 1 && ruleLen > w-1 {
 				ruleLen = w - 1
 			}
-			emitLine(b, paint(strings.Repeat("─", ruleLen), 4, color), lines[i].lf)
+			emitLine(b, paint(strings.Repeat("─", ruleLen), 0, color), lines[i].lf)
 			continue
 		}
 		var sb strings.Builder
@@ -263,18 +283,72 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, color
 		s = artRule(w, m.lang, color)
 	case strings.HasPrefix(s, ">"):
 		body := strings.TrimPrefix(s[1:], " ")
-		if strings.Contains(body, "`") || strings.Contains(body, "**") {
-			s = renderCleanInline(body, color)
+		bar := ""
+		if color {
+			bar = paint("▎ ", 1, true)
+		}
+		if strings.HasPrefix(body, "[!") {
+			if end := strings.IndexByte(body, ']'); end > 2 {
+				tag := body[2:end]
+				rest := strings.TrimSpace(body[end+1:])
+				alertColor := 4
+				switch tag {
+				case "TIP":
+					alertColor = 7
+				case "IMPORTANT":
+					alertColor = 10
+				case "WARNING":
+					alertColor = 8
+				case "CAUTION":
+					alertColor = 9
+				}
+				if color {
+					bar = paint("▎ ", alertColor, true)
+				}
+				s = bar + boldText(paint(tag, alertColor, color), color)
+				if rest != "" {
+					s += " " + renderCleanInline(rest, color)
+				}
+				break
+			}
+		}
+		if strings.Contains(body, "`") || strings.Contains(body, "**") || strings.Contains(body, "[") {
+			s = bar + renderCleanInline(body, color)
 		} else {
-			s = paint(body, 3, color)
+			s = bar + paint(body, 1, color)
 		}
 	case v == "---":
-		s = artRule(w, "", color)
+		s = artHR(w, color)
 	default:
 		h := len(s) - len(strings.TrimLeft(s, "#"))
 		heading := h > 0 && h <= 6 && len(s) > h && s[h] == ' '
 		if heading {
 			s = s[h+1:]
+		}
+		if !heading && color {
+			indent := len(s) - len(strings.TrimLeft(s, " "))
+			body := s[indent:]
+			if strings.HasPrefix(body, "- ") || strings.HasPrefix(body, "* ") {
+				bullet := "• "
+				if indent > 0 {
+					bullet = "◦ "
+				}
+				s = s[:indent] + paint(bullet, 1, true) + renderCleanInline(body[2:], true)
+				break
+			}
+			if dot := strings.Index(body, ". "); dot > 0 && dot <= 3 {
+				allDigits := true
+				for i := 0; i < dot; i++ {
+					if body[i] < '0' || body[i] > '9' {
+						allDigits = false
+						break
+					}
+				}
+				if allDigits {
+					s = s[:indent] + paint(body[:dot+2], 1, true) + renderCleanInline(body[dot+2:], true)
+					break
+				}
+			}
 		}
 		s = renderCleanInline(s, color)
 		if heading {

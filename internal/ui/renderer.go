@@ -209,7 +209,12 @@ func thinkingSection(full string, chars int, elapsed time.Duration, lang, densit
 				line = strings.TrimRight(line, " \t")
 			}
 			b.WriteString(rail)
-			b.WriteString(styledTint(line, thinkingBody, color, "3;", "2;3;"))
+			if clean && strings.HasPrefix(line, "**") && strings.HasSuffix(line, "**") && len(line) > 4 && !strings.Contains(line[2:len(line)-2], "**") {
+				heading := line[2 : len(line)-2]
+				b.WriteString(boldText(paint(heading, 1, color), color))
+			} else {
+				b.WriteString(styledTint(line, thinkingBody, color, "3;", "2;3;"))
+			}
 			b.WriteByte('\n')
 		}
 	}
@@ -301,7 +306,7 @@ func (sp *StreamPrinter) flushPendingToolsLocked() {
 	}
 	for name, q := range sp.tools {
 		for _, p := range q {
-			sp.writeLocked(sp.colorLocked("94", "┌─ "+name+"  "+capRunes(collapseWhitespace(cleanText(p.args)), 2048)) + "\n")
+			sp.writeLocked(sp.formatToolHeaderLocked(name, p.args) + "\n")
 		}
 	}
 	sp.tools = make(map[string][]pendingTool)
@@ -336,6 +341,22 @@ func (sp *StreamPrinter) Finish(background int) {
 		v = strings.Repeat("─", min(sp.maxCols(), 72)) + "\n" + v
 	}
 	sp.writeLocked(paint(v, 1, sp.term.Color()) + "\n")
+}
+
+func (sp *StreamPrinter) formatToolHeaderLocked(name, args string) string {
+	color := sp.term != nil && sp.term.Color()
+	detail := capRunes(collapseWhitespace(cleanText(args)), 2048)
+	if !color {
+		if detail == "" {
+			return "┌─ " + name
+		}
+		return "┌─ " + name + "  " + detail
+	}
+	head := paint("┌─ ", 0, true) + boldText(paint(name, 4, true), true)
+	if detail == "" {
+		return head
+	}
+	return head + "  " + paint(detail, 1, true)
 }
 
 func collapseWhitespace(s string) string {
@@ -382,7 +403,7 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 		}
 	}
 	if sp.density == "rich" && matched != nil {
-		sp.writeLocked(sp.colorLocked("94", "┌─ "+name+"  "+capRunes(collapseWhitespace(cleanText(matched.args)), 2048)) + "\n")
+		sp.writeLocked(sp.formatToolHeaderLocked(name, matched.args) + "\n")
 	}
 	if err != nil {
 		message := name + elapsed + ": " + err.Error()
