@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 
 	"github.com/king-ly01/lyon-business/internal/osport"
@@ -1554,22 +1555,49 @@ func (a *app) modelPicker() bool {
 	}
 	sortCachedModels(active)
 
+	multiProvider := len(others) > 0
+	currentBadge := "[current]"
+	if a.lang == "zh-CN" {
+		currentBadge = "[当前]"
+	} else if a.lang == "zh-TW" {
+		currentBadge = "[目前]"
+	}
+	activeHost := endpointHostLabel(a.profile.BaseURL)
 	items := make([]ui.SelectItem, 0, len(active)+len(others)+3)
 	listed := false
 	for _, m := range active {
-		listed = listed || m.ID == current
+		isCurrent := m.ID == current
+		listed = listed || isCurrent
+		rawDesc := modelDescription(a.profile.Provider, m.OwnedBy)
+		desc := ""
+		if multiProvider {
+			desc = rawDesc
+		}
+		if isCurrent {
+			if desc != "" {
+				desc = currentBadge + " · " + desc
+			} else {
+				desc = currentBadge
+			}
+		}
 		items = append(items, ui.SelectItem{
 			Label:       m.ID,
-			Description: modelDescription(a.profile.Provider, m.OwnedBy),
+			Description: desc,
+			Search:      strings.TrimSpace(rawDesc + " " + activeHost + " " + a.profile.Name),
 			Value:       modelPickerValue(a.profile.Name, m.ID),
-			Selected:    m.ID == current,
+			Selected:    isCurrent,
 		})
 	}
 	// Mark the manual ID independently of the initial cursor position.
 	if current != "" && !listed {
+		desc := currentBadge
+		if multiProvider && a.profile.Provider != "" {
+			desc = currentBadge + " · " + a.profile.Provider
+		}
 		items = append(items, ui.SelectItem{
 			Label:       current,
-			Description: a.profile.Provider + " [current]",
+			Description: desc,
+			Search:      strings.TrimSpace(a.profile.Provider + " " + activeHost + " " + a.profile.Name),
 			Value:       modelPickerValue(a.profile.Name, current),
 			Selected:    len(active) == 0,
 		})
@@ -1578,7 +1606,11 @@ func (a *app) modelPicker() bool {
 	items = append(items,
 		ui.SelectItem{Label: i18n.T(a.lang, "models_cache_refresh_label"), Value: modelPickerRefresh},
 		ui.SelectItem{Label: i18n.T(a.lang, "question_custom"), Value: modelPickerCustom})
-	_, item, action, canceled, selErr := a.term.SelectOneWithAction(i18n.T(a.lang, "models_title"), items, true, 'd')
+	title := i18n.T(a.lang, "models_title")
+	if !multiProvider && activeHost != "" {
+		title += " · " + activeHost
+	}
+	_, item, action, canceled, selErr := a.term.SelectOneWithAction(title, items, true, 'd')
 	if selErr != nil {
 		fmt.Fprintln(a.stdout, selErr.Error())
 		return false
@@ -1682,6 +1714,19 @@ func sortCachedModels(models []config.CachedModelInfo) {
 	slices.SortFunc(models, func(a, b config.CachedModelInfo) int {
 		return strings.Compare(a.ID, b.ID)
 	})
+}
+
+// endpointHostLabel extracts a clean host[:port] from a profile base URL.
+func endpointHostLabel(raw string) string {
+	canon := config.CanonicalModelEndpoint(raw)
+	if canon == "" {
+		return ""
+	}
+	u, err := url.Parse(canon)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return u.Host
 }
 
 // modelDescription names who serves a model on the active endpoint.

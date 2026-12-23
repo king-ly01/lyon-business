@@ -236,6 +236,9 @@ func (sp *StreamPrinter) OnThinkingDelta(delta string) {
 	}
 	sp.thinkingChars += utf8.RuneCountInString(delta)
 	if sp.showThinking && sp.density != "compact" {
+		if strings.HasSuffix(sp.thinkingBuf.String(), "**") && strings.HasPrefix(delta, "**") {
+			sp.thinkingBuf.WriteByte('\n')
+		}
 		sp.thinkingBuf.WriteString(delta)
 		return
 	}
@@ -298,7 +301,7 @@ func (sp *StreamPrinter) flushPendingToolsLocked() {
 	}
 	for name, q := range sp.tools {
 		for _, p := range q {
-			sp.writeLocked(sp.colorLocked("94", fit("┌─ "+name+"  "+collapseWhitespace(cleanText(p.args)), sp.maxCols())) + "\n")
+			sp.writeLocked(sp.colorLocked("94", "┌─ "+name+"  "+capRunes(collapseWhitespace(cleanText(p.args)), 2048)) + "\n")
 		}
 	}
 	sp.tools = make(map[string][]pendingTool)
@@ -379,7 +382,7 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 		}
 	}
 	if sp.density == "rich" && matched != nil {
-		sp.writeLocked(sp.colorLocked("94", fit("┌─ "+name+"  "+collapseWhitespace(cleanText(matched.args)), sp.maxCols())) + "\n")
+		sp.writeLocked(sp.colorLocked("94", "┌─ "+name+"  "+capRunes(collapseWhitespace(cleanText(matched.args)), 2048)) + "\n")
 	}
 	if err != nil {
 		message := name + elapsed + ": " + err.Error()
@@ -404,8 +407,24 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 		label = "╰─ "
 	}
 	badge := "[ ✓" + elapsed + " ]"
-	room := sp.maxCols() - cells(badge) - 1
-	sp.writeLocked(fit(strings.TrimSpace(label+name+" "+summary), room) + " " + paint(badge, 7, sp.term != nil && sp.term.Color()) + "\n")
+	body := capRunes(strings.TrimSpace(label+name+" "+summary), 2048)
+	sp.writeLocked(body + " " + paint(badge, 7, sp.term != nil && sp.term.Color()) + "\n")
+}
+
+func capRunes(s string, max int) string {
+	if max <= 0 || utf8.RuneCountInString(s) <= max {
+		return s
+	}
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n >= max {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
 }
 func (sp *StreamPrinter) OnUsage(u model.Usage) {
 	sp.mu.Lock()

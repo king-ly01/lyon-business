@@ -18,6 +18,7 @@ import (
 type SelectItem struct {
 	Label       string
 	Description string
+	Search      string
 	Value       string
 	Selected    bool
 }
@@ -68,6 +69,88 @@ func wrapText(s string, width int) []string {
 	return out
 }
 
+// selectLabelColumn returns a stable column width for aligned two-column
+// SelectOneWithAction rendering when descriptions are present.
+func selectLabelColumn(items []SelectItem, maxCols int) int {
+	hasDesc := false
+	maxW := 0
+	for _, it := range items {
+		if it.Description != "" {
+			hasDesc = true
+		}
+		if w := DisplayWidth(it.Label); w > maxW {
+			maxW = w
+		}
+	}
+	if !hasDesc {
+		return 0
+	}
+	upper := maxCols / 2
+	if upper > 36 {
+		upper = 36
+	}
+	if upper < 14 {
+		upper = 14
+	}
+	if limit := maxCols - 4; limit < upper {
+		upper = limit
+	}
+	if upper < 4 {
+		return 0
+	}
+	if maxW < 14 {
+		maxW = 14
+	}
+	if maxW > upper {
+		maxW = upper
+	}
+	return maxW
+}
+
+func (t *Terminal) formatSelectRow(it SelectItem, selected bool, labelCol, maxCols int) string {
+	marker := "  "
+	if selected {
+		marker = "› "
+	}
+	if it.Description == "" || labelCol <= 0 {
+		plain := truncateWidth(marker+it.Label, maxCols)
+		if selected {
+			return t.colorize("1;36", plain)
+		}
+		return plain
+	}
+	availLabel := labelCol
+	if maxCols-2 < availLabel {
+		availLabel = maxCols - 2
+	}
+	lbl := truncateWidth(it.Label, availLabel)
+	pad := availLabel - DisplayWidth(lbl) + 2
+	if pad < 2 {
+		pad = 2
+	}
+	rem := maxCols - 2 - DisplayWidth(lbl) - pad
+	if rem <= 0 {
+		plain := truncateWidth(marker+it.Label, maxCols)
+		if selected {
+			return t.colorize("1;36", plain)
+		}
+		return plain
+	}
+	desc := truncateWidth(it.Description, rem)
+	if !t.Color() {
+		return marker + lbl + strings.Repeat(" ", pad) + desc
+	}
+	left := marker + lbl
+	if selected {
+		left = t.colorize("1;36", left)
+	}
+	descCode := "2"
+	if strings.Contains(desc, "✗") {
+		descCode = "31"
+	}
+	return left + strings.Repeat(" ", pad) + t.colorize(descCode, desc)
+}
+
 func filterIndices(items []SelectItem, query string) []int {
 	q := strings.ToLower(strings.TrimSpace(query))
 	all := make([]int, 0, len(items))
@@ -82,6 +165,7 @@ func filterIndices(items []SelectItem, query string) []int {
 		if q == "" ||
 			strings.Contains(strings.ToLower(item.Label), q) ||
 			strings.Contains(strings.ToLower(item.Description), q) ||
+			strings.Contains(strings.ToLower(item.Search), q) ||
 			strings.Contains(strings.ToLower(item.Value), q) {
 			all = append(all, i)
 		}
@@ -225,22 +309,11 @@ func (t *Terminal) SelectOneWithAction(title string, items []SelectItem, allowFi
 			if end > len(vi) {
 				end = len(vi)
 			}
+			labelCol := selectLabelColumn(items, maxCols)
 			for i := start; i < end; i++ {
 				orig := vi[i]
 				it := items[orig]
-				marker := "  "
-				if i == sel {
-					marker = "› "
-				}
-				plain := marker + it.Label
-				if it.Description != "" {
-					plain += " — " + it.Description
-				}
-				plain = truncateWidth(plain, maxCols)
-				if i == sel {
-					plain = t.colorize("7", plain)
-				}
-				lines = append(lines, plain)
+				lines = append(lines, t.formatSelectRow(it, i == sel, labelCol, maxCols))
 			}
 		}
 		if rerr := rs.RenderWithCursor(lines, len(lines)-1, 0); rerr != nil {
