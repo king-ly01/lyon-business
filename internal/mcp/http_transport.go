@@ -29,6 +29,7 @@ type httpTransport struct {
 	mu      sync.Mutex
 	nextID  int64
 	session string
+	sse     bool
 	closed  bool
 }
 
@@ -150,6 +151,12 @@ func (h *httpTransport) post(ctx context.Context, method string, params any, exp
 	defer resp.Body.Close()
 	if err := checkHTTPStatus(method, resp.StatusCode); err != nil {
 		return nil, err
+	}
+	mediaType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+	if strings.EqualFold(strings.TrimSpace(mediaType), "text/event-stream") {
+		h.mu.Lock()
+		h.sse = true
+		h.mu.Unlock()
 	}
 	if session := strings.TrimSpace(resp.Header.Get("Mcp-Session-Id")); session != "" {
 		h.mu.Lock()

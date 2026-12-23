@@ -758,6 +758,7 @@ func TestReadFileGlobalSkillAllowlist(t *testing.T) {
 		filepath.Join(home, ".agents", "skills"),
 		filepath.Join(home, ".codex", "skills"),
 		filepath.Join(home, ".claude", "skills"),
+		filepath.Join(home, ".lyon", "skills"),
 	} {
 		name := fmt.Sprintf("skill-%d", i)
 		path := skillFixture(t, dir, name, "body")
@@ -819,7 +820,7 @@ func TestReadFileGlobalSkillAllowlist(t *testing.T) {
 	noWS := &Env{}
 	t.Chdir(filepath.Join(home, ".claude", "skills"))
 	cases := map[string]string{
-		"~/.claude/skills/skill-3/SKILL.md":         allowed[len(allowed)-1].want,
+		"~/.claude/skills/skill-3/SKILL.md":         allowed[7].want,
 		"~/.codex/skills/.system/launcher/SKILL.md": "",
 		"~/.ssh/id_rsa":        "",
 		"~/.codex/config.toml": "",
@@ -882,6 +883,7 @@ func TestLoadSkillToolCompatGlobalSkills(t *testing.T) {
 
 	global := map[string]string{
 		"config-skill": skillFixture(t, filepath.Join(xdg, "lyon-business", "skills"), "config-skill", "body"),
+		"lyon-skill":   skillFixture(t, filepath.Join(home, ".lyon", "skills"), "lyon-skill", "body"),
 		"agents-skill": skillFixture(t, filepath.Join(home, ".agents", "skills"), "agents-skill", "body"),
 		"codex-skill":  skillFixture(t, filepath.Join(home, ".codex", "skills"), "codex-skill", "body"),
 		"claude-skill": skillFixture(t, filepath.Join(home, ".claude", "skills"), "claude-skill", "body"),
@@ -897,7 +899,7 @@ func TestLoadSkillToolCompatGlobalSkills(t *testing.T) {
 		}
 	}
 	_, err := tool.Execute(ctx, mustJSON(t, map[string]any{"name": "nope"}), env)
-	wantErr := `skill "nope" not found (available: agents-skill, claude-skill, codex-skill, config-skill)`
+	wantErr := `skill "nope" not found (available: agents-skill, claude-skill, codex-skill, config-skill, lyon-skill)`
 	if err == nil || err.Error() != wantErr {
 		t.Errorf("missing skill error = %v, want %q", err, wantErr)
 	}

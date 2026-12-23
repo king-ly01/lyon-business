@@ -106,7 +106,42 @@ func (sp *StreamPrinter) writeLocked(s string) {
 	if sp.term == nil || s == "" {
 		return
 	}
+	if sp.term.realFD && sp.term.TTY() && !sp.term.InAltScreen() && strings.HasSuffix(s, "\n") {
+		if cols := sp.maxCols(); len(s) > cols {
+			s = wrapStreamRows(s, cols)
+		}
+	}
 	sp.term.contentWrite(s)
+}
+
+// The alternate screen already reflows the transcript. Native scrollback
+// needs explicit breaks so a PTY doesn't split double-width cells or OSC 8.
+func wrapStreamRows(s string, cols int) string {
+	var b strings.Builder
+	start := 0
+	for offset := 0; offset < len(s); {
+		line, _, lf := strings.Cut(s[offset:], "\n")
+		end := offset + len(line)
+		if len(line) > cols && DisplayWidth(line) > cols {
+			b.WriteString(s[start:offset])
+			run, rows := visualRuns(line, cols)
+			for i := 1; i < len(rows); i++ {
+				b.WriteString(strings.TrimRight(run[rows[i-1].at:rows[i].at], " "))
+				b.WriteByte('\n')
+			}
+			b.WriteString(strings.TrimRight(run[rows[len(rows)-1].at:], " "))
+			start = end
+		}
+		if !lf {
+			break
+		}
+		offset = end + 1
+	}
+	if start == 0 {
+		return s
+	}
+	b.WriteString(s[start:])
+	return b.String()
 }
 
 func (sp *StreamPrinter) ensureLineStartLocked() {
@@ -273,7 +308,11 @@ func (sp *StreamPrinter) renderLocked(delta string, finish bool) {
 	if sp.term == nil {
 		return
 	}
-	s := sp.md.push(delta, finish, sp.maxCols(), sp.density, sp.term.Color())
+	cols := sp.maxCols()
+	s := sp.md.push(delta, finish, cols, sp.density, sp.term.Color())
+	if !strings.HasSuffix(s, "\n") && len(s) > cols && sp.term.realFD && sp.term.TTY() && !sp.term.InAltScreen() {
+		s = wrapStreamRows(s, cols)
+	}
 	if s != "" {
 		sp.writeLocked(s)
 		sp.atLineStart = strings.HasSuffix(s, "\n")

@@ -603,8 +603,8 @@ func TestClientHTTPSessionAndHeaders(t *testing.T) {
 			if err := json.Unmarshal(reqs[0].msg.Params, &init); err != nil {
 				t.Fatalf("parse initialize params: %v", err)
 			}
-			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyon-business" || init.ClientInfo.Version != "0.19.0" {
-				t.Errorf("initialize params = %+v, want protocolVersion, lyon-business and version 0.19.0", init)
+			if init.ProtocolVersion == "" || init.ClientInfo.Name != "lyon-business" || init.ClientInfo.Version != "0.20.0" {
+				t.Errorf("initialize params = %+v, want protocolVersion, lyon-business and version 0.20.0", init)
 			}
 		})
 	}
@@ -916,5 +916,25 @@ func TestManagerMixedTransports(t *testing.T) {
 	}
 	if deletes != 1 {
 		t.Errorf("DELETE requests = %d, want 1", deletes)
+	}
+}
+
+func TestDoctorTransport(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(testTokenEnv, testToken)
+	for _, mode := range []string{"json", "sse"} {
+		f := startHTTPFake(t, &httpFake{mode: mode, ack: http.StatusAccepted})
+		m, _ := NewLazyManager(map[string]config.MCPServerConfig{"test": f.config()}, nil, false)
+		defer m.Close()
+		want := "http"
+		if mode == "sse" {
+			want = mode
+		}
+		for range 2 {
+			s := m.Diagnose(t.Context(), "test")
+			if !s.Connected || s.Transport != want || s.ToolCount == 0 {
+				t.Fatalf("%s: %+v", mode, s)
+			}
+		}
 	}
 }

@@ -463,7 +463,7 @@ func TestCompactionReasoningEffort(t *testing.T) {
 			{"proto1", "none"},
 			{"gpt-4o1", "none"},
 			{"llama3.1-8b", "none"},
-			{"claude-sonnet-4-5", "none"},
+			{"claude-sonnet-4-5", "low"},
 			{"", "none"},
 		}
 		for _, tc := range cases {
@@ -492,7 +492,7 @@ func TestCompactionReasoningEffort(t *testing.T) {
 			want  string // effort on the wire; "" sends no reasoning field at all
 		}{
 			{"o3-mini", "low"},
-			{"deepseek-reasoner", "low"},
+			{"deepseek-reasoner", ""},
 			{"gpt-5.2", "low"},
 			{"gpt-4o", ""},
 			{"deepseek-chat", ""},
@@ -1596,5 +1596,22 @@ func TestSummaryTranscriptBudget(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %s", want)
 		}
+	}
+}
+
+func TestCompactOllamaLiveWindow(t *testing.T) {
+	size := 8192
+	c := model.NewClient("http://localhost:11434", "", "ollama", "en")
+	if err := c.Configure(model.Options{NumCtx: &size}); err != nil {
+		t.Fatal(err)
+	}
+	e := &Engine{Client: c, Model: "qwen3"}
+	if chars, tokens := e.autoCompactLimits(); tokens != 6144 || chars != 24576 {
+		t.Fatalf("%d / %d", chars, tokens)
+	}
+	e.SetClient(model.NewClient("https://example.org", "", "chat", "en"))
+	e.SetModel("gpt-5")
+	if e.ContextWindow() != 400000 || e.DefaultTokenBudget() != DefaultAutoCompactTokens {
+		t.Fatal("stale context limits")
 	}
 }

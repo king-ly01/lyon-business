@@ -304,6 +304,7 @@ func TestCompatGlobalDirs(t *testing.T) {
 			home: home,
 			want: []string{
 				filepath.Join(home, ".config", "lyon-business", "skills"),
+				filepath.Join(home, ".lyon", "skills"),
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
@@ -315,6 +316,7 @@ func TestCompatGlobalDirs(t *testing.T) {
 			xdg:  xdg,
 			want: []string{
 				filepath.Join(xdg, "lyon-business", "skills"),
+				filepath.Join(home, ".lyon", "skills"),
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
@@ -355,8 +357,12 @@ func TestCompatGlobalDirs(t *testing.T) {
 func skillRoots(workspace, home, xdg string) []string {
 	return []string{
 		filepath.Join(workspace, ".lyon-business", "skills"),
+		filepath.Join(workspace, ".lyon", "skills"),
 		filepath.Join(workspace, ".agents", "skills"),
+		filepath.Join(workspace, ".codex", "skills"),
+		filepath.Join(workspace, ".claude", "skills"),
 		filepath.Join(xdg, "lyon-business", "skills"),
+		filepath.Join(home, ".lyon", "skills"),
 		filepath.Join(home, ".agents", "skills"),
 		filepath.Join(home, ".codex", "skills"),
 		filepath.Join(home, ".claude", "skills"),
@@ -394,7 +400,7 @@ func TestDiscoverPriorityAcrossAllDirs(t *testing.T) {
 			t.Fatal("shared skill not found")
 		}
 		wantScope := ScopeGlobal
-		if winner < 2 {
+		if winner < 5 {
 			wantScope = ScopeProject
 		}
 		if shared.Path != filepath.Join(dir, "shared", "SKILL.md") || shared.Description != fmt.Sprintf("root %d", winner) {
@@ -405,7 +411,7 @@ func TestDiscoverPriorityAcrossAllDirs(t *testing.T) {
 		}
 		for i, unique := range roots {
 			uniqueScope := ScopeGlobal
-			if i < 2 {
+			if i < 5 {
 				uniqueScope = ScopeProject
 			}
 			s, ok := findSkill(skills, fmt.Sprintf("only-%d", i))

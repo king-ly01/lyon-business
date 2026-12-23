@@ -473,6 +473,9 @@ func (a *app) cmdContext() error {
 		extraDirs = a.engine.ExtraDirsSnapshot()
 		sysOverride = strings.TrimSpace(a.engine.SystemOverride)
 		budgetTokens = a.engine.AutoCompactTokens
+		if budgetTokens <= 0 {
+			budgetTokens = a.engine.DefaultTokenBudget()
+		}
 	}
 	if budgetTokens <= 0 {
 		budgetTokens = agent.DefaultAutoCompactTokens

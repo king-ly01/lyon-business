@@ -214,6 +214,18 @@ func estimateMessageChars(msgs []model.Message) int {
 	return total
 }
 
+// ContextWindow follows model switches and the live Ollama num_ctx override.
+func (e *Engine) ContextWindow() int {
+	e.modelMu.RLock()
+	defer e.modelMu.RUnlock()
+	return e.Client.Capabilities(e.Model).ContextWindow
+}
+
+// DefaultTokenBudget reserves headroom for tools, system prompt and generation.
+func (e *Engine) DefaultTokenBudget() int {
+	return min(DefaultAutoCompactTokens, max(1, e.ContextWindow()*3/4))
+}
+
 // autoCompactLimits returns the character and token budgets for automatic
 // compaction; a zero budget is disabled. When neither budget is configured
 // with a positive value both defaults apply together, so the history compacts
@@ -226,8 +238,8 @@ func (e *Engine) autoCompactLimits() (charLimit int, tokenLimit int) {
 	charLimit = max(e.AutoCompactChars, 0)
 	tokenLimit = max(e.AutoCompactTokens, 0)
 	if charLimit == 0 && tokenLimit == 0 {
-		charLimit = DefaultAutoCompactChars
-		tokenLimit = DefaultAutoCompactTokens
+		tokenLimit = e.DefaultTokenBudget()
+		charLimit = tokenLimit * 4
 	}
 	return charLimit, tokenLimit
 }
@@ -473,38 +485,12 @@ func prunedToolBody(content string) string {
 	return body
 }
 
-// reasoningModelFamilies are lowercased substrings shared by the public
-// reasoning model families.
-var reasoningModelFamilies = []string{
-	"gpt-5", "-r1", "reasoner", "thinking", "qwq", "glm-4.5", "glm-5", "kimi-k2",
-}
-
-// isReasoningModel reports whether modelID belongs to a public reasoning model
-// family, by a family substring or by an o1, o3 or o4 name token.
-func isReasoningModel(modelID string) bool {
-	id := strings.ToLower(modelID)
-	for _, family := range reasoningModelFamilies {
-		if strings.Contains(id, family) {
-			return true
-		}
-	}
-	for _, token := range strings.FieldsFunc(id, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	}) {
-		switch token {
-		case "o1", "o3", "o4":
-			return true
-		}
-	}
-	return false
-}
-
 // CompactionReasoningEffort returns the reasoning effort a compaction request
 // sends for modelID: "low" for a reasoning model, which would otherwise spend
 // its default, higher, effort on a plain summary, and "none" for every other
 // model. "none" is omitted on the wire.
 func CompactionReasoningEffort(modelID string) string {
-	if isReasoningModel(modelID) {
+	if model.DetectCapabilities("", modelID).SupportsReasoning {
 		return "low"
 	}
 	return "none"

@@ -1208,10 +1208,10 @@ func chatBodyMap(req ChatRequest, source string) (map[string]any, error) {
 	if len(req.Tools) > 0 {
 		bodyMap["tools"] = req.Tools
 	}
-	if req.Temperature != nil {
+	if req.Temperature != nil && !openAIReasoner(req.Model) {
 		bodyMap["temperature"] = *req.Temperature
 	}
-	if effort := req.reasoningEffort(); effort != "" {
+	if effort := req.reasoningEffort(); effort != "" && acceptsOpenAIEffort(req.Model) {
 		bodyMap["reasoning_effort"] = effort
 	}
 	return bodyMap, nil
@@ -1520,7 +1520,7 @@ func responsesBodyMap(req ChatRequest) (map[string]any, error) {
 	if len(respTools) > 0 {
 		bodyMap["tools"] = respTools
 	}
-	if effort := req.reasoningEffort(); effort != "" {
+	if effort := req.reasoningEffort(); effort != "" && acceptsOpenAIEffort(req.Model) {
 		bodyMap["reasoning"] = map[string]any{"effort": effort, "summary": "auto"}
 	}
 	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {

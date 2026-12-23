@@ -20,6 +20,7 @@ import (
 	"github.com/king-ly01/lyon-business/internal/logging"
 	"github.com/king-ly01/lyon-business/internal/model"
 	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/skills"
 	"github.com/king-ly01/lyon-business/internal/tools"
 )
 
@@ -172,6 +173,18 @@ func (e *Engine) loadSkill(name string) (string, error) {
 		}
 	}
 
+	if e.Workspace != "" {
+		latest, err := skills.Discover(e.Workspace)
+		if err != nil {
+			return "", err
+		}
+		// New skills are loadable immediately; diagnostics describe the session catalog.
+		for _, s := range latest {
+			if strings.EqualFold(strings.TrimSpace(s.Name), requested) {
+				return s.Format()
+			}
+		}
+	}
 	names := make([]string, 0, len(e.Skills))
 	for _, skill := range e.Skills {
 		if name := strings.TrimSpace(skill.Name); name != "" {

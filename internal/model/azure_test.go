@@ -273,7 +273,10 @@ func TestAzureChatBodyMatchesChatBody(t *testing.T) {
 	if azureResp.Content != "ok" || azureResp.Usage != goldenUsage || azureResp.Native != nil {
 		t.Fatalf("%+v", azureResp)
 	}
-	for _, k := range []string{"stream", "messages", "tools", "reasoning_effort", "temperature"} {
+	if _, sent := azureBody["reasoning_effort"]; sent {
+		t.Fatal("gpt-4o does not accept reasoning_effort")
+	}
+	for _, k := range []string{"stream", "messages", "tools", "temperature"} {
 		if _, has := azureBody[k]; !has {
 			t.Fatalf("azure body lacks %s: %v", k, azureBody)
 		}

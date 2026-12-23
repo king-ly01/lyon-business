@@ -162,7 +162,14 @@ func dockMenu(matches []SlashCommand, sel, width, rows int, lang string, color b
 		} else {
 			name = " " + name + " "
 		}
-		desc := fit(dockText(cmd.Description), width-nameWidth-4)
+		full := dockText(cmd.Description)
+		avail := width - nameWidth - 4
+		desc := strings.TrimSpace(full)
+		if cells(desc) > avail && avail > 0 {
+			desc = strings.TrimSpace(fit(desc, avail-1)) + "…"
+		} else if avail <= 0 {
+			desc = ""
+		}
 		if desc != "" {
 			name += pad + "  " + paint(desc, 1, color)
 		}

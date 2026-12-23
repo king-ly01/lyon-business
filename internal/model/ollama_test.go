@@ -161,14 +161,14 @@ func TestOllamaBodyOptions(t *testing.T) {
 				}
 			}
 			if tc.probe {
-				if err := c.Probe(context.Background(), "qwen:7b"); err != nil {
+				if err := c.Probe(context.Background(), "qwen3:8b"); err != nil {
 					t.Fatal(err)
 				}
-			} else if _, err := c.StreamChat(context.Background(), ChatRequest{Model: "qwen:7b", Messages: ollamaHi(), ReasoningEffort: tc.effort}, nil); err != nil {
+			} else if _, err := c.StreamChat(context.Background(), ChatRequest{Model: "qwen3:8b", Messages: ollamaHi(), ReasoningEffort: tc.effort}, nil); err != nil {
 				t.Fatal(err)
 			}
 			body := m.take()[0].body
-			if body["model"] != "qwen:7b" {
+			if body["model"] != "qwen3:8b" {
 				t.Fatalf("model = %v", body["model"])
 			}
 			for k, want := range tc.want {

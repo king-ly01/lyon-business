@@ -95,7 +95,7 @@ func geminiRoute(c *Client, req ChatRequest) (Route, *identity, error) {
 // geminiEffort is the thinkingConfig for the model family: Gemini 3 takes a
 // level, earlier models a token budget.
 func geminiThinking(model, effort string) map[string]any {
-	if effort == "" {
+	if effort == "" || !DetectCapabilities("gemini", model).SupportsReasoning {
 		return nil
 	}
 	cfg := map[string]any{"includeThoughts": true}

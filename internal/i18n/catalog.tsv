@@ -117,7 +117,7 @@ cmd_diff	查看工作区 git diff 摘要	Show workspace git diff summary
 cmd_cd	切换当前工作目录并重载项目权限	Change workspace directory and reload project permissions
 cd_switched	工作目录已切换至: %s	Workspace switched to: %s
 cmd_tasks	查看或管理后台运行任务	List or manage background tasks
-cmd_mcps	查看 MCP 服务器与工具状态	Inspect MCP servers and tools
+cmd_mcps	查看 MCP 服务器与工具；doctor 检查连通性	Inspect MCP servers and tools; doctor checks connectivity
 cmd_hooks	查看或重载 pre_tool/post_tool 钩子	Inspect or reload pre_tool/post_tool hooks
 cmd_agents	管理自定义 Agent 和并发调度设置	Manage custom agents and scheduling
 cmd_swarm	启动多 Agent 协同任务	Run structured multi-agent swarm task
@@ -148,7 +148,8 @@ session_replay_header	--- 会话历史回放 (%d 条消息) ---	--- Session repl
 session_replay_end	--- 回放结束 ---	--- End of session replay ---	--- 回放結束 ---
 cmd_effort	设置推理强度	Set reasoning effort for the active model	設定推理強度
 cmd_thinking	切换思考显示	Toggle thinking display	切換思考顯示
-cmd_verbose	切换工具调用详情	Toggle tool details	切換工具呼叫詳情
+cmd_verbose	展开或折叠工具调用详情	Expand or collapse tool details	展開或摺疊工具呼叫詳情
+cmd_autosafe	切换到自动安全权限模式	Switch to automatic safe permissions	切換到自動安全權限模式
 tools_expanded	已展开工具调用详情	Tool details expanded	已展開工具呼叫詳情
 tools_collapsed	已折叠工具调用详情	Tool details collapsed	已摺疊工具呼叫詳情
 tools_completed	已完成 %d 项检查	Checks completed: %d	已完成 %d 項檢查

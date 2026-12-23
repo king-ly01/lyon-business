@@ -461,6 +461,10 @@ func (a *app) cmdAgents(arg string) error {
 }
 
 func (a *app) cmdMCPs(arg string) error {
+	if strings.EqualFold(strings.TrimSpace(arg), "doctor") {
+		a.mcpDoctor()
+		return nil
+	}
 	if !strings.EqualFold(strings.TrimSpace(arg), "reload") {
 		statuses := a.mcp.ServerStatuses()
 		fmt.Fprintf(a.stdout, "MCP servers (%d)\n", len(statuses))
@@ -897,4 +901,26 @@ func (a *app) confirmWorkflowShell(node workflow.Node, required bool) (int, erro
 		mode = ui.OnceOnly
 	}
 	return a.term.SelectLocalApproval(context.Background(), "shell", permissions.CapShell, command, a.lang, mode)
+}
+
+func (a *app) mcpDoctor() {
+	statuses := a.mcp.ServerStatuses()
+	fmt.Fprintf(a.stdout, "MCP doctor (%d)\n", len(statuses))
+	for _, s := range statuses {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		result := a.mcp.Diagnose(ctx, s.Name)
+		cancel()
+		fmt.Fprintf(a.stdout, "  %s: transport=%s connected=%t disabled=%t tools=%d", s.Name, result.Transport, result.Connected, result.Disabled, result.ToolCount)
+		switch {
+		case result.Disabled:
+			fmt.Fprint(a.stdout, " — check disabled setting and project trust")
+		case !result.Connected && result.Transport == "stdio":
+			fmt.Fprint(a.stdout, " — check command, PATH, args, environment and stderr")
+		case !result.Connected:
+			fmt.Fprint(a.stdout, " — check endpoint, TLS, authorization and HTTP/SSE response")
+		case result.ToolCount == 0:
+			fmt.Fprint(a.stdout, " — check tools/list and access permissions")
+		}
+		fmt.Fprintln(a.stdout)
+	}
 }

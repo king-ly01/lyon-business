@@ -74,9 +74,10 @@ func ProjectDir(workspace string) string {
 	return config.WorkspacePath(workspace, "skills")
 }
 
-// CompatGlobalDirs lists the global directories Lyon Business reads skills from, in
-// priority order: GlobalDir() followed by the shared .agents, .codex and
-// .claude skill directories under the home directory. Unresolvable entries
+var sharedVendors = [...]string{".lyon", ".agents", ".codex", ".claude"}
+
+// CompatGlobalDirs lists native, plugin and shared skills in priority order.
+// Unresolvable entries
 // (the literal "~" fallback, empty paths) and duplicates are omitted, so the
 // earliest occurrence of a directory wins.
 func CompatGlobalDirs() []string {
@@ -84,7 +85,7 @@ func CompatGlobalDirs() []string {
 	candidates = append(candidates, plugins.InstalledSkillDirs(plugins.PluginsRoot())...)
 	if home, err := os.UserHomeDir(); err == nil {
 		if home = strings.TrimSpace(home); home != "" {
-			for _, vendor := range []string{".agents", ".codex", ".claude"} {
+			for _, vendor := range sharedVendors {
 				candidates = append(candidates, filepath.Join(home, vendor, "skills"))
 			}
 		}
@@ -113,10 +114,10 @@ func Discover(workspace string) ([]Skill, error) {
 	var specs []DirSpec
 	workspace = strings.TrimSpace(workspace)
 	if workspace != "" {
-		specs = append(specs,
-			DirSpec{Dir: ProjectDir(workspace), Scope: ScopeProject},
-			DirSpec{Dir: filepath.Join(workspace, ".agents", "skills"), Scope: ScopeProject},
-		)
+		specs = append(specs, DirSpec{Dir: ProjectDir(workspace), Scope: ScopeProject})
+		for _, vendor := range sharedVendors {
+			specs = append(specs, DirSpec{Dir: filepath.Join(workspace, vendor, "skills"), Scope: ScopeProject})
+		}
 	}
 	for _, dir := range CompatGlobalDirs() {
 		specs = append(specs, DirSpec{Dir: dir, Scope: ScopeGlobal})

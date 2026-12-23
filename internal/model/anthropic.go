@@ -118,7 +118,7 @@ func anthropicMaxTokens(configured *int, budget int) (int, error) {
 // sends no thinking, no cache marker and no tools.
 func encodeAnthropic(c *Client, id *identity, h *history, req ChatRequest) ([]byte, error) {
 	budget := 0
-	if effort := req.reasoningEffort(); effort != "" && req.probeTokens == 0 {
+	if effort := req.reasoningEffort(); effort != "" && req.probeTokens == 0 && DetectCapabilities("anthropic", id.model).SupportsReasoning {
 		budget = thinkingBudget(effort)
 	}
 	maxTokens, err := anthropicMaxTokens(c.opts.MaxTokens, budget)

@@ -10,7 +10,6 @@ import (
 
 	"github.com/king-ly01/lyon-business/internal/agent"
 	"github.com/king-ly01/lyon-business/internal/i18n"
-	"github.com/king-ly01/lyon-business/internal/model"
 	"github.com/king-ly01/lyon-business/internal/permissions"
 	"github.com/king-ly01/lyon-business/internal/sandbox"
 	"github.com/king-ly01/lyon-business/internal/ui"
@@ -110,7 +109,7 @@ func (a *app) dockStatus() (string, string) {
 		ready = "就绪"
 	}
 	left := fmt.Sprintf("%s · %s · %s · %s", modelName, effort, path, mode)
-	if gauge := ctxGauge(a.engine.LastPromptTokens(), model.ModelContextWindow(a.engine.CurrentModel())); gauge != "" {
+	if gauge := ctxGauge(a.engine.LastPromptTokens(), a.engine.ContextWindow()); gauge != "" {
 		left += " · " + gauge
 	}
 	if a.perms.EffectiveSandbox() != sandbox.ModeOff && sandbox.ActiveBackend() == "unavailable" {

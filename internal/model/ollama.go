@@ -110,7 +110,7 @@ func encodeOllama(c *Client, id *identity, h *history, req ChatRequest) ([]byte,
 		}
 		body["tools"] = defs
 	}
-	if effort := req.reasoningEffort(); effort != "" && !probe {
+	if effort := req.reasoningEffort(); effort != "" && !probe && DetectCapabilities("ollama", id.model).SupportsReasoning {
 		body["think"] = true
 	}
 	opts := map[string]any{}

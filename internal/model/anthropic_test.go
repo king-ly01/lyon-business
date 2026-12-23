@@ -103,7 +103,7 @@ func TestAnthropicThinkingAndLimits(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			req := ChatRequest{Model: "claude-3-5-sonnet", Messages: hello, ReasoningEffort: tc.effort, Temperature: tc.temperature}
+			req := ChatRequest{Model: "claude-3-7-sonnet", Messages: hello, ReasoningEffort: tc.effort, Temperature: tc.temperature}
 			if _, err := c.StreamChat(context.Background(), req, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -133,7 +133,7 @@ func TestAnthropicThinkingAndLimits(t *testing.T) {
 			if err := c.Configure(Options{MaxTokens: intp(n)}); err != nil {
 				t.Fatal(err)
 			}
-			_, err := c.StreamChat(context.Background(), ChatRequest{Model: "claude-3-5-sonnet", Messages: hello, ReasoningEffort: "medium"}, nil)
+			_, err := c.StreamChat(context.Background(), ChatRequest{Model: "claude-3-7-sonnet", Messages: hello, ReasoningEffort: "medium"}, nil)
 			if !errors.Is(err, ErrInvalidOptions) || m.count() != 0 {
 				t.Fatalf("max_tokens %d: %v after %d requests", n, err, m.count())
 			}

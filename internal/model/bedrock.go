@@ -78,7 +78,7 @@ func bedrockRoot(c *Client) (endpointRoot, error) {
 }
 
 // bedrockRegion resolves the region one request belongs to: the profile's
-// region, then LYONEX_AWS_REGION / AWS_REGION / AWS_DEFAULT_REGION, then
+// region, then LYON_BUSINESS_AWS_REGION / AWS_REGION / AWS_DEFAULT_REGION, then
 // the exact regional host of the endpoint. A configured region that
 // disagrees with a regional host is refused rather than signed across. A
 // custom host without any region resolves to none, and reports regional as
@@ -232,7 +232,7 @@ func bedrockIsClaude(model string) bool {
 // cache point and no tools.
 func encodeBedrock(c *Client, id *identity, h *history, req ChatRequest) ([]byte, error) {
 	budget := 0
-	if effort := req.reasoningEffort(); effort != "" && bedrockIsClaude(id.model) && req.probeTokens == 0 {
+	if effort := req.reasoningEffort(); effort != "" && bedrockIsClaude(id.model) && DetectCapabilities("bedrock", id.model).SupportsReasoning && req.probeTokens == 0 {
 		budget = thinkingBudget(effort)
 	}
 	maxTokens, err := anthropicMaxTokens(c.opts.MaxTokens, budget)

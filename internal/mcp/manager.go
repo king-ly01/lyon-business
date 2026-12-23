@@ -174,6 +174,43 @@ func (m *Manager) ensureServerStarted(ctx context.Context, name string, reg *too
 	return len(toolList), nil
 }
 
+// Diagnose probes only enabled, trusted servers. Recheck existing sessions too:
+// a cached list of tools is not evidence of a live connection.
+func (m *Manager) Diagnose(ctx context.Context, name string) ServerStatus {
+	m.mu.Lock()
+	s, client := m.statuses[name], m.clients[name]
+	m.mu.Unlock()
+	if s.Disabled {
+		return s
+	}
+	if client == nil {
+		if _, err := m.ensureServerStarted(ctx, name, nil); err != nil {
+			s.Error = err.Error()
+			return s
+		}
+		m.mu.Lock()
+		s, client = m.statuses[name], m.clients[name]
+		m.mu.Unlock()
+	} else {
+		list, err := client.ListTools(ctx)
+		s.Connected = err == nil
+		s.ToolCount = len(list)
+		if err != nil {
+			s.Error = err.Error()
+		}
+	}
+	if client != nil {
+		if h, ok := client.transport.(*httpTransport); ok {
+			h.mu.Lock()
+			if h.sse {
+				s.Transport = "sse"
+			}
+			h.mu.Unlock()
+		}
+	}
+	return s
+}
+
 // RegisterLazyLoader registers a single lightweight load_mcp_tools tool when at least
 // one MCP server is configured, avoiding upfront subprocess spawns and schema bloat.
 func (m *Manager) RegisterLazyLoader(reg *tools.Registry) int {

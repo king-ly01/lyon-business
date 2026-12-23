@@ -514,7 +514,7 @@ func TestReasoningEffortWirePayload(t *testing.T) {
 
 			c := NewClient(srv.URL+"/v1", "", tc.api, "en")
 			resp, err := c.StreamChat(context.Background(), ChatRequest{
-				Model:           "gpt-4o",
+				Model:           "gpt-5",
 				Messages:        []Message{{Role: "user", Content: "ping"}},
 				ReasoningEffort: tc.effort,
 			}, nil)

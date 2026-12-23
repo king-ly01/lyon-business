@@ -984,10 +984,10 @@ func TestBedrockEncodeShapes(t *testing.T) {
 			effortText          string
 			wantMax             json.Number
 		}{
-			{"claude low", bedrockModel, "low", true, `"additionalModelRequestFields":{"thinking":{"budget_tokens":1024,"type":"enabled"}}`, "8192"},
+			{"claude low", "anthropic.claude-3-7-sonnet", "low", true, `"additionalModelRequestFields":{"thinking":{"budget_tokens":1024,"type":"enabled"}}`, "8192"},
 			{"claude off", bedrockModel, "", false, "", "8192"},
 			{"claude none", bedrockModel, "none", false, "", "8192"},
-			{"claude high", "us.anthropic.claude-3-5-sonnet-20240620-v1:0", "high", true, `"budget_tokens":8192`, "12288"},
+			{"claude high", "us.anthropic.claude-3-7-sonnet-20240620-v1:0", "high", true, `"budget_tokens":8192`, "12288"},
 			{"nova never", "amazon.nova-lite-v1:0", "high", false, "", "8192"},
 			{"llama never", "meta.llama3-70b-instruct-v1:0", "medium", false, "", "8192"},
 		} {
@@ -1037,7 +1037,7 @@ func TestBedrockEncodeShapes(t *testing.T) {
 			t.Fatal(err)
 		}
 		before := m.count()
-		if _, err := c.StreamChat(context.Background(), ChatRequest{Model: bedrockModel, Messages: bedrockHi, ReasoningEffort: "high"}, nil); !errors.Is(err, ErrInvalidOptions) || m.count() != before {
+		if _, err := c.StreamChat(context.Background(), ChatRequest{Model: "anthropic.claude-3-7-sonnet", Messages: bedrockHi, ReasoningEffort: "high"}, nil); !errors.Is(err, ErrInvalidOptions) || m.count() != before {
 			t.Fatalf("%v after %d requests", err, m.count()-before)
 		}
 	})

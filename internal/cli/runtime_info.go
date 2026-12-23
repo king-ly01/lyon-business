@@ -101,6 +101,7 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 	model, api := profile.Model, effectiveAPI(profile, profile.Model)
 	vision := cachedVisionStatus(readProbes(probePath(true)), profile, cmp.Or(opts.VisionModel, model))
 	tuning := providerTuning(profile, api, opts)
+	caps := profileCapabilities(profile, model)
 	mode, policy := "unknown", sandbox.Mode("unknown")
 	var rules map[permissions.Capability]permissions.Decision
 	if perms != nil {
@@ -135,6 +136,7 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 			"sandbox_backend": executor, "sandbox_assurance": assurance,
 			"shell_network_policy": shellNetworkPolicy(os.Getenv("LYON_SHELL_NETWORK")),
 			"provider_tuning":      tuning,
+			"capabilities":         caps,
 			"checks":               checks,
 		})
 	} else if opts.Doctor {
@@ -146,6 +148,9 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 		}
 		_, err = fmt.Fprintf(out, "Lyon Business %s\nModel: %q\nProtocol: %s\nVision: %s\nExecutor: %s\nSandbox: %s\nMode: %s\nPermissions: %s\n",
 			Version, model, api, vision, executor, policy, mode, strings.Join(summary, " "))
+		if err == nil {
+			_, err = fmt.Fprintln(out, capabilityLine(caps))
+		}
 		if err == nil {
 			for _, line := range []struct{ key, label string }{{"api_version", "API version"}, {"region", "Region"}, {"auth", "Auth"}} {
 				if v := tuning[line.key]; v != "" {
@@ -162,4 +167,21 @@ func printRuntimeInfo(opts cliOptions, workspace string, perms *permissions.Mana
 		return 1
 	}
 	return 0
+}
+
+func capabilityLine(caps model.Capabilities) string {
+	return fmt.Sprintf("Capabilities: context_window=%d vision=%t parallel_tools=%t reasoning=%t prompt_cache=%t prefer_responses_api=%t", caps.ContextWindow, caps.SupportsVision, caps.SupportsParallelTools, caps.SupportsReasoning, caps.SupportsPromptCache, caps.PreferResponsesAPI)
+}
+
+func profileCapabilities(p config.Profile, id string) model.Capabilities {
+	api := effectiveAPI(p, id)
+	switch p.Provider {
+	case "vllm", "openrouter", "ollama-openai":
+		api = p.Provider
+	}
+	caps := model.DetectCapabilities(api, id)
+	if api == "ollama" && p.NumCtx != nil {
+		caps.ContextWindow = *p.NumCtx
+	}
+	return caps
 }

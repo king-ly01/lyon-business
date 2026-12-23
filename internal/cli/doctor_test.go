@@ -129,7 +129,7 @@ func TestDoctorTextReportOrderedAndActionable(t *testing.T) {
 }
 
 var runtimeInfoTopLevelKeys = []string{
-	"checks", "execution_report", "executor", "mode", "model", "permissions", "protocol", "provider_tuning",
+	"capabilities", "checks", "execution_report", "executor", "mode", "model", "permissions", "protocol", "provider_tuning",
 	"quality", "review_model", "runtime", "sandbox", "sandbox_assurance", "sandbox_backend", "shell_network_policy",
 	"verify", "version", "vision", "vision_model",
 }

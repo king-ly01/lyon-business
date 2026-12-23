@@ -23,6 +23,7 @@ import (
 	"github.com/king-ly01/lyon-business/internal/permissions"
 	"github.com/king-ly01/lyon-business/internal/sandbox"
 	"github.com/king-ly01/lyon-business/internal/sharing"
+	"github.com/king-ly01/lyon-business/internal/skills"
 	"github.com/king-ly01/lyon-business/internal/store"
 	"github.com/king-ly01/lyon-business/internal/tools"
 	"github.com/king-ly01/lyon-business/internal/ui"
@@ -144,7 +145,7 @@ func (a *app) slashCommands() []ui.SlashCommand {
 			Description: desc, TakesArg: cmd.args != noArg, RequiresArg: cmd.args == requiredArg,
 		})
 	}
-	return out
+	return append(out, ui.SlashCommand{Name: "/permissions mode autosafe", Aliases: []string{"autosafe"}, Description: i18n.T(a.lang, "cmd_autosafe")})
 }
 
 func normalizeCommandName(token string) string {
@@ -1056,7 +1057,7 @@ var errModelCredential = errors.New("API key unavailable for this profile and en
 
 // profileSelector is the API selector a profile hands to its client: blank
 // for an automatic selection, so every model change reads the endpoint
-// again; otherwise the pinned label, or the ambient LYONEX_API for a
+// again; otherwise the pinned label, or the ambient LYON_BUSINESS_API for a
 // profile read straight from profiles.json that saves none.
 func profileSelector(p config.Profile) string {
 	if p.AutoAPI {
@@ -1753,7 +1754,7 @@ func (a *app) applyModelWithPersistence(raw string, persistProfile bool) {
 		return
 	}
 	// The profile the switch lands on goes through the same resolver as
-	// startup: the --api flag over the saved api over LYONEX_API, then auto
+	// startup: the --api flag over the saved api over LYON_BUSINESS_API, then auto
 	// against the endpoint and the model being switched to.
 	profile, err := config.ResolveProfileFrom(target, "", newModel, a.opts.API)
 	if err != nil {
@@ -2489,6 +2490,16 @@ func (a *app) cmdTasks(arg string) {
 }
 
 func (a *app) cmdSkills() {
+	if a.workspace != "" {
+		if found, err := skills.Discover(a.workspace); err == nil {
+			a.skills = found
+			if a.engine != nil {
+				a.engine.Skills = found
+			}
+		} else {
+			fmt.Fprintln(a.stdout, err)
+		}
+	}
 	a.printMessage("skills_title")
 	if len(a.skills) == 0 {
 		a.printMessage("no_skills")
@@ -2544,6 +2555,7 @@ func (a *app) cmdStatus() {
 	}
 	fmt.Fprintf(a.stdout, "  Provider: %s\n", provider)
 	fmt.Fprintf(a.stdout, "  Model: %s\n", a.engine.CurrentModel())
+	fmt.Fprintln(a.stdout, "  "+capabilityLine(profileCapabilities(a.profile, a.engine.CurrentModel())))
 	fmt.Fprintf(a.stdout, "  API: %s\n", effectiveAPI(a.profile, a.engine.CurrentModel()))
 	if strings.TrimSpace(a.profile.BaseURL) != "" {
 		fmt.Fprintf(a.stdout, "  Base URL: %s\n", a.profile.BaseURL)
