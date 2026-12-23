@@ -41,22 +41,23 @@ func (t *Terminal) EnterScreen() func() {
 		}
 		t.stateMu.Unlock()
 		leave := "\x1b[r"
-		leave += "\x1b[?1006l\x1b[?1000l"
+		leave += "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 		_ = t.writeString(leave + "\x1b[?1049l")
 	})
 }
 
-// mouseReporting enables SGR mouse reporting so the wheel can scroll the
-// transcript; LYON_MOUSE=0 turns it off for terminals that mishandle it.
+// mouseReporting enables SGR mouse reporting (wheel + drag selection in alternate
+// screen); LYON_MOUSE=0 turns it off for terminals that mishandle it.
 func mouseReporting() bool {
 	return os.Getenv("LYON_MOUSE") != "0"
 }
 
 func mouseSequence(clean bool) string {
-	if mouseReporting() && (!clean || os.Getenv("LYON_MOUSE") == "1") {
-		return "\x1b[?1000h\x1b[?1006h"
+	_ = clean
+	if mouseReporting() {
+		return "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 	}
-	return "\x1b[?1006l\x1b[?1000l"
+	return "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 }
 func (t *Terminal) setMouse(clean bool) { _ = t.writeString(mouseSequence(clean)) }
 func contentRegion(bottom int) string {
@@ -195,6 +196,10 @@ func (d *promptDock) erase(b *strings.Builder, cols, rows int) {
 }
 
 func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel, cols, rows int) error {
+	return d.renderWithHint(buf, cursor, matches, sel, cols, rows, "")
+}
+
+func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashCommand, sel, cols, rows int, transientHint string) error {
 	t := d.t
 	width := max(0, cols-1) // Keep ConPTY out of right-margin autowrap.
 	t.stateMu.Lock()
@@ -217,18 +222,38 @@ func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel,
 		d.inline = NewRenderState(t)
 	}
 	color := t.Color()
-	label, input, col := layoutInputLine(dockLabel, buf, cursor, false, cols)
-	line := paint(label, 4, color) + cleanText(strings.ReplaceAll(input, "\n", ""))
+	maxPromptRows := min(6, max(1, rows-dockRows-2))
 	if compact {
-		return d.inline.RenderWithCursor([]string{line}, 0, col)
+		maxPromptRows = 1
+	}
+	rawLines, cursorRow, col := layoutWrappedInput(dockLabel, buf, cursor, false, cols, maxPromptRows)
+	inputLines := make([]string, len(rawLines))
+	for i, rl := range rawLines {
+		if i == 0 && strings.HasPrefix(rl, dockLabel) {
+			inputLines[i] = paint(dockLabel, 4, color) + cleanText(strings.TrimPrefix(rl, dockLabel))
+		} else {
+			inputLines[i] = cleanText(rl)
+		}
+	}
+	if compact {
+		return d.inline.RenderWithCursor(inputLines, cursorRow, col)
 	}
 	menu, status := dockMenu(matches, sel, width, rows, d.lang, color)
 	if len(menu) == 0 {
-		status = dockStatus(left, ready, width, color)
+		if transientHint != "" {
+			status = dockStatus(transientHint, "", width, color)
+		} else {
+			status = dockStatus(left, ready, width, color)
+		}
 	}
-	lines := append(menu, paint(strings.Repeat("─", width), 0, color), line, status)
+	lines := make([]string, 0, len(menu)+len(inputLines)+2)
+	lines = append(lines, menu...)
+	lines = append(lines, paint(strings.Repeat("─", width), 0, color))
+	promptStartIdx := len(lines)
+	lines = append(lines, inputLines...)
+	lines = append(lines, status)
 	if screenRows == 0 {
-		return d.inline.RenderWithCursor(lines, len(lines)-2, col)
+		return d.inline.RenderWithCursor(lines, promptStartIdx+cursorRow, col)
 	}
 
 	t.stateMu.Lock()
@@ -261,7 +286,8 @@ func (d *promptDock) render(buf []rune, cursor int, matches []SlashCommand, sel,
 			fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K%s", rows-len(lines)+1+i, line)
 		}
 	}
-	fmt.Fprintf(&b, "\x1b[%d;%dH", rows-1, col+1)
+	cursorScreenRow := rows - len(lines) + 1 + promptStartIdx + cursorRow
+	fmt.Fprintf(&b, "\x1b[%d;%dH", cursorScreenRow, col+1)
 	d.cols, d.rows, d.lines = cols, rows, lines
 	return t.writeString(b.String())
 }

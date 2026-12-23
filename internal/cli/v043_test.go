@@ -441,6 +441,7 @@ func TestV043NewSlashCommands(t *testing.T) {
 			t.Fatalf("chat calls = %d, want 5", len(bodies))
 		}
 		// Turn 4 (call index 3): after /add-dir and /boost on.
+		// On non-Responses Chat models, /boost preserves current reasoning_effort to protect Prompt Cache.
 		turn4Msgs, _ := bodies[3]["messages"].([]any)
 		turn4JSON, _ := json.Marshal(turn4Msgs)
 		if strings.Contains(string(turn4JSON), "quick side question") || strings.Contains(string(turn4JSON), "side answer from btw") {
@@ -449,8 +450,8 @@ func TestV043NewSlashCommands(t *testing.T) {
 		if !strings.Contains(string(turn4JSON), "@docs: "+extraDir) {
 			t.Fatalf("extra dir @docs missing from system prompt: %s", turn4JSON)
 		}
-		if bodies[3]["reasoning_effort"] != "high" {
-			t.Fatalf("boost did not raise reasoning_effort to high: %v", bodies[3]["reasoning_effort"])
+		if bodies[3]["reasoning_effort"] != "low" {
+			t.Fatalf("boost on Chat model should preserve effort=low for Prompt Cache, got %v", bodies[3]["reasoning_effort"])
 		}
 		// Turn 5 (call index 4): /review after /boost off (restored to low) and git diff included.
 		if bodies[4]["reasoning_effort"] != "low" {
@@ -490,15 +491,19 @@ func TestV043NewSlashCommands(t *testing.T) {
 			agents:    []agents.AgentDef{{Name: "alpha", Description: "d"}},
 		}
 
+		// Default /boost preserves effort="low" on non-Responses models while raising MaxStepOverride.
 		if err := a.cmdBoost(""); err != nil {
 			t.Fatal(err)
 		}
-		if eng.CurrentReasoningEffort() != "high" || eng.MaxStepOverride != agent.MaxSteps {
-			t.Fatalf("boost on: effort=%q maxSteps=%d", eng.CurrentReasoningEffort(), eng.MaxStepOverride)
+		if eng.CurrentReasoningEffort() != "low" || eng.MaxStepOverride != agent.MaxSteps {
+			t.Fatalf("cache-safe boost on: effort=%q maxSteps=%d", eng.CurrentReasoningEffort(), eng.MaxStepOverride)
 		}
-		// Second /boost on must not overwrite saved preBoostEffort/preBoostMaxSteps.
-		if err := a.cmdBoost("on"); err != nil {
+		// Explicit --effort high overrides effort and warns about Prompt Cache; second /boost on must not overwrite saved preBoostEffort/preBoostMaxSteps.
+		if err := a.cmdBoost("on --effort high"); err != nil {
 			t.Fatal(err)
+		}
+		if eng.CurrentReasoningEffort() != "high" || eng.MaxStepOverride != agent.MaxSteps {
+			t.Fatalf("explicit boost --effort high: effort=%q maxSteps=%d", eng.CurrentReasoningEffort(), eng.MaxStepOverride)
 		}
 		if err := a.cmdBoost("off"); err != nil {
 			t.Fatal(err)

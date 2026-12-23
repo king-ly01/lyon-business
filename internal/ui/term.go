@@ -53,6 +53,9 @@ const (
 	KeyPageDown
 	KeyScrollUp
 	KeyScrollDown
+	KeyMouseDown
+	KeyMouseDrag
+	KeyMouseUp
 	KeyPaste
 )
 
@@ -62,6 +65,8 @@ type KeyEvent struct {
 	Kind KeyKind
 	Rune rune
 	Text string
+	Col  int
+	Row  int
 }
 
 type readChunk struct {
@@ -448,20 +453,51 @@ func (d *keyDecoder) readBracketedPaste() string {
 	return text.String()
 }
 
+func parsePositiveInt(s string) (int, error) {
+	if s == "" {
+		return 0, io.ErrUnexpectedEOF
+	}
+	v := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, io.ErrUnexpectedEOF
+		}
+		v = v*10 + int(c-'0')
+	}
+	return v, nil
+}
+
 func csiKeyEvent(params string, final byte) KeyEvent {
 	if len(params) > 0 && params[0] == '<' {
-		// SGR mouse (\x1b[<button;col;row M/m): only the wheel is a key.
-		button := params[1:]
-		if i := strings.IndexByte(button, ';'); i >= 0 {
-			button = button[:i]
+		// SGR mouse (\x1b[<button;col;row M/m): support wheel + left-button drag selection.
+		parts := strings.Split(params[1:], ";")
+		button := ""
+		if len(parts) >= 1 {
+			button = parts[0]
+		}
+		col, row := 0, 0
+		if len(parts) >= 3 {
+			if c, err := parsePositiveInt(parts[1]); err == nil && c > 0 {
+				col = c - 1
+			}
+			if r, err := parsePositiveInt(parts[2]); err == nil && r > 0 {
+				row = r - 1
+			}
 		}
 		if final == 'M' {
 			switch button {
 			case "64":
-				return KeyEvent{Kind: KeyScrollUp}
+				return KeyEvent{Kind: KeyScrollUp, Col: col, Row: row}
 			case "65":
-				return KeyEvent{Kind: KeyScrollDown}
+				return KeyEvent{Kind: KeyScrollDown, Col: col, Row: row}
+			case "0":
+				return KeyEvent{Kind: KeyMouseDown, Col: col, Row: row}
+			case "32":
+				return KeyEvent{Kind: KeyMouseDrag, Col: col, Row: row}
 			}
+		} else if final == 'm' && button == "0" {
+			return KeyEvent{Kind: KeyMouseUp, Col: col, Row: row}
 		}
 		return KeyEvent{Kind: KeyUnknown}
 	}

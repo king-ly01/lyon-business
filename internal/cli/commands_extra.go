@@ -758,14 +758,57 @@ func (a *app) cmdAddDir(arg string) error {
 	return nil
 }
 
+func parseBoostArgs(arg string) (action string, explicitEffort string, err error) {
+	fields := strings.Fields(strings.TrimSpace(arg))
+	for i := 0; i < len(fields); i++ {
+		f := fields[i]
+		lower := strings.ToLower(f)
+		switch {
+		case lower == "--effort":
+			if i+1 >= len(fields) {
+				return "", "", errors.New("missing value for --effort")
+			}
+			i++
+			explicitEffort = strings.ToLower(strings.TrimSpace(fields[i]))
+		case strings.HasPrefix(lower, "--effort="):
+			explicitEffort = strings.ToLower(strings.TrimSpace(f[len("--effort="):]))
+		case action == "":
+			action = lower
+		default:
+			return "", "", fmt.Errorf("unexpected argument: %s", f)
+		}
+	}
+	if explicitEffort != "" {
+		switch explicitEffort {
+		case "none", "off", "low", "medium", "high", "xhigh", "max":
+		default:
+			return "", "", fmt.Errorf("invalid effort: %s", explicitEffort)
+		}
+	}
+	return action, explicitEffort, nil
+}
+
 func (a *app) cmdBoost(arg string) error {
 	if a.engine == nil {
 		return errors.New("engine unavailable")
 	}
+	action, explicitEffort, parseErr := parseBoostArgs(arg)
+	if parseErr != nil {
+		cur := "off"
+		if a.boostActive {
+			cur = "on"
+		}
+		fmt.Fprintf(a.stdout, "Usage: /boost [on|off] [--effort none|low|medium|high|max] (current: %s)\n", cur)
+		return nil
+	}
 	var target bool
-	switch strings.ToLower(strings.TrimSpace(arg)) {
+	switch action {
 	case "", "toggle":
-		target = !a.boostActive
+		if explicitEffort != "" {
+			target = true
+		} else {
+			target = !a.boostActive
+		}
 	case "on", "true", "yes", "enable", "1":
 		target = true
 	case "off", "false", "no", "disable", "0":
@@ -775,7 +818,7 @@ func (a *app) cmdBoost(arg string) error {
 		if a.boostActive {
 			cur = "on"
 		}
-		fmt.Fprintf(a.stdout, "Usage: /boost [on|off] (current: %s)\n", cur)
+		fmt.Fprintf(a.stdout, "Usage: /boost [on|off] [--effort none|low|medium|high|max] (current: %s)\n", cur)
 		return nil
 	}
 
@@ -786,41 +829,65 @@ func (a *app) cmdBoost(arg string) error {
 			a.boostActive = true
 		}
 		cur := strings.ToLower(strings.TrimSpace(a.engine.CurrentReasoningEffort()))
-		targetEffort := "high"
-		if cur == "high" || cur == "xhigh" || cur == "max" {
-			targetEffort = a.engine.CurrentReasoningEffort()
+		cacheSafe := false
+		if client := a.engine.CurrentClient(); client != nil {
+			cacheSafe = client.SupportsCacheSafeEffort(a.engine.CurrentModel())
 		}
-		if a.isAttachedClient() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := a.shareClient.SetEffort(ctx, targetEffort)
-			cancel()
-			if err != nil {
-				return err
+		targetEffort := a.engine.CurrentReasoningEffort()
+		effortChanged := false
+		if explicitEffort != "" {
+			targetEffort = explicitEffort
+			effortChanged = strings.ToLower(strings.TrimSpace(targetEffort)) != cur
+		} else if cacheSafe {
+			if cur != "high" && cur != "xhigh" && cur != "max" {
+				targetEffort = "high"
+				effortChanged = true
 			}
 		}
-		a.engine.SetReasoningEffort(targetEffort)
+		if effortChanged {
+			if a.isAttachedClient() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				err := a.shareClient.SetEffort(ctx, targetEffort)
+				cancel()
+				if err != nil {
+					return err
+				}
+			}
+			a.engine.SetReasoningEffort(targetEffort)
+		}
 		if a.engine.MaxStepOverride < agent.MaxSteps {
 			a.engine.MaxStepOverride = agent.MaxSteps
 		}
 		fmt.Fprintln(a.stdout, i18n.T(a.lang, "boost_enabled"))
+		if explicitEffort != "" && effortChanged && !cacheSafe {
+			fmt.Fprintf(a.stdout, "⚠ 当前模型切换推理强度可能破坏 Prompt Cache 并增加计费，已按显式参数使用 --effort %s。\n", targetEffort)
+		} else if explicitEffort == "" && !cacheSafe {
+			effLabel := cur
+			if effLabel == "" {
+				effLabel = "none"
+			}
+			fmt.Fprintf(a.stdout, "· 为保护 Prompt Cache，本次 /boost 保留当前推理强度（%s）；如需强制提升请用 /boost on --effort high。\n", effLabel)
+		}
 		return nil
 	}
 
 	if a.boostActive {
 		restoreEffort := a.preBoostEffort
-		if a.isAttachedClient() {
-			eff := restoreEffort
-			if strings.TrimSpace(eff) == "" {
-				eff = "none"
+		if restoreEffort != a.engine.CurrentReasoningEffort() {
+			if a.isAttachedClient() {
+				eff := restoreEffort
+				if strings.TrimSpace(eff) == "" {
+					eff = "none"
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				err := a.shareClient.SetEffort(ctx, eff)
+				cancel()
+				if err != nil {
+					return err
+				}
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			err := a.shareClient.SetEffort(ctx, eff)
-			cancel()
-			if err != nil {
-				return err
-			}
+			a.engine.SetReasoningEffort(restoreEffort)
 		}
-		a.engine.SetReasoningEffort(restoreEffort)
 		a.engine.MaxStepOverride = a.preBoostMaxSteps
 		a.boostActive = false
 	}

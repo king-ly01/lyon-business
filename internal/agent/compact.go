@@ -590,6 +590,7 @@ func (e *Engine) summarizeWithModel(ctx context.Context, older []model.Message) 
 		return ""
 	}
 	e.AddUsage(resp.Usage)
+	e.SetLastPromptTokens(resp.Usage.CompletionTokens)
 	return strings.TrimSpace(resp.Content)
 }
 

@@ -228,12 +228,13 @@ type Engine struct {
 	opMu sync.Mutex
 
 	// modelMu guards live changes to Client, Model and ReasoningEffort.
-	modelMu       sync.RWMutex
-	extraDirsMu   sync.RWMutex
-	usageMu       sync.Mutex
-	schedulerOnce sync.Once
-	Scheduler     *Scheduler
-	gitRunner     func(ctx context.Context, dir string, args ...string) (string, error)
+	modelMu          sync.RWMutex
+	extraDirsMu      sync.RWMutex
+	usageMu          sync.Mutex
+	lastPromptTokens int
+	schedulerOnce    sync.Once
+	Scheduler        *Scheduler
+	gitRunner        func(ctx context.Context, dir string, args ...string) (string, error)
 }
 
 var ErrReadOnlySession = errors.New("attached terminal cannot modify shared session history")
@@ -771,7 +772,8 @@ func isImagePart(cp model.ContentPart) bool {
 	return cp.Type == "image_url" || cp.ImageURL != nil
 }
 
-// AddUsage accumulates token usage in a concurrency-safe manner.
+// AddUsage accumulates token usage in a concurrency-safe manner and records
+// the latest request's actual prompt token occupancy for context-window gauges.
 func (e *Engine) AddUsage(u model.Usage) {
 	e.usageMu.Lock()
 	defer e.usageMu.Unlock()
@@ -780,6 +782,27 @@ func (e *Engine) AddUsage(u model.Usage) {
 	e.TotalUsage.ReasoningTokens += u.ReasoningTokens
 	e.TotalUsage.CompletionTokens += u.CompletionTokens
 	e.TotalUsage.TotalTokens += u.TotalTokens
+	if u.PromptTokens > 0 {
+		e.lastPromptTokens = u.PromptTokens
+	}
+}
+
+// LastPromptTokens returns the latest request's actual prompt token occupancy
+// (current context window usage, not cumulative across turns).
+func (e *Engine) LastPromptTokens() int {
+	e.usageMu.Lock()
+	defer e.usageMu.Unlock()
+	return e.lastPromptTokens
+}
+
+// SetLastPromptTokens updates the tracked current context occupancy (e.g. after compaction).
+func (e *Engine) SetLastPromptTokens(tokens int) {
+	e.usageMu.Lock()
+	defer e.usageMu.Unlock()
+	if tokens < 0 {
+		tokens = 0
+	}
+	e.lastPromptTokens = tokens
 }
 
 // SnapshotUsage returns a concurrency-safe copy of the accumulated token usage.

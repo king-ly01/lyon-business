@@ -10,6 +10,7 @@ import (
 
 	"github.com/king-ly01/lyon-business/internal/agent"
 	"github.com/king-ly01/lyon-business/internal/i18n"
+	"github.com/king-ly01/lyon-business/internal/model"
 	"github.com/king-ly01/lyon-business/internal/permissions"
 	"github.com/king-ly01/lyon-business/internal/sandbox"
 	"github.com/king-ly01/lyon-business/internal/ui"
@@ -89,8 +90,29 @@ func (o cliOptions) displayMode(p *permissions.Manager) string {
 	return string(mode)
 }
 
+func formatTokensShort(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000.0)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000.0)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
+}
+
+func ctxGauge(contextTokens, contextWindow int) string {
+	if contextTokens <= 0 || contextWindow <= 0 {
+		return ""
+	}
+	pct := min(100, contextTokens*100/contextWindow)
+	filled := min(8, (pct*8+50)/100)
+	bar := strings.Repeat("█", filled) + strings.Repeat("░", 8-filled)
+	return fmt.Sprintf("ctx %s %d%% (%s/%s)", bar, pct, formatTokensShort(contextTokens), formatTokensShort(contextWindow))
+}
+
 func (a *app) dockStatus() (string, string) {
-	model := dockText(a.engine.CurrentModel())
+	modelName := dockText(a.engine.CurrentModel())
 	mode := dockText(a.opts.displayMode(a.perms))
 	effort := dockText(a.engine.CurrentReasoningEffort())
 	if effort == "" {
@@ -112,5 +134,9 @@ func (a *app) dockStatus() (string, string) {
 	if strings.HasPrefix(i18n.NormalizeLang(a.lang), "zh") {
 		ready = "就绪"
 	}
-	return fmt.Sprintf("%s · %s · %s · %s  │  sandbox: %s", model, mode, effort, path, sb), ready
+	left := fmt.Sprintf("%s · %s · %s · %s", modelName, mode, effort, path)
+	if gauge := ctxGauge(a.engine.LastPromptTokens(), model.ModelContextWindow(a.engine.CurrentModel())); gauge != "" {
+		left += "  │  " + gauge
+	}
+	return left + fmt.Sprintf("  │  sandbox: %s", sb), ready
 }

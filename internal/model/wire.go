@@ -117,12 +117,54 @@ func openAIFamily(modelID string) API {
 
 func isOpenAIResponsesFamily(modelID string) bool {
 	id := strings.ToLower(modelID)
-	for _, family := range []string{"gpt-5", "gpt-6", "o3", "o4", "codex"} {
+	for _, family := range []string{"gpt-5", "gpt-6", "astra", "o3", "o4", "codex"} {
 		if strings.Contains(id, family) {
 			return true
 		}
 	}
 	return false
+}
+
+// ModelContextWindow returns the real token context window capacity for a model
+// identifier, avoiding distorted byte-budget heuristics in UI context meters.
+func ModelContextWindow(name string) int {
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch {
+	case strings.Contains(n, "gemini-3"),
+		strings.Contains(n, "gemini-2.5"),
+		strings.Contains(n, "gemini-2.0"),
+		strings.Contains(n, "gemini-1.5"),
+		strings.Contains(n, "gpt-4.1"),
+		strings.Contains(n, "qwen3-coder"):
+		return 1_000_000
+	case strings.Contains(n, "gpt-6"),
+		strings.Contains(n, "astra"),
+		strings.Contains(n, "gpt-5"):
+		return 400_000
+	case strings.Contains(n, "claude-"),
+		strings.Contains(n, "o3"),
+		strings.Contains(n, "o4-"),
+		strings.Contains(n, "o1"),
+		strings.Contains(n, "glm-5"),
+		strings.Contains(n, "kimi-k2"):
+		return 200_000
+	default:
+		return 128_000
+	}
+}
+
+// SupportsCacheSafeEffort reports whether changing reasoning effort for modelID
+// on this client preserves server-side prompt caching (OpenAI / Azure Responses
+// routes that send a stable prompt_cache_key).
+func (c *Client) SupportsCacheSafeEffort(modelID string) bool {
+	if c == nil {
+		return isOpenAIResponsesFamily(modelID)
+	}
+	api, err := ResolveAPI(string(c.API), c.BaseURL, modelID)
+	if err != nil {
+		return false
+	}
+	return api == APIResponses || api == APIAzureResponses
 }
 
 // detectAPI reads the protocol off an endpoint by parsed host labels and path

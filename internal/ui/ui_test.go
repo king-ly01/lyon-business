@@ -41,7 +41,7 @@ func assertNoForbiddenSeqs(t *testing.T, out string) {
 
 func TestRenderBanner(t *testing.T) {
 	info := BannerInfo{
-		Version:    "0.16.2",
+		Version:    "0.17.0",
 		Provider:   "demo-provider",
 		Model:      "demo-model",
 		API:        "chat",
@@ -58,7 +58,7 @@ func TestRenderBanner(t *testing.T) {
 		t.Fatalf("plain banner must not contain ANSI escapes: %q", plain)
 	}
 	for _, want := range []string{
-		"Lyon Business 0.16.2 · Go",
+		"Lyon Business 0.17.0 · Go",
 		"╱╱",
 		"demo-provider",
 		"demo-model",
@@ -80,7 +80,7 @@ func TestRenderBanner(t *testing.T) {
 	if !strings.Contains(colored, "\x1b[") {
 		t.Fatalf("colored banner should contain ANSI color codes")
 	}
-	for _, want := range []string{"Lyon Business 0.16.2 · Go", "EDGE", "╱", "/workspace/sample"} {
+	for _, want := range []string{"Lyon Business 0.17.0 · Go", "EDGE", "╱", "/workspace/sample"} {
 		if !strings.Contains(colored, want) {
 			t.Errorf("colored banner missing %q:\n%s", want, colored)
 		}
@@ -89,7 +89,7 @@ func TestRenderBanner(t *testing.T) {
 
 	configured := BannerInfo{Lang: "en", Configured: true}
 	out := RenderBanner(configured, false)
-	if !strings.Contains(out, "Lyon Business 0.16.2 · Go") {
+	if !strings.Contains(out, "Lyon Business 0.17.0 · Go") {
 		t.Errorf("default version missing: %s", out)
 	}
 	if strings.Contains(out, "No model configured yet") {
@@ -241,12 +241,12 @@ func TestReadPromptSlashMenuAndEditing(t *testing.T) {
 		}
 	})
 
-	t.Run("ctrl-c cancels", func(t *testing.T) {
+	t.Run("ctrl-c clears non-empty draft and double ctrl-c exits when empty", func(t *testing.T) {
 		var out bytes.Buffer
-		term := NewTestTerminal(bytes.NewBufferString("/\x03"), &out, 80, 24, false)
+		term := NewTestTerminal(bytes.NewBufferString("/\x03\x03\x03"), &out, 80, 24, false)
 		_, canceled, eof, err := term.ReadPrompt("❯ ", cmds, nil, "en")
-		if err != nil || eof || !canceled {
-			t.Fatalf("want canceled, got canceled=%v eof=%v err=%v", canceled, eof, err)
+		if err != nil || !canceled || !eof {
+			t.Fatalf("want canceled+eof on double empty ctrl-c, got canceled=%v eof=%v err=%v", canceled, eof, err)
 		}
 	})
 
@@ -992,10 +992,21 @@ func TestColoredCancelCleanup(t *testing.T) {
 			assertColoredCleanup(t, out.String(), "")
 
 			cmds := []SlashCommand{{Name: "mode"}, {Name: "models"}}
-			line, cancel, eof, err := terminal("/m\x1b[B"+clearInput).ReadPrompt("> ", cmds, nil, "en")
-			wantEOF := name == "CtrlD" || name == "EOF"
-			if err != nil || line != "" || eof != wantEOF || cancel == wantEOF || !strings.Contains(out.String(), "\x1b[7m› /models") {
-				t.Fatalf("ReadPrompt: %q %v %v %v", line, cancel, eof, err)
+			promptKey := key
+			switch name {
+			case "CtrlC":
+				// 1st Ctrl+C clears "/m", 2nd warns, 3rd exits cleanly.
+				promptKey = "\x03\x03\x03"
+			case "Esc":
+				// 1st Esc closes menu, 2nd clears "/m", then Ctrl+D exits cleanly.
+				promptKey = "\x1b\x1b\x04"
+			}
+			out.Reset()
+			promptTerm := NewTestTerminal(strings.NewReader("/m\x1b[B"+clearInput+promptKey), &out, 80, 24, true)
+			line, cancel, eof, err := promptTerm.ReadPrompt("> ", cmds, nil, "en")
+			wantEOF := true
+			if err != nil || line != "" || eof != wantEOF || !strings.Contains(out.String(), "\x1b[7m› /models") {
+				t.Fatalf("ReadPrompt(%s): %q %v %v %v", name, line, cancel, eof, err)
 			}
 			assertColoredCleanup(t, out.String(), "")
 		})
@@ -1044,16 +1055,11 @@ func TestColoredCancelCleanup(t *testing.T) {
 	t.Run("next prompt stays clean after cancel", func(t *testing.T) {
 		var out bytes.Buffer
 		cmds := []SlashCommand{{Name: "mode"}, {Name: "models"}}
+		// 1st Ctrl+C clears "/m" in place without exiting, then "ok\r" submits cleanly.
 		term := NewTestTerminal(strings.NewReader("/m\x1b[B\x03ok\r"), &out, 80, 24, true)
 		line, canceled, eof, err := term.ReadPrompt("> ", cmds, nil, "en")
-		if err != nil || !canceled || eof || line != "" {
-			t.Fatalf("first prompt = %q %v %v %v", line, canceled, eof, err)
-		}
-		assertColoredCleanup(t, out.String(), "")
-		out.Reset()
-		line, canceled, eof, err = term.ReadPrompt("> ", cmds, nil, "en")
 		if err != nil || canceled || eof || line != "ok" {
-			t.Fatalf("second prompt = %q %v %v %v", line, canceled, eof, err)
+			t.Fatalf("prompt after ctrl-c clear = %q %v %v %v", line, canceled, eof, err)
 		}
 		assertColoredCleanup(t, out.String(), "▎ You   ok\n")
 	})

@@ -22,6 +22,11 @@ var (
 
 var thinkingFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
+type pendingTool struct {
+	started time.Time
+	args    string
+}
+
 type StreamPrinter struct {
 	mu              sync.Mutex
 	term            *Terminal
@@ -35,7 +40,8 @@ type StreamPrinter struct {
 	lastIndicatorAt time.Time
 	indicatorOn     bool
 	atLineStart     bool
-	tools           map[string][]time.Time
+	tools           map[string][]pendingTool
+	activeTools     int
 	started         time.Time
 	md              markdown
 	density         string
@@ -48,13 +54,20 @@ func NewStreamPrinter(term *Terminal, lang string, showThinking bool) *StreamPri
 	if term != nil {
 		d, _ = term.Display()
 	}
-	return &StreamPrinter{started: time.Now(), tools: make(map[string][]time.Time), density: d,
+	return &StreamPrinter{started: time.Now(), tools: make(map[string][]pendingTool), density: d,
 		term:         term,
 		md:           markdown{clean: term != nil && term.CopyMode()},
 		lang:         lang,
 		showThinking: showThinking,
 		atLineStart:  true,
 	}
+}
+
+// ActiveTools reports how many parallel tool invocations are still in flight.
+func (sp *StreamPrinter) ActiveTools() int {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.activeTools
 }
 
 // Headless diagnostics go exclusively to stderr, outside the plain answer stream.
@@ -277,9 +290,25 @@ func (sp *StreamPrinter) Flush() {
 	defer sp.mu.Unlock()
 	sp.renderLocked("", true)
 }
+func (sp *StreamPrinter) flushPendingToolsLocked() {
+	if sp.density != "rich" || len(sp.tools) == 0 {
+		sp.tools = make(map[string][]pendingTool)
+		sp.activeTools = 0
+		return
+	}
+	for name, q := range sp.tools {
+		for _, p := range q {
+			sp.writeLocked(sp.colorLocked("94", fit("┌─ "+name+"  "+collapseWhitespace(cleanText(p.args)), sp.maxCols())) + "\n")
+		}
+	}
+	sp.tools = make(map[string][]pendingTool)
+	sp.activeTools = 0
+}
+
 func (sp *StreamPrinter) Finish(background int) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	sp.flushPendingToolsLocked()
 	sp.renderLocked("", true)
 	if sp.density == "plain" || sp.term == nil {
 		return
@@ -325,10 +354,8 @@ func (sp *StreamPrinter) OnToolStart(name, args string) {
 	if sp.density == "diagnostic" {
 		sp.writeLocked(i18n.T(sp.lang, "tool_running", name) + "\n")
 	}
-	sp.tools[name] = append(sp.tools[name], time.Now())
-	if sp.density == "rich" {
-		sp.writeLocked(sp.colorLocked("94", fit("┌─ "+name+"  "+collapseWhitespace(cleanText(args)), sp.maxCols())) + "\n")
-	}
+	sp.tools[name] = append(sp.tools[name], pendingTool{started: time.Now(), args: args})
+	sp.activeTools++
 }
 
 func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
@@ -336,10 +363,23 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 	defer sp.mu.Unlock()
 	sp.ensureLineStartLocked()
 	elapsed := ""
-	// The engine publishes each parallel batch in call order, including repeated names.
+	var matched *pendingTool
+	// Pair each tool start header with its matching end footer so parallel
+	// tool batches never interleave (头1/尾1, 头2/尾2 instead of 头1/头2/尾1/尾2).
 	if q := sp.tools[name]; len(q) > 0 {
-		elapsed = fmt.Sprintf(" · %dms", time.Since(q[0]).Milliseconds())
+		p := q[0]
+		matched = &p
+		elapsed = fmt.Sprintf(" · %dms", time.Since(p.started).Milliseconds())
 		sp.tools[name] = q[1:]
+		if len(sp.tools[name]) == 0 {
+			delete(sp.tools, name)
+		}
+		if sp.activeTools > 0 {
+			sp.activeTools--
+		}
+	}
+	if sp.density == "rich" && matched != nil {
+		sp.writeLocked(sp.colorLocked("94", fit("┌─ "+name+"  "+collapseWhitespace(cleanText(matched.args)), sp.maxCols())) + "\n")
 	}
 	if err != nil {
 		message := name + elapsed + ": " + err.Error()

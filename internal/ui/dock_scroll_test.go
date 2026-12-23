@@ -92,11 +92,17 @@ func TestSGRWheelDecodesToScrollKeys(t *testing.T) {
 	if got := csiKeyEvent("<65;10;5", 'M').Kind; got != KeyScrollDown {
 		t.Fatalf("wheel down: got %v", got)
 	}
-	if got := csiKeyEvent("<0;10;5", 'M').Kind; got != KeyUnknown {
-		t.Fatalf("click must not be a key, got %v", got)
+	if got := csiKeyEvent("<0;10;5", 'M'); got.Kind != KeyMouseDown || got.Col != 9 || got.Row != 4 {
+		t.Fatalf("left click must decode to KeyMouseDown(9,4), got %+v", got)
+	}
+	if got := csiKeyEvent("<32;12;6", 'M'); got.Kind != KeyMouseDrag || got.Col != 11 || got.Row != 5 {
+		t.Fatalf("left drag must decode to KeyMouseDrag(11,5), got %+v", got)
+	}
+	if got := csiKeyEvent("<0;12;6", 'm'); got.Kind != KeyMouseUp || got.Col != 11 || got.Row != 5 {
+		t.Fatalf("left release must decode to KeyMouseUp(11,5), got %+v", got)
 	}
 	if got := csiKeyEvent("<64;10;5", 'm').Kind; got != KeyUnknown {
-		t.Fatalf("release must not be a key, got %v", got)
+		t.Fatalf("wheel release must not be a key, got %v", got)
 	}
 }
 

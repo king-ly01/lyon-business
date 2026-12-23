@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"sort"
@@ -196,6 +197,98 @@ func applyLineEdit(buf []rune, cursor int, ke KeyEvent) (newBuf []rune, newCurso
 	return buf, cursor, false, false
 }
 
+// layoutWrappedInput soft-wraps buf across multiple display rows instead of
+// scrolling horizontally on a single line. Row 0 begins with label; continuation
+// rows indent by the same display width.
+func layoutWrappedInput(label string, buf []rune, cursor int, secret bool, cols, maxRows int) ([]string, int, int) {
+	maxLine := max(1, cols-1)
+	labelW := DisplayWidth(label)
+	if labelW > maxLine {
+		label = truncateWidth(label, maxLine)
+		labelW = DisplayWidth(label)
+	}
+	if maxLine > 4 && labelW > maxLine-4 {
+		label = truncateWidth(label, maxLine-4)
+		labelW = DisplayWidth(label)
+	}
+	avail := max(1, maxLine-labelW)
+	if maxRows < 1 {
+		maxRows = 1
+	}
+
+	cursor = max(0, min(cursor, len(buf)))
+	type rowBuf struct {
+		text strings.Builder
+		w    int
+	}
+	rows := []*rowBuf{{}}
+	curRow := 0
+	curCol := labelW
+	placed := false
+
+	for i, r := range buf {
+		if i == cursor {
+			curRow = len(rows) - 1
+			curCol = min(maxLine, labelW+rows[curRow].w)
+			placed = true
+		}
+		if r == '\n' && !secret {
+			rows = append(rows, &rowBuf{})
+			continue
+		}
+		var chunk string
+		if secret {
+			chunk = "*"
+		} else if r == '\t' {
+			chunk = "    "
+		} else {
+			chunk = string(r)
+		}
+		for _, dr := range chunk {
+			rw := RuneWidth(dr)
+			last := rows[len(rows)-1]
+			if last.w > 0 && last.w+rw > avail {
+				rows = append(rows, &rowBuf{})
+				last = rows[len(rows)-1]
+			}
+			last.text.WriteRune(dr)
+			last.w += rw
+		}
+	}
+	if !placed {
+		curRow = len(rows) - 1
+		curCol = min(maxLine, labelW+rows[curRow].w)
+	}
+
+	total := len(rows)
+	winStart, winEnd := 0, total
+	if total > maxRows {
+		winStart = min(total-maxRows, max(0, curRow+1-maxRows))
+		winEnd = winStart + maxRows
+	}
+	curRow -= winStart
+
+	indent := strings.Repeat(" ", labelW)
+	out := make([]string, 0, winEnd-winStart)
+	for idx := winStart; idx < winEnd; idx++ {
+		if idx == 0 {
+			out = append(out, label+rows[idx].text.String())
+		} else {
+			out = append(out, indent+rows[idx].text.String())
+		}
+	}
+	return out, curRow, curCol
+}
+
+func (t *Terminal) buildWrappedInputLines(label string, buf []rune, cursor int, secret bool, maxRows int) ([]string, int, int) {
+	cols, _ := t.Size()
+	lines, curRow, curCol := layoutWrappedInput(label, buf, cursor, secret, cols, maxRows)
+	if len(lines) > 0 && t.Color() && strings.HasPrefix(lines[0], label) {
+		lines[0] = "\x1b[1;36m" + label + "\x1b[0m" + strings.TrimPrefix(lines[0], label)
+	}
+	return lines, curRow, curCol
+}
+
 // buildInputLine lays out a prompt label plus an editable buffer, scrolling the
 // buffer horizontally when needed. It returns the rendered line and the display
 // column for the cursor. All widths are display-width aware.
@@ -371,9 +464,16 @@ func (t *Terminal) readPromptContext(ctx context.Context, promptLabel, initial s
 	histSaved := []rune{}
 	menuSel := 0
 	menuDismissed := false
+	var lastEscAt time.Time
+	var lastCtrlCAt time.Time
+	var transientHint string
+	var hintUntil time.Time
 
 read:
 	for {
+		if transientHint != "" && time.Now().After(hintUntil) {
+			transientHint = ""
+		}
 		menuOpen := !menuDismissed && strings.HasPrefix(string(buf), "/") && strings.IndexFunc(string(buf), unicode.IsSpace) < 0
 		var matches []SlashCommand
 		if menuOpen {
@@ -390,14 +490,18 @@ read:
 		var rerr error
 		if docked && rows >= dockRows+2 && cols >= 4 {
 			_ = rs.Clear()
-			rerr = dock.render(buf, cursor, matches, menuSel, cols, rows)
+			rerr = dock.renderWithHint(buf, cursor, matches, menuSel, cols, rows, transientHint)
 		} else {
 			if err := dock.clear(); err != nil {
 				return "", false, false, err
 			}
-			lineText, cursorCol := t.buildInputLine(promptLabel, buf, cursor, false)
-			lines := append([]string{lineText}, t.renderPromptMenu(matches, menuSel)...)
-			rerr = rs.RenderWithCursor(lines, 0, cursorCol)
+			maxPromptRows := min(6, max(1, rows-2))
+			inputLines, curRow, cursorCol := t.buildWrappedInputLines(promptLabel, buf, cursor, false, maxPromptRows)
+			lines := append(inputLines, t.renderPromptMenu(matches, menuSel)...)
+			if transientHint != "" && len(matches) == 0 {
+				lines = append(lines, paint(fit(transientHint, max(1, cols-1)), 1, t.Color()))
+			}
+			rerr = rs.RenderWithCursor(lines, curRow, cursorCol)
 		}
 		if rerr != nil {
 			return "", false, false, rerr
@@ -424,10 +528,11 @@ read:
 				continue read
 			}
 		}
-		if kerr == nil && docked && len(matches) > 0 {
+		if kerr == nil && len(matches) > 0 && !menuDismissed {
 			switch ke.Kind {
 			case KeyEsc:
 				menuDismissed = true
+				lastEscAt = time.Now()
 				continue
 			case KeyPageUp, KeyPageDown:
 				_, rows := t.Size()
@@ -440,11 +545,26 @@ read:
 				continue
 			}
 		}
-		// Alternate-screen transcript review: wheel and PgUp/PgDn scroll the
-		// history while the slash menu is closed. Esc/End return to the live
-		// bottom; any other key falls through and new input resets the view.
+		// Alternate-screen transcript review & autonomous mouse drag selection.
 		if kerr == nil && docked && t.InAltScreen() && (len(matches) == 0 || menuDismissed) {
 			switch ke.Kind {
+			case KeyMouseDown:
+				if t.SelectStart(ke.Col, ke.Row) {
+					continue
+				}
+			case KeyMouseDrag:
+				if t.SelectDrag(ke.Col, ke.Row) {
+					continue
+				}
+			case KeyMouseUp:
+				if copied, ok := t.SelectEnd(); ok {
+					transientHint = fmt.Sprintf("已自动复制选区（%d 字符）", len([]rune(copied)))
+					if lang == "en" {
+						transientHint = fmt.Sprintf("Copied selection (%d chars)", len([]rune(copied)))
+					}
+					hintUntil = time.Now().Add(2 * time.Second)
+				}
+				continue
 			case KeyScrollUp, KeyScrollDown:
 				_, rows := t.Size()
 				step := max(1, min(3, rows-dockRows))
@@ -467,7 +587,7 @@ read:
 			}
 		}
 		t.ScrollTranscriptToBottom()
-		if kerr != nil || ke.Kind == KeyCtrlC || ke.Kind == KeyEsc || (ke.Kind == KeyCtrlD && len(buf) == 0) {
+		if kerr != nil || (ke.Kind == KeyCtrlD && len(buf) == 0) {
 			draft := string(buf)
 			if ctx.Err() != nil && errors.Is(kerr, ctx.Err()) {
 				return draft, true, false, kerr
@@ -478,6 +598,84 @@ read:
 			eof = kerr != nil || ke.Kind == KeyCtrlD
 			return "", !eof, eof, nil
 		}
+		// Claude Code Esc / Ctrl+C ergonomics:
+		// - Ctrl+C: clears non-empty draft (saves to history); double Ctrl+C exits when empty.
+		// - Esc: menu closes first; double Esc clears non-empty draft (saves to history) or recalls history when empty.
+		if ke.Kind == KeyCtrlC {
+			lastEscAt = time.Time{}
+			if len(buf) > 0 {
+				saved := string(buf)
+				if strings.TrimSpace(saved) != "" && (len(history) == 0 || history[len(history)-1] != saved) {
+					history = append(history, saved)
+				}
+				buf = buf[:0]
+				cursor = 0
+				histIdx = len(history)
+				histSaved = nil
+				menuDismissed = false
+				lastCtrlCAt = time.Time{}
+				transientHint = "已清空输入框（已存入输入历史）"
+				if lang == "en" {
+					transientHint = "Input cleared (saved to history)"
+				}
+				hintUntil = time.Now().Add(1800 * time.Millisecond)
+				continue
+			}
+			now := time.Now()
+			if !lastCtrlCAt.IsZero() && now.Sub(lastCtrlCAt) <= 1500*time.Millisecond {
+				return "", true, true, nil
+			}
+			lastCtrlCAt = now
+			transientHint = "再按一次 Ctrl+C 退出"
+			if lang == "en" {
+				transientHint = "Press Ctrl+C again to exit"
+			}
+			hintUntil = now.Add(1500 * time.Millisecond)
+			continue
+		}
+		if ke.Kind == KeyEsc {
+			lastCtrlCAt = time.Time{}
+			now := time.Now()
+			doubled := !lastEscAt.IsZero() && now.Sub(lastEscAt) <= 1200*time.Millisecond
+			if len(buf) > 0 {
+				if doubled {
+					saved := string(buf)
+					if strings.TrimSpace(saved) != "" && (len(history) == 0 || history[len(history)-1] != saved) {
+						history = append(history, saved)
+					}
+					buf = buf[:0]
+					cursor = 0
+					histIdx = len(history)
+					histSaved = nil
+					menuDismissed = false
+					lastEscAt = time.Time{}
+					transientHint = ""
+				} else {
+					lastEscAt = now
+					transientHint = "再按一次 Esc 清空输入（并存入历史）"
+					if lang == "en" {
+						transientHint = "Press Esc again to clear input"
+					}
+					hintUntil = now.Add(1200 * time.Millisecond)
+				}
+				continue
+			}
+			if doubled {
+				lastEscAt = time.Time{}
+				transientHint = ""
+				return "/timeline", false, false, nil
+			}
+			lastEscAt = now
+			transientHint = "再按一次 Esc 回溯历史"
+			if lang == "en" {
+				transientHint = "Press Esc again to recall history"
+			}
+			hintUntil = now.Add(1200 * time.Millisecond)
+			continue
+		}
+		lastEscAt = time.Time{}
+		lastCtrlCAt = time.Time{}
+		transientHint = ""
 
 		edited := false
 		navigatedMenu := false

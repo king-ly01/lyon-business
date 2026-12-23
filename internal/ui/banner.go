@@ -119,7 +119,7 @@ func RenderBanner(info BannerInfo, color bool) string {
 	mini := w < 76 || info.Density == "compact"
 	version := info.Version
 	if version == "" {
-		version = "0.16.2"
+		version = "0.17.0"
 	}
 	// The frame follows the grid, leaving a column of margin on each side.
 	n := w - 2

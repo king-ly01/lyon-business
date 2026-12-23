@@ -18,6 +18,19 @@ const (
 	TranscriptMaxBytes = 16 << 20
 )
 
+// TextAnchor identifies a stable content position independent of viewport scroll.
+type TextAnchor struct {
+	LineAbs int
+	Byte    int
+}
+
+// Selection tracks an autonomous alternate-screen text selection anchored by content.
+type Selection struct {
+	Start    TextAnchor
+	End      TextAnchor
+	Dragging bool
+}
+
 // transcript is a bounded ring of plain-text lines captured from the
 // alternate screen. It is cleared by /clear and on LeaveScreen.
 type transcript struct {
@@ -27,12 +40,13 @@ type transcript struct {
 	base, anchor, anchorByte int
 	partial                  string // current line without its terminator
 	scroll                   int    // lines above the bottom the view is offset by; 0 = live
+	sel                      *Selection
 }
 
 func (tr *transcript) reset() {
 	tr.mu.Lock()
 	tr.base, tr.anchor, tr.anchorByte = 0, 0, 0
-	tr.lines, tr.bytes, tr.partial, tr.scroll = nil, 0, "", 0
+	tr.lines, tr.bytes, tr.partial, tr.scroll, tr.sel = nil, 0, "", 0, nil
 	tr.mu.Unlock()
 }
 
@@ -235,6 +249,281 @@ func visualRuns(line string, w int) (string, []rowStart) {
 	}
 	return b.String(), rows
 }
+
+// PrependHistoryLines prepends older paginated history lines while preserving
+// the reader's content anchor and any active selection.
+func (t *Terminal) PrependHistoryLines(older []string) {
+	if t == nil || len(older) == 0 {
+		return
+	}
+	t.stateMu.Lock()
+	tr := t.transcript
+	t.stateMu.Unlock()
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	added := len(older)
+	next := make([]string, 0, added+len(tr.lines))
+	for _, l := range older {
+		clean := strings.TrimRight(displayRuns(l), "\r\n")
+		next = append(next, clean)
+		tr.bytes += len(clean) + 1
+	}
+	next = append(next, tr.lines...)
+	tr.lines = next
+	tr.anchor += added
+	if tr.sel != nil {
+		tr.sel.Start.LineAbs += added
+		tr.sel.End.LineAbs += added
+	}
+}
+
+func anchorLess(a, b TextAnchor) bool {
+	if a.LineAbs != b.LineAbs {
+		return a.LineAbs < b.LineAbs
+	}
+	return a.Byte < b.Byte
+}
+
+func (tr *transcript) anchorAtLocked(cols, h, col, row int) (TextAnchor, bool) {
+	lines := make([]string, len(tr.lines)+1)
+	copy(lines, tr.lines)
+	lines[len(lines)-1] = tr.partial
+	ends := make([]int, len(lines))
+	total := 0
+	anchorRow := 0
+	for i, line := range lines {
+		var starts []rowStart
+		if len(line) >= cols || strings.ContainsAny(line, "\t\x1b") || !utf8.ValidString(line) {
+			_, starts = visualRuns(line, cols)
+		}
+		if tr.anchor == tr.base+i {
+			anchorRow = total
+			for k, st := range starts {
+				if st.at <= tr.anchorByte {
+					anchorRow = total + k
+				}
+			}
+		}
+		total += max(1, len(starts))
+		ends[i] = total
+	}
+	top := max(0, total-h)
+	if tr.scroll > 0 {
+		top = min(anchorRow, max(0, total-h))
+	}
+	target := top + max(0, row)
+	start := 0
+	for i, end := range ends {
+		if target < end {
+			plain := StripANSI(lines[i])
+			subrow := target - start
+			bytePos := plainByteAtVisualCol(plain, max(1, cols), subrow, max(0, col))
+			return TextAnchor{LineAbs: tr.base + i, Byte: bytePos}, true
+		}
+		start = end
+	}
+	if len(lines) == 0 {
+		return TextAnchor{}, false
+	}
+	lastPlain := StripANSI(lines[len(lines)-1])
+	return TextAnchor{LineAbs: tr.base + len(lines) - 1, Byte: len(lastPlain)}, true
+}
+
+func plainByteAtVisualCol(plain string, width, targetSubrow, targetCol int) int {
+	w := max(1, width)
+	subrow := 0
+	col := 0
+	offset := 0
+	g := uniseg.NewGraphemes(plain)
+	for g.Next() {
+		text := g.Str()
+		sz := g.Width()
+		if text == "\t" {
+			sz = min(w, 8-col%8)
+		}
+		if col > 0 && sz > 0 && col+sz > w {
+			subrow++
+			col = 0
+		}
+		if subrow == targetSubrow && col >= targetCol {
+			return offset
+		}
+		if subrow > targetSubrow {
+			return offset
+		}
+		col += min(w, sz)
+		offset += len(text)
+	}
+	return len(plain)
+}
+
+func (tr *transcript) extractSelectionLocked(sel Selection) string {
+	start, end := sel.Start, sel.End
+	if anchorLess(end, start) {
+		start, end = end, start
+	}
+	if start == end {
+		return ""
+	}
+	lines := make([]string, len(tr.lines)+1)
+	copy(lines, tr.lines)
+	lines[len(lines)-1] = tr.partial
+	firstAbs := max(start.LineAbs, tr.base)
+	lastAbs := min(end.LineAbs, tr.base+len(lines)-1)
+	if firstAbs > lastAbs {
+		return ""
+	}
+	parts := make([]string, 0, lastAbs-firstAbs+1)
+	for abs := firstAbs; abs <= lastAbs; abs++ {
+		plain := StripANSI(lines[abs-tr.base])
+		lo := 0
+		if abs == start.LineAbs {
+			lo = min(max(0, start.Byte), len(plain))
+		}
+		hi := len(plain)
+		if abs == end.LineAbs {
+			hi = min(max(0, end.Byte), len(plain))
+		}
+		if lo <= hi {
+			parts = append(parts, plain[lo:hi])
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// SelectStart begins an autonomous alternate-screen text selection at (col, row).
+func (t *Terminal) SelectStart(col, row int) bool {
+	if t == nil || !t.InAltScreen() {
+		return false
+	}
+	cols, rows := t.Size()
+	h := rows - t.reservedRows()
+	if h <= 0 || row < 0 || row >= h {
+		return false
+	}
+	t.stateMu.Lock()
+	tr := t.transcript
+	t.stateMu.Unlock()
+	if tr == nil {
+		return false
+	}
+	tr.mu.Lock()
+	a, ok := tr.anchorAtLocked(cols, h, col, row)
+	if ok {
+		tr.sel = &Selection{Start: a, End: a, Dragging: true}
+	}
+	tr.mu.Unlock()
+	if ok {
+		t.paintViewport(0, false)
+	}
+	return ok
+}
+
+// SelectDrag extends an active selection, auto-scrolling across viewport edges.
+func (t *Terminal) SelectDrag(col, row int) bool {
+	if t == nil || !t.InAltScreen() {
+		return false
+	}
+	cols, rows := t.Size()
+	h := rows - t.reservedRows()
+	if h <= 0 {
+		return false
+	}
+	t.stateMu.Lock()
+	tr := t.transcript
+	t.stateMu.Unlock()
+	if tr == nil {
+		return false
+	}
+	delta := 0
+	if row <= 0 {
+		delta = 2
+	} else if row >= h-1 {
+		delta = -2
+	}
+	if delta != 0 {
+		t.paintViewport(delta, false)
+	}
+	tr.mu.Lock()
+	if tr.sel == nil || !tr.sel.Dragging {
+		tr.mu.Unlock()
+		return false
+	}
+	clampedRow := min(max(0, row), h-1)
+	if a, ok := tr.anchorAtLocked(cols, h, col, clampedRow); ok {
+		tr.sel.End = a
+	}
+	tr.mu.Unlock()
+	t.paintViewport(0, false)
+	return true
+}
+
+// SelectEnd finishes an active selection, extracts soft-wrap-restored plain text,
+// auto-copies it to the clipboard (native + OSC 52), and returns the selected text.
+func (t *Terminal) SelectEnd() (string, bool) {
+	if t == nil || !t.InAltScreen() {
+		return "", false
+	}
+	t.stateMu.Lock()
+	tr := t.transcript
+	t.stateMu.Unlock()
+	if tr == nil {
+		return "", false
+	}
+	tr.mu.Lock()
+	if tr.sel == nil || !tr.sel.Dragging {
+		tr.mu.Unlock()
+		return "", false
+	}
+	tr.sel.Dragging = false
+	sel := *tr.sel
+	if sel.Start == sel.End {
+		tr.sel = nil
+		tr.mu.Unlock()
+		t.paintViewport(0, false)
+		return "", false
+	}
+	text := tr.extractSelectionLocked(sel)
+	tr.mu.Unlock()
+	if text != "" {
+		_ = t.CopyClipboard(text)
+	}
+	t.paintViewport(0, false)
+	return text, text != ""
+}
+
+// ClearSelection drops any active alternate-screen selection highlight.
+func (t *Terminal) ClearSelection() {
+	if t == nil {
+		return
+	}
+	t.stateMu.Lock()
+	tr := t.transcript
+	t.stateMu.Unlock()
+	if tr == nil {
+		return
+	}
+	tr.mu.Lock()
+	had := tr.sel != nil
+	tr.sel = nil
+	tr.mu.Unlock()
+	if had && t.InAltScreen() {
+		t.paintViewport(0, false)
+	}
+}
+
+func highlightPlainSelection(plain string, lo, hi int) string {
+	lo = min(max(0, lo), len(plain))
+	hi = min(max(0, hi), len(plain))
+	if lo >= hi {
+		return plain
+	}
+	return plain[:lo] + "\x1b[7m" + plain[lo:hi] + "\x1b[27m" + plain[hi:]
+}
+
 func (t *Terminal) paintViewport(delta int, toBottom bool) {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
@@ -252,8 +541,11 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 	}
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	if toBottom && tr.scroll == 0 {
+	if toBottom && tr.scroll == 0 && tr.sel == nil {
 		return
+	}
+	if toBottom {
+		tr.sel = nil
 	}
 	lines := make([]string, len(tr.lines)+1)
 	copy(lines, tr.lines)
@@ -287,6 +579,14 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 	if tr.scroll > 0 && h > 1 {
 		visible--
 	}
+	var selStart, selEnd TextAnchor
+	hasSel := tr.sel != nil && tr.sel.Start != tr.sel.End
+	if hasSel {
+		selStart, selEnd = tr.sel.Start, tr.sel.End
+		if anchorLess(selEnd, selStart) {
+			selStart, selEnd = selEnd, selStart
+		}
+	}
 	var b strings.Builder
 	b.WriteString(contentRegion(h))
 	for i := 1; i <= h; i++ {
@@ -298,21 +598,50 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 			break
 		}
 		if end > top {
-			line, starts := visualRuns(lines[i], cols)
-			a := max(0, top-start)
-			z := min(end-start, top+visible-start)
-			stop := len(line)
-			if z < len(starts) {
-				stop = starts[z].at
+			abs := tr.base + i
+			lineSelected := hasSel && abs >= selStart.LineAbs && abs <= selEnd.LineAbs
+			if lineSelected {
+				plain := StripANSI(lines[i])
+				visPlain, starts := visualRuns(plain, cols)
+				a := max(0, top-start)
+				z := min(end-start, top+visible-start)
+				stop := len(visPlain)
+				if z < len(starts) {
+					stop = starts[z].at
+				}
+				if start+a == top {
+					tr.anchor = abs
+					tr.anchorByte = starts[a].at
+				}
+				lo := 0
+				if abs == selStart.LineAbs {
+					lo = selStart.Byte
+				}
+				hi := len(visPlain)
+				if abs == selEnd.LineAbs {
+					hi = selEnd.Byte
+				}
+				slice := visPlain[starts[a].at:stop]
+				fmt.Fprintf(&b, "\x1b[%d;1H", 1+start+a-top)
+				b.WriteString(highlightPlainSelection(slice, lo-starts[a].at, hi-starts[a].at))
+				b.WriteString("\x1b[0m")
+			} else {
+				line, starts := visualRuns(lines[i], cols)
+				a := max(0, top-start)
+				z := min(end-start, top+visible-start)
+				stop := len(line)
+				if z < len(starts) {
+					stop = starts[z].at
+				}
+				if start+a == top {
+					tr.anchor = abs
+					tr.anchorByte = starts[a].at
+				}
+				fmt.Fprintf(&b, "\x1b[%d;1H", 1+start+a-top)
+				b.WriteString(starts[a].style)
+				b.WriteString(line[starts[a].at:stop])
+				b.WriteString("\x1b[0m")
 			}
-			if start+a == top {
-				tr.anchor = tr.base + i
-				tr.anchorByte = starts[a].at
-			}
-			fmt.Fprintf(&b, "\x1b[%d;1H", 1+start+a-top)
-			b.WriteString(starts[a].style)
-			b.WriteString(line[starts[a].at:stop])
-			b.WriteString("\x1b[0m")
 		}
 		start = end
 	}
