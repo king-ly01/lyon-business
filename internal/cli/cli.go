@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
-const Version = "0.16.0"
+const Version = "0.16.1"
 
 var newModelClient = model.NewClient
 
@@ -757,7 +757,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 
 func parseFlags(args []string, stdout, stderr io.Writer) (cliOptions, int, bool) {
 	stderr = ui.ErrorWriter(stderr)
-	var opts cliOptions
+	opts := cliOptions{Inline: true}
 	fs := flag.NewFlagSet("lyon-business", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {}
@@ -1066,7 +1066,7 @@ func printHelp(w io.Writer) {
 
 	fmt.Fprintln(w, text("Lyon Business · Go 终端与编程助手", fmt.Sprintf("Lyon Business %s - AI coding agent CLI", Version)))
 	fmt.Fprintln(w, "\nUsage: lyon-business [OPTIONS] [MODE]\n\nArguments:")
-	fmt.Fprintf(w, "  [MODE]  %s [default: alternate] [possible values: alternate, inline]\n", text("inline 使用原生滚动历史，不进入备用屏幕", "Use inline for native scrollback without the alternate screen"))
+	fmt.Fprintf(w, "  [MODE]  %s [default: inline] [possible values: inline, alternate]\n", text("默认 inline 保留原生滚动条与滚轮缩放，传 alternate 进入备用全屏", "Default inline keeps native scrollbar and wheel zoom; pass alternate for full-screen"))
 	fmt.Fprintln(w, "\nOptions:")
 	option("-s, --session <SESSION>", "按 ID 或前缀恢复会话 [aliases: -r, --resume]", "Resume a session by ID or prefix [aliases: -r, --resume]")
 	option("-c, --continue", "继续最近一次会话", "Continue the most recent session")

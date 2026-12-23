@@ -37,7 +37,7 @@ func TestCLIParityMode(t *testing.T) {
 	}{
 		{[]string{"inline", "-s", "abc"}, true},
 		{[]string{"alternate", "-s", "abc"}, false},
-		{[]string{"-s", "abc"}, false},
+		{[]string{"-s", "abc"}, true},
 		{[]string{"-s", "abc", "inline"}, true},
 		{[]string{"-s", "abc", "alternate"}, false},
 	} {
@@ -55,9 +55,9 @@ func TestCLIParityMode(t *testing.T) {
 			t.Errorf("%v: opts=%+v code=%d done=%v", args, opts, code, done)
 		}
 	}
-	opts, code, done := parseFlags([]string{"-p", "inline"}, io.Discard, io.Discard)
-	if done || code != 0 || opts.Inline || opts.Prompt != "inline" {
-		t.Errorf("-p inline: opts=%+v code=%d done=%v", opts, code, done)
+	opts, code, done := parseFlags([]string{"-p", "alternate"}, io.Discard, io.Discard)
+	if done || code != 0 || !opts.Inline || opts.Prompt != "alternate" {
+		t.Errorf("-p alternate: opts=%+v code=%d done=%v", opts, code, done)
 	}
 	for _, args := range [][]string{
 		{"inline", "alternate"}, {"alternate", "extra"},
@@ -155,7 +155,7 @@ func TestCLIParityHelp(t *testing.T) {
 			}
 			for _, want := range []string{
 				"\n\nArguments:\n  [MODE]  ",
-				" [default: alternate] [possible values: alternate, inline]\n",
+				" [default: inline] [possible values: inline, alternate]\n",
 				"\n\nOptions:\n  -s, --session <SESSION>\n          " + tc.session + " [aliases: -r, --resume]\n",
 				"\n      --base-url <BASE_URL>\n          ", "\n      --dangerously-skip-permissions\n          ",
 				tc.warning + " [aliases: --auto, --yolo]", tc.sandbox,
