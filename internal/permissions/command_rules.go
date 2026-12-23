@@ -304,6 +304,11 @@ func (m *Manager) evaluateCommandRLocked(tool, command string) (Decision, bool, 
 			level = stricterDecision(level, local)
 		}
 	}
+	if level != Deny && (m.preset == PresetAutoSafe || m.inheritedGuard) {
+		if blocked, _, _ := EvaluateDanger(command); blocked {
+			return Deny, false, nil
+		}
+	}
 	if level == "" {
 		return base, false, nil
 	}

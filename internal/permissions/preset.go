@@ -11,6 +11,7 @@ type Preset string
 const (
 	PresetPlan       Preset = "plan"
 	PresetReadOnly   Preset = "read-only"
+	PresetAutoSafe   Preset = "autosafe"
 	PresetAuto       Preset = "auto"
 	PresetFullAccess Preset = "full-access"
 	PresetReset      Preset = "reset"
@@ -25,7 +26,7 @@ func (m *Manager) Preset() Preset {
 // The overlay never becomes part of a saved policy or another session.
 func (m *Manager) SetPreset(p Preset, confirmed bool) error {
 	switch p {
-	case PresetPlan, PresetReadOnly, PresetAuto:
+	case PresetPlan, PresetReadOnly, PresetAuto, PresetAutoSafe:
 	case PresetFullAccess:
 		if !confirmed {
 			return errors.New("full-access requires local confirmation")
@@ -46,7 +47,7 @@ func (m *Manager) presetSandboxLocked() sandbox.Mode {
 		return sandbox.ModeReadOnly
 	}
 	mode := sandbox.ModeOff
-	if m.preset == PresetAuto {
+	if m.preset == PresetAuto || m.preset == PresetAutoSafe {
 		mode = sandbox.ModeWorkspaceWrite
 	}
 	for _, layer := range []PolicyFile{m.global, m.project, m.cli, m.session} {
@@ -69,7 +70,7 @@ func (m *Manager) presetRuleLocked(cap Capability, rule Decision) Decision {
 	if rule != Ask || m.effectiveModeRLocked() == ModePlan || m.presetSandboxLocked() == sandbox.ModeReadOnly {
 		return rule
 	}
-	if m.preset == PresetFullAccess || m.preset == PresetAuto && (cap == CapRead || cap == CapWrite || cap == CapShell) {
+	if m.preset == PresetFullAccess || (m.preset == PresetAuto || m.preset == PresetAutoSafe) && (cap == CapRead || cap == CapWrite || cap == CapShell) {
 		return Allow
 	}
 	return rule

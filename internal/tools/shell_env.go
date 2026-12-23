@@ -102,6 +102,7 @@ func (tm *TaskManager) sessionTemp(key tempKey) (string, error) {
 }
 
 func (tm *TaskManager) cleanupTemps() {
+	tm.shells.close()
 	tm.mu.Lock()
 	defer tm.mu.Unlock()
 	for key, t := range tm.temps {

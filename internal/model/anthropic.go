@@ -630,23 +630,12 @@ func decodeAnthropic(st *nativeStream, resp *http.Response, emit func(StreamEven
 		}
 		return d.finish()
 	}
-	r := newSSEReader(resp.Body)
-	for {
-		ev, err := r.next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, st.fail(err)
-		}
+	return st.consumeSSE(resp.Body, func(ev sseEvent) (bool, error) {
 		if err := d.event(ev, emit); err != nil {
-			return nil, st.fail(err)
+			return false, st.fail(err)
 		}
-		if d.stopped {
-			break
-		}
-	}
-	return d.finish()
+		return d.stopped, nil
+	}, d.finish)
 }
 
 // whole feeds a non-streamed message document through the same checks.

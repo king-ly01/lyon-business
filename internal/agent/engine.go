@@ -2240,6 +2240,10 @@ func (e *Engine) runSequentialToolCall(ctx context.Context, tc model.ToolCall, t
 				if decision == permissions.Deny || resolved == permissions.Deny || blockedByPlan {
 					if blockedByPlan {
 						denyMsg = i18n.T(e.Lang, "plan_mode_blocked", planLabel)
+					} else if e.Perms.Preset() == permissions.PresetAutoSafe {
+						if blocked, category, reason := permissions.EvaluateDanger(request.Command); blocked {
+							denyMsg = "AutoSafe [" + category + "]: " + reason
+						}
 					}
 					return e.rejectTool(tc, ToolBlocked, denyMsg, hooks)
 				}

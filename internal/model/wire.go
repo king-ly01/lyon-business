@@ -787,6 +787,27 @@ type sseReader struct {
 	started  bool
 }
 
+func (st *nativeStream) consumeSSE(body io.Reader, consume func(sseEvent) (bool, error), finish func() (*ChatResponse, error)) (*ChatResponse, error) {
+	r := newSSEReader(body)
+	for {
+		ev, err := r.next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, st.fail(err)
+		}
+		stop, err := consume(ev)
+		if err != nil {
+			return nil, err
+		}
+		if stop {
+			break
+		}
+	}
+	return finish()
+}
+
 func newSSEReader(r io.Reader) *sseReader {
 	return &sseReader{lines: newLineReader(r), maxEvent: maxStreamRecord}
 }

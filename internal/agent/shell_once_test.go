@@ -243,3 +243,20 @@ func TestUnsandboxedOnceGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoSafeHardBlock(t *testing.T) {
+	e := shellOnceEngine(t, permissions.CLIOverrides{AllowShell: true})
+	if err := e.Perms.SetPreset(permissions.PresetAutoSafe, false); err != nil {
+		t.Fatal(err)
+	}
+	e.Approve = func(context.Context, string, permissions.Capability, json.RawMessage) (ApprovalChoice, error) {
+		t.Fatal("unexpected approval prompt")
+		return ApproveSession, nil
+	}
+	for _, tool := range []tools.Tool{&tools.ShellTool{}, &tools.BackgroundRunTool{}} {
+		out := shellArgsCall(t, t.Context(), e, tool, `{"command":"false && git push --force origin main"}`)
+		if out.Status != ToolBlocked || !strings.Contains(out.Output, "AutoSafe [git-force]") {
+			t.Errorf("%+v", out)
+		}
+	}
+}

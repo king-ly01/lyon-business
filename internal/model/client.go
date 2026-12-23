@@ -368,8 +368,22 @@ func (c *Client) doAttemptWithRetry(
 	}
 	retries := c.retryLimitForAttempt(switching)
 	failures := 0
-	var lastErr error
-	for attempt := 0; attempt <= retries; attempt++ {
+	repeated := func(err error) bool {
+		if !switching || !connectionError(err) {
+			failures = 0
+			return false
+		}
+		failures++
+		return failures >= 2
+	}
+	var retryAfter string
+	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			if err := waitForRetry(c.retryDelay(attempt-1, retryAfter)); err != nil {
+				return err
+			}
+			retryAfter = ""
+		}
 		req, err := buildReq()
 		if err != nil {
 			return err
@@ -391,23 +405,13 @@ func (c *Client) doAttemptWithRetry(
 			if errors.As(err, &quota) {
 				return err
 			}
-			if switching && connectionError(err) {
-				failures++
-				if failures >= 2 {
-					return &repeatedFailure{err}
-				}
-
-			} else {
-				failures = 0
+			if repeated(err) {
+				return &repeatedFailure{err}
 			}
-			lastErr = err
-			if attempt < retries {
-				if err := waitForRetry(c.retryDelay(attempt, "")); err != nil {
-					return err
-				}
-				continue
+			if attempt >= retries {
+				return transportError(err, c.errStyle().redact)
 			}
-			return transportError(lastErr, c.errStyle().redact)
+			continue
 		}
 		// From here every read of the body, the error body of a non-2xx answer
 		// included, waits no longer than the idle timeout for its next bytes: a
@@ -437,10 +441,7 @@ func (c *Client) doAttemptWithRetry(
 			// by status (AWS throttlingException) is retried like one.
 			var retryable *retryableStreamError
 			if (isTransientStatus(resp.StatusCode) || errors.As(parsedErr, &retryable)) && attempt < retries {
-				lastErr = parsedErr
-				if err := waitForRetry(c.retryDelay(attempt, resp.Header.Get("Retry-After"))); err != nil {
-					return err
-				}
+				retryAfter = resp.Header.Get("Retry-After")
 				continue
 			}
 			return parsedErr
@@ -455,25 +456,16 @@ func (c *Client) doAttemptWithRetry(
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if switching && retry && connectionError(err) {
-			failures++
-			if failures >= 2 {
-				return &repeatedFailure{err}
-			}
-
-		} else {
-			failures = 0
+		if !retry {
+			return err
 		}
-		if retry && attempt < retries {
-			lastErr = err
-			if err := waitForRetry(c.retryDelay(attempt, "")); err != nil {
-				return err
-			}
-			continue
+		if repeated(err) {
+			return &repeatedFailure{err}
 		}
-		return err
+		if attempt >= retries {
+			return err
+		}
 	}
-	return transportError(lastErr, c.errStyle().redact)
 }
 
 // StreamProgress describes a single SSE attempt, independently of event delivery.
@@ -1052,16 +1044,23 @@ func (c *Client) ListModels(ctx context.Context) ([]ModelInfo, error) {
 	return models, nil
 }
 
+func (c *Client) openAIRequest(ctx context.Context, method, endpoint string, payload []byte) func() (*http.Request, error) {
+	return func() (*http.Request, error) {
+		var body io.Reader
+		if method == http.MethodPost {
+			body = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, body)
+		if err == nil {
+			c.setHeaders(req)
+		}
+		return req, err
+	}
+}
+
 func (c *Client) fetchModelsURL(ctx context.Context, endpoint string) ([]ModelInfo, error) {
 	var models []ModelInfo
-	err := c.doAttemptWithRetry(ctx, func() (*http.Request, error) {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-		if err != nil {
-			return nil, err
-		}
-		c.setHeaders(req)
-		return req, nil
-	}, func(resp *http.Response) (bool, Usage, error) {
+	err := c.doAttemptWithRetry(ctx, c.openAIRequest(ctx, http.MethodGet, endpoint, nil), func(resp *http.Response) (bool, Usage, error) {
 		var out struct {
 			Data []ModelInfo `json:"data"`
 		}
@@ -1105,10 +1104,8 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onEvent func(S
 		return c.streamChatCompletions(ctx, req, onEvent, progress)
 	case APIChat:
 		return c.streamChatCompletions(ctx, req, onEvent, progress)
-	case APIAzure:
-		return c.streamAzure(ctx, req, APIAzure, onEvent, progress)
-	case APIAzureResponses:
-		return c.streamAzure(ctx, req, APIAzureResponses, onEvent, progress)
+	case APIAzure, APIAzureResponses:
+		return c.streamAzure(ctx, req, api, onEvent, progress)
 	case APIAnthropic, APIGemini, APIOllama, APIBedrock:
 		return c.streamNative(ctx, req, api, onEvent, progress)
 	}
@@ -1119,14 +1116,7 @@ func (c *Client) streamOnce(ctx context.Context, req ChatRequest, onEvent func(S
 // decodes the answer with parse. Every attempt posts the same bytes from a
 // fresh reader with the client's OpenAI-compatible headers.
 func (c *Client) postStream(ctx context.Context, endpoint string, payload []byte, parse func(resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error), onEvent func(StreamEvent), source string) (*ChatResponse, error) {
-	return c.doStreamWithRetry(ctx, func() (*http.Request, error) {
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
-		if err != nil {
-			return nil, err
-		}
-		c.setHeaders(httpReq)
-		return httpReq, nil
-	}, parse, onEvent, source)
+	return c.doStreamWithRetry(ctx, c.openAIRequest(ctx, http.MethodPost, endpoint, payload), parse, onEvent, source)
 }
 
 // parseChatAnswer decodes a Chat Completions answer: SSE by default, or the

@@ -39,8 +39,8 @@ type transcript struct {
 	lines                    []string
 	bytes                    int
 	base, anchor, anchorByte int
-	partial                  string // current line without its terminator
-	scroll                   int    // lines above the bottom the view is offset by; 0 = live
+	partial                  strings.Builder // current line without its terminator
+	scroll                   int             // lines above the bottom the view is offset by; 0 = live
 	sel                      *Selection
 	unread                   bool
 }
@@ -49,35 +49,30 @@ func (tr *transcript) reset() {
 	tr.mu.Lock()
 	tr.base, tr.anchor, tr.anchorByte = 0, 0, 0
 	tr.unread = false
-	tr.lines, tr.bytes, tr.partial, tr.scroll, tr.sel = nil, 0, "", 0, nil
+	tr.lines, tr.bytes, tr.scroll, tr.sel = nil, 0, 0, nil
+	tr.partial.Reset()
 	tr.mu.Unlock()
 }
 
-func (tr *transcript) write(p []byte) {
+func (tr *transcript) write(p []byte) { tr.writeString(string(p)) }
+
+func (tr *transcript) writeString(s string) {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	for len(p) > 0 {
-		i := indexByte(p, '\n')
-		if i < 0 {
-			tr.appendPartial(string(p))
+	for len(s) > 0 {
+		line, rest, lf := strings.Cut(s, "\n")
+		tr.partial.WriteString(line[:min(len(line), TranscriptMaxBytes-tr.partial.Len())])
+		if !lf {
 			return
 		}
-		tr.appendPartial(string(p[:i]))
 		tr.flushLine()
-		p = p[i+1:]
+		s = rest
 	}
-}
-
-func (tr *transcript) appendPartial(s string) {
-	if len(tr.partial)+len(s) > TranscriptMaxBytes {
-		s = s[:max(0, TranscriptMaxBytes-len(tr.partial))]
-	}
-	tr.partial += s
 }
 
 func (tr *transcript) flushLine() {
-	line := strings.TrimRight(tr.partial, "\r")
-	tr.partial = ""
+	line := strings.TrimRight(tr.partial.String(), "\r")
+	tr.partial.Reset()
 	tr.lines = append(tr.lines, line)
 	tr.bytes += len(line) + 1
 	for len(tr.lines) > TranscriptMaxLines || tr.bytes > TranscriptMaxBytes {
@@ -90,15 +85,6 @@ func (tr *transcript) flushLine() {
 		tr.base++
 
 	}
-}
-
-func indexByte(b []byte, c byte) int {
-	for i, x := range b {
-		if x == c {
-			return i
-		}
-	}
-	return -1
 }
 
 // view returns the lines visible when scrolled up by tr.scroll lines from
@@ -142,6 +128,9 @@ var terminalSeq = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(
 const closeLink = "\x1b]8;;\x1b\\"
 
 func displayRuns(s string) string {
+	if !strings.ContainsAny(s, "\x1b\r") && cleanText(s) == s {
+		return s
+	}
 	link := false
 	s = terminalSeq.ReplaceAllStringFunc(s, func(v string) string {
 		if v == closeLink && link {
@@ -179,7 +168,7 @@ func (t *Terminal) record(s string) bool {
 		return false
 	}
 	runs := displayRuns(s)
-	tr.write([]byte(runs))
+	tr.writeString(runs)
 	tr.mu.Lock()
 	scrolled := tr.scroll > 0
 	notify := scrolled && !tr.unread && runs != ""
@@ -335,7 +324,7 @@ func anchorLess(a, b TextAnchor) bool {
 func (tr *transcript) anchorAtLocked(cols, h, col, row int) (TextAnchor, bool) {
 	lines := make([]string, len(tr.lines)+1)
 	copy(lines, tr.lines)
-	lines[len(lines)-1] = tr.partial
+	lines[len(lines)-1] = tr.partial.String()
 	ends := make([]int, len(lines))
 	total := 0
 	anchorRow := 0
@@ -415,7 +404,7 @@ func (tr *transcript) extractSelectionLocked(sel Selection) string {
 	}
 	lines := make([]string, len(tr.lines)+1)
 	copy(lines, tr.lines)
-	lines[len(lines)-1] = tr.partial
+	lines[len(lines)-1] = tr.partial.String()
 	firstAbs := max(start.LineAbs, tr.base)
 	lastAbs := min(end.LineAbs, tr.base+len(lines)-1)
 	if firstAbs > lastAbs {
@@ -594,7 +583,7 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 	}
 	lines := make([]string, len(tr.lines)+1)
 	copy(lines, tr.lines)
-	lines[len(lines)-1] = tr.partial
+	lines[len(lines)-1] = tr.partial.String()
 	ends := make([]int, len(lines))
 	total := 0
 	anchorRow := 0

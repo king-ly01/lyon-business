@@ -249,27 +249,43 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 	cmd.Stdout = sink
 	cmd.Stderr = sink
 
-	if err := cmd.Start(); err != nil {
-		return RichOutput{}, fmt.Errorf("start shell: %w", err)
-	}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	var waitErr error
-	timedOut := false
-	select {
-	case waitErr = <-done:
-	case <-runCtx.Done():
-		timedOut = true
-		if cmd.Process != nil {
-			_ = osport.Kill(cmd.Process.Pid)
+	var exitCode int
+	var timedOut bool
+	if env != nil && env.Tasks != nil && poolable(cmd, args.Command, mode) && !tm.shells.isClosed() {
+		exitCode, timedOut, err = tm.shells.dispatch(runCtx, cmd, session, args.Command)
+		if err != nil {
+			return RichOutput{}, fmt.Errorf("shell worker: %w", err)
 		}
-		waitErr = <-done
-	}
+	} else {
+		if err := cmd.Start(); err != nil {
+			return RichOutput{}, fmt.Errorf("start shell: %w", err)
+		}
 
+		done := make(chan error, 1)
+		go func() {
+			done <- cmd.Wait()
+		}()
+
+		var waitErr error
+
+		select {
+		case waitErr = <-done:
+		case <-runCtx.Done():
+			timedOut = true
+			if cmd.Process != nil {
+				_ = osport.Kill(cmd.Process.Pid)
+			}
+			waitErr = <-done
+		}
+
+		if waitErr != nil {
+			exitCode = 1
+			var exitErr *exec.ExitError
+			if errors.As(waitErr, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			}
+		}
+	}
 	output := strings.TrimSpace(outBuf.Output())
 	if full != nil {
 		if result, large := full.summary(env, "shell"); large {
@@ -283,12 +299,7 @@ func (t *ShellTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env *E
 		}
 		return out, fmt.Errorf("command timed out after %ds (process group killed)\n%s", timeoutSec, output)
 	}
-	if waitErr != nil {
-		exitCode := 1
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) {
-			exitCode = exitErr.ExitCode()
-		}
+	if exitCode != 0 {
 		// The wrapper could not apply Landlock in the child even though the parent
 		// probe passed (for example a workspace the child cannot open as a rule).
 		if mode != sandbox.ModeOff && exitCode == sandboxStartupExit && strings.Contains(output, "sandbox:") {
@@ -353,6 +364,7 @@ type TaskSnapshot struct {
 }
 
 type TaskManager struct {
+	shells    shellPool
 	subOwner  *taskOwner
 	owner     *taskOwner
 	mu        sync.Mutex

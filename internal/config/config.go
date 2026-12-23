@@ -459,6 +459,15 @@ func writeFileSecureUnlocked(path string, data []byte) error {
 }
 
 func writeFileSecureUnlockedWith(path string, data []byte, createTemp TempFileCreator) error {
+	return writeSecure(path, createTemp, func(f *os.File) error { _, err := f.Write(data); return err })
+}
+
+// WriteSecureStream commits a streamed replacement under the same lock as WriteFileSecure.
+func WriteSecureStream(path string, write func(*os.File) error) error {
+	return WithTargetLock(path, func() error { return writeSecure(path, nil, write) })
+}
+
+func writeSecure(path string, createTemp TempFileCreator, write func(*os.File) error) error {
 	if strings.TrimSpace(path) == "" {
 		return errors.New("target path cannot be empty")
 	}
@@ -485,7 +494,7 @@ func writeFileSecureUnlockedWith(path string, data []byte, createTemp TempFileCr
 		_ = tmp.Close()
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	if err := write(tmp); err != nil {
 		_ = tmp.Close()
 		return err
 	}

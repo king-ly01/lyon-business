@@ -16,6 +16,9 @@ for p in pathlib.Path('.').rglob('*.go'):
     else: prod[str(p.parent)] += n
 print(f'Prod LOC: {sum(prod.values())}  Test LOC: {test}')
 for pkg, n in sorted(prod.items(), key=lambda x: (-x[1], x[0])): print(f'{n:7}  {pkg}')
+for name, before in [('internal/model',8370),('internal/cli',11967),('Total',56425)]:
+    after = sum(prod.values()) if name=='Total' else prod[name]
+    print(f'{name} Prod LOC (53fd82b -> current): {before} -> {after} ({after-before:+})')
 PY
 bin="$work/lyon-business"
 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$bin" ./cmd/lyon-business
@@ -32,4 +35,19 @@ rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
 if sys.platform == 'darwin': rss //= 1024
 print(f'--version (11 warm runs): median {statistics.median(ms):.3f} ms, peak RSS {rss} KiB')
 PY
-go test -run='^$' -bench='Benchmark(Render|Tool|Display)' -benchmem -benchtime="${BENCHTIME:-500ms}" -count=1 ./internal/ui ./internal/tools
+go test -run='^$' -bench='Benchmark(Render|Tool|Display|ShellDispatch)' -benchmem -benchtime="${BENCHTIME:-500ms}" -count=1 ./internal/ui ./internal/tools | tee "$work/bench"
+python3 - "$work/bench" <<'PY'
+import re,sys
+# Reference UI samples from 53fd82b on linux/amd64 (Go 1.27.5).
+ref = {'RenderMarkdown': (173194,22120,633), 'DisplayWidth': (5642,256,1)}
+for line in open(sys.argv[1]):
+    m = re.match(r'Benchmark(\S+)-\d+\s+\d+\s+([\d.]+) ns/op\s+(\d+) B/op\s+(\d+) allocs/op', line)
+    if not m: continue
+    name = m[1]
+    current = tuple(map(float,m.groups()[1:]))
+    if name=='ShellDispatch/Cold': ref['ShellDispatch/Pool']=current
+    if name not in ref: continue
+    old=ref[name]
+    label='vs same-run cold' if '/' in name else 'vs 53fd82b reference'
+    print(f'{name} ({label}): {old[0]/current[0]:.2f}x; B/op {current[1]/old[1]-1:+.1%}; allocs/op {current[2]/old[2]-1:+.1%}')
+PY

@@ -231,19 +231,13 @@ func (s *Store) AppendMessageWithRevision(id string, msg model.Message) (int64, 
 	if err != nil {
 		return 0, err
 	}
-	line, err := json.Marshal(msg)
-	if err != nil {
-		return 0, err
-	}
-	line = append(line, '\n')
-
 	var rev int64
 	err = s.withFileLock(func() error {
 		f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, config.FileMode)
 		if err != nil {
 			return err
 		}
-		if _, err := f.Write(line); err != nil {
+		if err := json.NewEncoder(f).Encode(msg); err != nil {
 			_ = f.Close()
 			return err
 		}
@@ -318,18 +312,20 @@ func (s *Store) replaceMessagesLocked(id string, msgs []model.Message, expectedR
 	} else if cur := list[i].Revision; cur != expectedRevision {
 		return 0, fmt.Errorf("%w: got %d, want %d", ErrRevisionConflict, cur, expectedRevision)
 	}
-	var buf strings.Builder
-	for _, m := range msgs {
-		b, err := json.Marshal(m)
-		if err != nil {
-			return 0, err
+	err = config.WriteSecureStream(p, func(f *os.File) error {
+		buf := bufio.NewWriter(f)
+		enc := json.NewEncoder(buf)
+		for _, m := range msgs {
+			if err := enc.Encode(m); err != nil {
+				return err
+			}
 		}
-		buf.Write(b)
-		buf.WriteByte('\n')
-	}
-	if err := writeFileAtomic(p, []byte(buf.String())); err != nil {
+		return buf.Flush()
+	})
+	if err != nil {
 		return 0, err
 	}
+	fsyncDir(filepath.Dir(p))
 
 	newRev := expectedRevision + 1
 	now := time.Now().UTC()
@@ -566,12 +562,17 @@ func (s *Store) Get(idOrPrefix string) (*SessionMeta, error) {
 
 // truncateRunes collapses newlines and caps s at maxRunes runes, ending with an ellipsis when cut.
 func truncateRunes(s string, maxRunes int) string {
-	s = strings.ReplaceAll(strings.TrimSpace(s), "\n", " ")
-	runes := []rune(s)
-	if len(runes) <= maxRunes {
-		return s
+	s = strings.TrimSpace(s)
+	cut, n := 0, 0
+	for i := range s {
+		if n == maxRunes {
+			s = s[:cut] + "…"
+			break
+		}
+		cut = i
+		n++
 	}
-	return string(runes[:maxRunes-1]) + "…"
+	return strings.ReplaceAll(s, "\n", " ")
 }
 
 // LoadSystemPrompt reads the frozen initial system prompt saved for a session so

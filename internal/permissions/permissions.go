@@ -78,6 +78,7 @@ type Manager struct {
 	forbidEscalation bool
 	parentRuleRoot   string
 	preset           Preset
+	inheritedGuard   bool
 	promptNextCall   bool
 	autoApprovePath  string
 	grants           map[grant]bool
@@ -589,6 +590,7 @@ func (m *Manager) CloneForDelegate(workspace string, forcePlanMode, allowWorktre
 	}
 
 	child := &Manager{
+		inheritedGuard:  m.inheritedGuard || m.preset == PresetAutoSafe,
 		parentRuleRoot:  m.workspace,
 		autoApprovePath: m.autoApprovePath,
 		workspace:       workspace,

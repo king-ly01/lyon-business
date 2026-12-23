@@ -43,7 +43,37 @@ func styledTint(s string, p [5]int, color bool, attributes, ansiAttributes strin
 	}
 	return fmt.Sprintf("\033[%s%dm%s\033[0m", ansiAttributes, p[4], s)
 }
-func paint(s string, i int, color bool) string { return tint(s, palette[i], color) }
+
+var paintCodes = func() [][3]string {
+	codes := make([][3]string, len(palette))
+	for i, p := range palette {
+		codes[i] = [3]string{fmt.Sprintf("\x1b[%dm", p[4]), fmt.Sprintf("\x1b[38;5;%dm", p[3]), fmt.Sprintf("\x1b[38;2;%d;%d;%dm", p[0], p[1], p[2])}
+	}
+	return codes
+}()
+
+func paint(s string, i int, color bool) string { return renderStyle(color).paint(s, i) }
+
+type colorStyle int
+
+func renderStyle(color bool) colorStyle {
+	if !color {
+		return -1
+	}
+	mode := 0
+	if trueColor() {
+		mode = 2
+	} else if strings.Contains(os.Getenv("TERM"), "256") {
+		mode = 1
+	}
+	return colorStyle(mode)
+}
+func (mode colorStyle) paint(s string, i int) string {
+	if mode < 0 || s == "" {
+		return s
+	}
+	return paintCodes[i][mode] + s + "\x1b[0m"
+}
 
 func expandTabs(s string) string { return strings.ReplaceAll(s, "\t", "  ") }
 func cells(s string) int         { return uniseg.StringWidth(expandTabs(s)) }

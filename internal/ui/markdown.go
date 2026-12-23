@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,10 +14,48 @@ type markdown struct {
 	fence      bool
 }
 
-var tokens = regexp.MustCompile(`//.*|#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[0-9]+(?:\.[0-9]+)?|[A-Za-z_][A-Za-z_0-9]*`)
+func digit(c byte) bool      { return '0' <= c && c <= '9' }
+func identStart(c byte) bool { return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
 
-func highlight(s, lang string, color bool) string {
-	if !color {
+// Return the end of the next token starting at i, or i for punctuation.
+func tokenEnd(s string, i int) int {
+	c := s[i]
+	j := i + 1
+	switch {
+	case c == '#' || c == '/' && j < len(s) && s[j] == '/':
+		return len(s)
+	case c == '"' || c == '\'':
+		for ; j < len(s); j++ {
+			if s[j] == c {
+				return j + 1
+			}
+			if s[j] == '\\' {
+				j++
+			}
+		}
+		return i
+	case digit(c):
+		for j < len(s) && digit(s[j]) {
+			j++
+		}
+		if j+1 < len(s) && s[j] == '.' && digit(s[j+1]) {
+			j++
+			for j < len(s) && digit(s[j]) {
+				j++
+			}
+		}
+	case identStart(c):
+		for j < len(s) && (identStart(s[j]) || digit(s[j])) {
+			j++
+		}
+	default:
+		return i
+	}
+	return j
+}
+
+func highlight(s, lang string, style colorStyle) string {
+	if style < 0 {
 		return s
 	}
 	if lang == "diff" {
@@ -33,15 +70,22 @@ func highlight(s, lang string, color bool) string {
 				i = 4
 			}
 		}
-		return paint(s, i, color)
+		return style.paint(s, i)
 	}
 	hash := strings.Contains(" py python bash sh toml shell ", " "+lang+" ")
 	var b strings.Builder
+	b.Grow(len(s) + 48)
 	pos := 0
-	for _, m := range tokens.FindAllStringIndex(s, -1) {
-		b.WriteString(s[pos:m[0]])
-		pos = m[1]
-		v := s[m[0]:pos]
+	for start := 0; start < len(s); {
+		end := tokenEnd(s, start)
+		if end == start {
+			start++
+			continue
+		}
+		b.WriteString(s[pos:start])
+		pos = end
+		v := s[start:end]
+		start = end
 		i := 12
 		switch {
 		case hash && v[0] == '#' || !hash && strings.HasPrefix(v, "//"):
@@ -57,9 +101,12 @@ func highlight(s, lang string, color bool) string {
 		case v[0] >= 'A' && v[0] <= 'Z' || strings.Contains(" usize i32 u64 int string bool number ", " "+v+" "):
 			i = 4
 		}
-		b.WriteString(paint(v, i, color))
+		b.WriteString(paintCodes[i][style])
+		b.WriteString(v)
+		b.WriteString("\x1b[0m")
 	}
-	return b.String() + s[pos:]
+	b.WriteString(s[pos:])
+	return b.String()
 }
 func cleanText(s string) string {
 	return strings.Map(func(r rune) rune {

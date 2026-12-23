@@ -542,52 +542,54 @@ func csiKeyEvent(params string, final byte) KeyEvent {
 // RuneWidth returns the number of terminal columns occupied by r.
 func RuneWidth(r rune) int { return cells(string(r)) }
 
+// escapeEnd consumes one CSI, OSC (BEL or ST), or short ESC control.
+func escapeEnd(s string, i int) int {
+	if i+1 >= len(s) {
+		return len(s)
+	}
+	i += 2
+	switch s[i-1] {
+	case '[':
+		for i < len(s) {
+			c := s[i]
+			i++
+			if c >= 0x40 && c <= 0x7e {
+				break
+			}
+		}
+	case ']':
+		for i < len(s) {
+			c := s[i]
+			i++
+			if c == 7 {
+				break
+			}
+			if c == 27 && i < len(s) && s[i] == '\\' {
+				return i + 1
+			}
+		}
+	default:
+		if s[i-1] >= 0x20 && s[i-1] <= 0x2f && i < len(s) {
+			i++
+		}
+	}
+	return i
+}
+
 // StripANSI removes ANSI escape sequences from s.
 func StripANSI(s string) string {
-	if !strings.ContainsRune(s, 0x1b) {
+	i := strings.IndexByte(s, 27)
+	if i < 0 {
 		return s
 	}
 	var b strings.Builder
 	b.Grow(len(s))
-	for i := 0; i < len(s); {
-		if s[i] != 0x1b {
-			b.WriteByte(s[i])
-			i++
-			continue
-		}
-		if i+1 >= len(s) {
-			break
-		}
-		switch s[i+1] {
-		case '[':
-			i += 2
-			for i < len(s) {
-				c := s[i]
-				i++
-				if c >= 0x40 && c <= 0x7E {
-					break
-				}
-			}
-		case ']':
-			i += 2
-			for i < len(s) {
-				if s[i] == 0x07 {
-					i++
-					break
-				}
-				if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-					i += 2
-					break
-				}
-				i++
-			}
-		default:
-			i += 2
-			if s[i-1] >= 0x20 && s[i-1] <= 0x2F && i < len(s) {
-				i++
-			}
-		}
+	for i >= 0 {
+		b.WriteString(s[:i])
+		s = s[escapeEnd(s, i):]
+		i = strings.IndexByte(s, 27)
 	}
+	b.WriteString(s)
 	return b.String()
 }
 
@@ -606,17 +608,55 @@ func NormalizePastedText(s string) string {
 }
 
 // DisplayWidth returns the visible terminal column width of s, ignoring ANSI escapes.
-func DisplayWidth(s string) int { return cells(StripANSI(s)) }
+func DisplayWidth(s string) int {
+	width := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		switch {
+		case c == 27:
+			i = escapeEnd(s, i)
+		case c < utf8.RuneSelf:
+			if c >= 32 && c < 127 {
+				width++
+			} else if c == '\t' {
+				width += 2
+			}
+			i++
+		default:
+			r, n := utf8.DecodeRuneInString(s[i:])
+			// Only independent wide bases. Re-measure the entire string if a
+			// later combining mark, selector or ZWJ could change cluster width.
+			if r >= 0x4e00 && r <= 0x9fff || r >= 0x1f600 && r <= 0x1f64f || r >= 0x1f680 && r <= 0x1f6c5 {
+				width += 2
+				i += n
+				continue
+			}
+			return cells(StripANSI(s))
+		}
+	}
+	return width
+}
 
 func truncateWidth(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
 	}
-	plain := StripANSI(s)
-	if cells(plain) <= maxWidth {
+	if DisplayWidth(s) <= maxWidth {
 		return s
 	}
-	return fit(plain, maxWidth-1) + "…"
+	if len(s) >= maxWidth {
+		ascii := true
+		for i := 0; i < maxWidth; i++ {
+			if s[i] < 32 || s[i] >= 127 {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			return s[:maxWidth-1] + "…"
+		}
+	}
+	return fit(StripANSI(s), maxWidth-1) + "…"
 }
 
 // Terminal wraps input/output streams and optional TTY file descriptors.

@@ -785,38 +785,24 @@ func (d *geminiDecoder) finish() (*ChatResponse, error) {
 // whole JSON response when the provider does not stream.
 func decodeGemini(st *nativeStream, resp *http.Response, emit func(StreamEvent)) (*ChatResponse, error) {
 	d := &geminiDecoder{st: st, used: usedCallIDs(st.msgs), ordinal: assistantOrdinal(st.msgs)}
+	consume := func(ev sseEvent) (bool, error) {
+		obj, err := parseJSONObject(ev.Data)
+		if err != nil {
+			return false, st.fail(err)
+		}
+		return false, d.chunk(obj, emit)
+	}
 	if mediaType(resp) == "application/json" {
 		raw, err := io.ReadAll(resp.Body)
 		if err != nil {
 			return nil, st.fail(err)
 		}
-		obj, err := parseJSONObject(string(raw))
-		if err != nil {
-			return nil, st.fail(err)
-		}
-		if err := d.chunk(obj, emit); err != nil {
+		if _, err := consume(sseEvent{Data: string(raw)}); err != nil {
 			return nil, err
 		}
 		return d.finish()
 	}
-	r := newSSEReader(resp.Body)
-	for {
-		ev, err := r.next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, st.fail(err)
-		}
-		obj, err := parseJSONObject(ev.Data)
-		if err != nil {
-			return nil, st.fail(err)
-		}
-		if err := d.chunk(obj, emit); err != nil {
-			return nil, err
-		}
-	}
-	return d.finish()
+	return st.consumeSSE(resp.Body, consume, d.finish)
 }
 
 // ---- listing ----

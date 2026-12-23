@@ -43,9 +43,7 @@ func redactSecrets(text, apiKey string) string {
 	if text == "" {
 		return text
 	}
-	if key := strings.TrimSpace(apiKey); key != "" {
-		text = strings.ReplaceAll(text, key, redactedMarker)
-	}
+	text = replaceSecrets(text, []string{apiKey})
 	return credentialScheme.ReplaceAllString(text, "$1 "+redactedMarker)
 }
 
@@ -56,11 +54,7 @@ func redactMany(text string, secrets []string) string {
 	if text == "" {
 		return text
 	}
-	for _, s := range secrets {
-		if s = strings.TrimSpace(s); s != "" {
-			text = strings.ReplaceAll(text, s, redactedMarker)
-		}
-	}
+	text = replaceSecrets(text, secrets)
 	text = credentialScheme.ReplaceAllString(text, "$1 "+redactedMarker)
 	text = sigv4Field.ReplaceAllString(text, "$1="+redactedMarker)
 	text = credentialField.ReplaceAllStringFunc(text, func(m string) string {
@@ -90,17 +84,22 @@ func separatorSpace(sep byte) string {
 	return ""
 }
 
+func replaceSecrets(text string, secrets []string) string {
+	for _, s := range secrets {
+		if s = strings.TrimSpace(s); s != "" {
+			text = strings.ReplaceAll(text, s, redactedMarker)
+		}
+	}
+	return text
+}
+
 // redactLiterals strips the resolved secrets only, leaving model prose that
 // merely mentions a credential scheme intact.
 func redactLiterals(text string, secrets []string) string {
 	if text == "" {
 		return text
 	}
-	for _, s := range secrets {
-		if s = strings.TrimSpace(s); s != "" {
-			text = strings.ReplaceAll(text, s, redactedMarker)
-		}
-	}
+	text = replaceSecrets(text, secrets)
 	return providerKey.ReplaceAllString(text, redactedMarker)
 }
 
