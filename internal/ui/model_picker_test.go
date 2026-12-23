@@ -43,3 +43,15 @@ func TestSelectRowAlignedCodexLayout(t *testing.T) {
 		t.Fatalf("empty description should have no trailing noise: %q", rowC)
 	}
 }
+
+func TestCleanMarkdownTableBackticksAndBlockquoteInline(t *testing.T) {
+	var md markdown
+	input := "| 排名 | 目录 | 占用 | 说明 |\n| --- | --- | ---: | --- |\n| 1 | `.cache` | 48G | 缓存 |\n| **合计** | `/dev/nvme0n1p1` | **481G** | `a|b` |\n\n> 引用 **加粗** 与 `code`\n**粗体 `代码`**\n"
+	out := md.cleanPush(input, true, 100, false)
+	if strings.Contains(out, "| 1 |") || strings.Contains(out, "**") {
+		t.Fatalf("table or bold leaked raw markers:\n%s", out)
+	}
+	if !strings.Contains(out, "a|b") || !strings.Contains(out, "引用 加粗 与 code") || !strings.Contains(out, "粗体 代码") {
+		t.Fatalf("missing expected rendered content:\n%s", out)
+	}
+}
