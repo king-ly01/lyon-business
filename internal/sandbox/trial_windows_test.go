@@ -340,7 +340,8 @@ func TestTrialRootStaysPinnedAcrossApproval(t *testing.T) {
 	}
 	in.Close()
 	wire, _ := io.ReadAll(out)
-	if err := cmd.Wait(); err != nil || cmd.ProcessState.ExitCode() != 126 || len(wire) != 0 || !strings.Contains(diag.String(), "cancelled before launch") {
+	var exitErr *exec.ExitError
+	if err := cmd.Wait(); !errors.As(err, &exitErr) || exitErr.ExitCode() != 126 || len(wire) != 0 || !strings.Contains(diag.String(), "cancelled before launch") {
 		t.Fatalf("declined worker: %x %v %s", wire, err, diag.String())
 	}
 	if entries, err := os.ReadDir(temp); err != nil || len(entries) != 0 {
