@@ -1678,10 +1678,6 @@ func (a *app) runInteractive() int {
 	}
 }
 
-func (a *app) runAgentTurnDirect(userPrompt string) {
-	a.executeTurnOnForeground(context.Background(), sharing.TurnRequest{Actor: "host", Prompt: userPrompt, Local: true})
-}
-
 func (a *app) localApproval(ctx context.Context, toolName string, cap permissions.Capability, args json.RawMessage) (int, error) {
 	detail := a.approvalPreview(args)
 	request := agent.ShellApprovalRequest(ctx)

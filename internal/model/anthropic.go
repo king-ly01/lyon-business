@@ -246,12 +246,7 @@ func anthropicMessages(h *history) []map[string]any {
 }
 
 func anthropicAssistant(t histTurn) []map[string]any {
-	calls := make([]*histCall, 0, len(t.blocks))
-	for _, b := range t.blocks {
-		if b.kind == blockCall {
-			calls = append(calls, b.call)
-		}
-	}
+	calls := t.calls()
 	if t.replay != nil {
 		out := make([]map[string]any, 0, len(t.replay.Parts))
 		callIdx := 0
@@ -543,81 +538,30 @@ func (d *anthropicDecoder) finish() (*ChatResponse, error) {
 	if !d.started || !d.stopped {
 		return nil, d.st.truncated("message_stop")
 	}
-	var text, thinking strings.Builder
-	var calls []ToolCall
-	var parts []NativePart
+	var r blockReply
 	for _, b := range d.blocks {
 		if !b.closed {
 			return nil, d.st.corrupt("content block left open")
 		}
 		switch b.kind {
 		case "text":
-			text.WriteString(b.text.String())
-			parts = append(parts, NativePart{Kind: "text", Text: b.text.String()})
+			r.text.WriteString(b.text.String())
+			r.parts = append(r.parts, NativePart{Kind: "text", Text: b.text.String()})
 		case "thinking":
 			if b.signature.Len() == 0 {
 				return nil, d.st.corrupt("thinking block without a signature")
 			}
-			thinking.WriteString(b.thinking.String())
-			parts = append(parts, NativePart{Kind: "thinking", Thinking: b.thinking.String(), Signature: b.signature.String()})
+			r.thinking.WriteString(b.thinking.String())
+			r.parts = append(r.parts, NativePart{Kind: "thinking", Thinking: b.thinking.String(), Signature: b.signature.String()})
 		case "redacted_thinking":
-			parts = append(parts, NativePart{Kind: "redacted_thinking", Data: b.data})
+			r.parts = append(r.parts, NativePart{Kind: "redacted_thinking", Data: b.data})
 		case "tool_use":
-			args := b.input.String()
-			if !b.frag {
-				if b.initial == nil {
-					args = "{}"
-				} else {
-					raw, err := encodeJSON(b.initial)
-					if err != nil {
-						return nil, d.st.corrupt("tool_use input")
-					}
-					args = string(raw)
-				}
+			if err := r.addCall(d.st, b.kind, b.id, b.name, b.input.String(), b.frag, b.initial); err != nil {
+				return nil, err
 			}
-			if _, _, err := parseCallArguments(args); err != nil {
-				return nil, d.st.corrupt("tool_use arguments are not a complete JSON object")
-			}
-			if b.id == "" || b.name == "" {
-				return nil, d.st.corrupt("tool_use without an ID or name")
-			}
-			upstream := b.id
-			calls = append(calls, ToolCall{ID: b.id, Type: "function", Function: FunctionCall{Name: b.name, Arguments: args}})
-			parts = append(parts, NativePart{Kind: "call", ID: b.id, UpstreamID: &upstream, Name: b.name, Arguments: json.RawMessage(args)})
 		}
 	}
-	probeOK := d.st.probe > 0 && strings.TrimSpace(text.String()) != ""
-	switch d.stop {
-	case "end_turn", "stop_sequence":
-		if len(calls) > 0 {
-			return nil, d.st.corrupt("text stop reason with tool calls")
-		}
-	case "tool_use":
-		if len(calls) == 0 {
-			return nil, d.st.corrupt("tool_use stop reason without tool calls")
-		}
-	case "max_tokens":
-		if !probeOK {
-			return nil, d.st.fail(fmt.Errorf("%w: %s reply stopped at max_tokens", ErrTruncatedStream, d.st.api))
-		}
-	default:
-		return nil, d.st.fail(fmt.Errorf("%w: %s reply stopped with %s", ErrTruncatedStream, d.st.api, providerCode(d.stop)))
-	}
-	if err := d.st.checkVisible(text.String(), calls); err != nil {
-		return nil, err
-	}
-	signed := false
-	for _, p := range parts {
-		if p.Kind == "thinking" || p.Kind == "redacted_thinking" {
-			signed = true
-		}
-	}
-	if signed {
-		if err := d.st.seal(parts); err != nil {
-			return nil, err
-		}
-	}
-	return &ChatResponse{Content: text.String(), ReasoningContent: thinking.String(), ToolCalls: calls, Usage: d.usage.usage()}, nil
+	return r.finish(d.st, d.stop, d.usage.usage())
 }
 
 // decodeAnthropic reads a Messages stream: SSE events, or one whole JSON

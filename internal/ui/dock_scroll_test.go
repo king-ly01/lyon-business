@@ -165,3 +165,18 @@ func TestTranscriptWriterPassthroughWhenInline(t *testing.T) {
 		t.Fatal("inline terminal reported alt screen")
 	}
 }
+
+func TestScrollWindowBoundsAppendAndPrepend(t *testing.T) {
+	tr := &transcript{}
+	term := &Terminal{transcript: tr}
+	tr.writeString("tail\n")
+	term.PrependHistoryLines([]string{strings.Repeat("x", TranscriptMaxBytes), "prev"})
+	if len(tr.lines) != 2 || tr.lines[0] != "prev" || tr.bytes != 10 {
+		t.Fatalf("wrong page window: %d lines, %d bytes", len(tr.lines), tr.bytes)
+	}
+	tr.writeString(strings.Repeat("new\n", TranscriptMaxLines))
+	term.PrependHistoryLines([]string{"old"})
+	if len(tr.lines) != TranscriptMaxLines || tr.bytes != 4*TranscriptMaxLines || tr.base != 2 || tr.lines[0] != "new" {
+		t.Fatalf("unbounded window: %d lines, %d bytes, base %d", len(tr.lines), tr.bytes, tr.base)
+	}
+}

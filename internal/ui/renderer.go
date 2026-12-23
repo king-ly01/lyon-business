@@ -109,13 +109,6 @@ func (sp *StreamPrinter) writeLocked(s string) {
 	sp.term.contentWrite(s)
 }
 
-func (sp *StreamPrinter) colorLocked(code, s string) string {
-	if sp.term == nil {
-		return s
-	}
-	return sp.term.colorize(code, s)
-}
-
 func (sp *StreamPrinter) ensureLineStartLocked() {
 	if !sp.atLineStart {
 		sp.writeLocked("\n")
@@ -481,6 +474,7 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 		matched = &p
 		duration = time.Since(p.started)
 		elapsed = fmt.Sprintf(" · %.1fs", duration.Seconds())
+		q[0] = pendingTool{} // release arguments even while sibling calls are running
 		sp.tools[name] = q[1:]
 		if len(sp.tools[name]) == 0 {
 			delete(sp.tools, name)

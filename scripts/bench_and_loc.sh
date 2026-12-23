@@ -16,9 +16,22 @@ for p in pathlib.Path('.').rglob('*.go'):
     else: prod[str(p.parent)] += n
 print(f'Prod LOC: {sum(prod.values())}  Test LOC: {test}')
 for pkg, n in sorted(prod.items(), key=lambda x: (-x[1], x[0])): print(f'{n:7}  {pkg}')
-for name, before in [('internal/model',8370),('internal/cli',11967),('Total',56425)]:
+for name, before in [('internal/model',8355),('internal/cli',11930),('internal/tools',7895),
+                     ('internal/agent',6624),('internal/ui',5757),('Total',57025)]:
     after = sum(prod.values()) if name=='Total' else prod[name]
-    print(f'{name} Prod LOC (53fd82b -> current): {before} -> {after} ({after-before:+})')
+    print(f'{name} Prod LOC (f913605 -> current): {before} -> {after} ({after-before:+})')
+print(f'Total vs 56,907 reference: {sum(prod.values())-56907:+}')
+PY
+go test -run='^$' -bench='^BenchmarkLongSessionMemory$' -benchmem -benchtime=1x -count=3 ./internal/ui | tee "$work/session"
+python3 - "$work/session" <<'PY'
+import statistics, sys
+# f913605, Go 1.27.5, linux/amd64, same benchmark, median of three runs.
+baseline = {'peak-heap-B':30599656, 'peak-live-B':18216528, 'B/op':269666848, 'allocs/op':140372}
+rows = [line.split() for line in open(sys.argv[1]) if line.startswith('BenchmarkLongSessionMemory')]
+if len(rows) != 3: raise SystemExit('missing long-session samples')
+for unit, before in baseline.items():
+    now = statistics.median(int(row[row.index(unit)-1]) for row in rows)
+    print(f'Long session {unit} (f913605 -> median): {before} -> {now} ({now/before-1:+.1%})')
 PY
 bin="$work/lyon-business"
 CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o "$bin" ./cmd/lyon-business

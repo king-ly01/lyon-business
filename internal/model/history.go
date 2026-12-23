@@ -768,3 +768,77 @@ func rejectReflectedCalls(c *Client, calls []ToolCall) error {
 	}
 	return nil
 }
+
+func (t histTurn) calls() []*histCall {
+	calls := make([]*histCall, 0, len(t.blocks))
+	for _, b := range t.blocks {
+		if b.kind == blockCall {
+			calls = append(calls, b.call)
+		}
+	}
+	return calls
+}
+
+// Anthropic Messages and Bedrock Converse agree on block ordering, tool
+// arguments and terminal reasons. Signatures remain provider-specific.
+type blockReply struct {
+	text, thinking strings.Builder
+	calls          []ToolCall
+	parts          []NativePart
+}
+
+func (r *blockReply) addCall(st *nativeStream, kind, id, name, args string, fragmented bool, initial map[string]any) error {
+	if !fragmented {
+		args = "{}"
+		if initial != nil {
+			raw, err := encodeJSON(initial)
+			if err != nil {
+				return st.corrupt(kind + " input")
+			}
+			args = string(raw)
+		}
+	}
+	if _, _, err := parseCallArguments(args); err != nil {
+		return st.corrupt(kind + " arguments are not a complete JSON object")
+	}
+	if id == "" || name == "" {
+		return st.corrupt(kind + " without an ID or name")
+	}
+	r.calls = append(r.calls, ToolCall{ID: id, Type: "function", Function: FunctionCall{Name: name, Arguments: args}})
+	r.parts = append(r.parts, NativePart{Kind: "call", ID: id, UpstreamID: &id, Name: name, Arguments: json.RawMessage(args)})
+	return nil
+}
+func (r *blockReply) finish(st *nativeStream, stop string, usage Usage) (*ChatResponse, error) {
+	probeOK := st.probe > 0 && strings.TrimSpace(r.text.String()) != ""
+	switch stop {
+	case "end_turn", "stop_sequence":
+		if len(r.calls) > 0 {
+			return nil, st.corrupt("text stop reason with tool calls")
+		}
+	case "tool_use":
+		if len(r.calls) == 0 {
+			return nil, st.corrupt("tool_use stop reason without tool calls")
+		}
+	case "max_tokens":
+		if !probeOK {
+			return nil, st.fail(fmt.Errorf("%w: %s reply stopped at max_tokens", ErrTruncatedStream, st.api))
+		}
+	default:
+		return nil, st.fail(fmt.Errorf("%w: %s reply stopped with %s", ErrTruncatedStream, st.api, providerCode(stop)))
+	}
+	if err := st.checkVisible(r.text.String(), r.calls); err != nil {
+		return nil, err
+	}
+	for _, part := range r.parts {
+		switch part.Kind {
+		case "reasoning", "redacted", "thinking", "redacted_thinking":
+			if err := st.seal(r.parts); err != nil {
+				return nil, err
+			}
+		default:
+			continue
+		}
+		break
+	}
+	return &ChatResponse{Content: r.text.String(), ReasoningContent: r.thinking.String(), ToolCalls: r.calls, Usage: usage}, nil
+}

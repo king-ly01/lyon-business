@@ -170,12 +170,16 @@ func (s *Store) saveIndexLocked(list []SessionMeta) error {
 	sort.Slice(list, func(i, j int) bool {
 		return list[i].UpdatedAt.After(list[j].UpdatedAt)
 	})
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
+	path := s.indexPath()
+	err := config.WriteSecureStream(path, func(f *os.File) error {
+		enc := json.NewEncoder(f)
+		enc.SetIndent("", "  ")
+		return enc.Encode(list)
+	})
+	if err == nil {
+		fsyncDir(filepath.Dir(path))
 	}
-	data = append(data, '\n')
-	return writeFileAtomic(s.indexPath(), data)
+	return err
 }
 
 // Create creates a new session and adds it to index.json.
@@ -237,7 +241,7 @@ func (s *Store) AppendMessageWithRevision(id string, msg model.Message) (int64, 
 		if err != nil {
 			return err
 		}
-		if err := json.NewEncoder(f).Encode(msg); err != nil {
+		if err := json.NewEncoder(f).Encode(&msg); err != nil {
 			_ = f.Close()
 			return err
 		}
@@ -315,8 +319,8 @@ func (s *Store) replaceMessagesLocked(id string, msgs []model.Message, expectedR
 	err = config.WriteSecureStream(p, func(f *os.File) error {
 		buf := bufio.NewWriter(f)
 		enc := json.NewEncoder(buf)
-		for _, m := range msgs {
-			if err := enc.Encode(m); err != nil {
+		for i := range msgs {
+			if err := enc.Encode(&msgs[i]); err != nil {
 				return err
 			}
 		}

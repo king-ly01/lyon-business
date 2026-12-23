@@ -1226,10 +1226,6 @@ func buildChatBody(req ChatRequest, source string) ([]byte, error) {
 	return json.Marshal(bodyMap)
 }
 
-func parseNonStreamingChat(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error) {
-	return parseNonStreamingChatWith(r, onEvent, errStyle{})
-}
-
 func parseNonStreamingChatWith(r io.Reader, onEvent func(StreamEvent), style errStyle) (*ChatResponse, error) {
 	var raw struct {
 		Error   json.RawMessage `json:"error"`
@@ -1270,35 +1266,6 @@ func parseNonStreamingChatWith(r io.Reader, onEvent func(StreamEvent), style err
 	return res, nil
 }
 
-func scanSSELines(data []byte, atEOF bool) (advance int, token []byte, err error) {
-	i := bytes.IndexAny(data, "\r\n")
-	if i < 0 {
-		if atEOF && len(data) > 0 {
-			return len(data), data, nil
-		}
-		return 0, nil, nil
-	}
-	advance = i + 1
-	if data[i] == '\r' {
-		if advance == len(data) && !atEOF {
-			return 0, nil, nil
-		}
-		if advance < len(data) && data[advance] == '\n' {
-			advance++
-		}
-	}
-	return advance, data[:i], nil
-}
-
-func sseData(line string) string {
-	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "\ufeff"))
-	data, ok := strings.CutPrefix(line, "data:")
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(data), "\ufeff"))
-}
-
 func parseChatSSE(r io.Reader, onEvent func(StreamEvent)) (*ChatResponse, error) {
 	return parseChatSSEWithLang(r, onEvent, "")
 }
@@ -1309,26 +1276,16 @@ func parseChatSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang string) (
 
 func parseChatStream(r io.Reader, onEvent func(StreamEvent), style errStyle, progress *streamProgress) (*ChatResponse, error) {
 	defer progress.advance(ProgressEnd)
-	scanner := bufio.NewScanner(r)
-	scanner.Split(scanSSELines)
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	stream := newOpenAIStream(r)
 
 	var contentBuf strings.Builder
 	var reasonBuf strings.Builder
 	toolMap := make(map[int]*ToolCall)
 	var usage Usage
-	sawDone := false
 	sawFinishReason := false
 
-	for scanner.Scan() {
-		data := sseData(scanner.Text())
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			sawDone = true
-			break
-		}
+	for stream.next() {
+		data := stream.data
 
 		var chunk struct {
 			Error   json.RawMessage `json:"error"`
@@ -1410,7 +1367,7 @@ func parseChatStream(r io.Reader, onEvent func(StreamEvent), style errStyle, pro
 			}
 		}
 	}
-	if err := scanner.Err(); err != nil {
+	if err := stream.Err(); err != nil {
 		return nil, err
 	}
 
@@ -1430,7 +1387,7 @@ func parseChatStream(r io.Reader, onEvent func(StreamEvent), style errStyle, pro
 
 	content := contentBuf.String()
 	reasoning := reasonBuf.String()
-	if err := checkTruncatedStream(sawDone || sawFinishReason, content, reasoning, toolCalls, "finish_reason or [DONE]"); err != nil {
+	if err := checkTruncatedStream(stream.done || sawFinishReason, content, reasoning, toolCalls, "finish_reason or [DONE]"); err != nil {
 		return nil, err
 	}
 
@@ -1590,9 +1547,7 @@ func parseResponsesSSEWithLang(r io.Reader, onEvent func(StreamEvent), lang stri
 
 func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), style errStyle, progress *streamProgress) (*ChatResponse, error) {
 	defer progress.advance(ProgressEnd)
-	scanner := bufio.NewScanner(r)
-	scanner.Split(scanSSELines)
-	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	stream := newOpenAIStream(r)
 
 	var contentBuf strings.Builder
 	var reasonBuf strings.Builder
@@ -1600,18 +1555,10 @@ func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), style errStyle
 	toolByIndex := make(map[int]*ToolCall)
 	var toolOrder []string
 	var usage Usage
-	sawDone := false
 	sawCompleted := false
 
-	for scanner.Scan() {
-		data := sseData(scanner.Text())
-		if data == "" {
-			continue
-		}
-		if data == "[DONE]" {
-			sawDone = true
-			break
-		}
+	for stream.next() {
+		data := stream.data
 
 		var ev struct {
 			Error       json.RawMessage `json:"error"`
@@ -1735,7 +1682,7 @@ func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), style errStyle
 			}
 		}
 	}
-	if err := scanner.Err(); err != nil {
+	if err := stream.Err(); err != nil {
 		return nil, err
 	}
 
@@ -1746,7 +1693,7 @@ func parseResponsesStream(r io.Reader, onEvent func(StreamEvent), style errStyle
 
 	content := contentBuf.String()
 	reasoning := reasonBuf.String()
-	if err := checkTruncatedStream(sawDone || sawCompleted, content, reasoning, toolCalls, "completion event"); err != nil {
+	if err := checkTruncatedStream(stream.done || sawCompleted, content, reasoning, toolCalls, "completion event"); err != nil {
 		return nil, err
 	}
 

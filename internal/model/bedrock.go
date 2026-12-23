@@ -378,12 +378,7 @@ func bedrockMessages(h *history, claude bool) []map[string]any {
 }
 
 func bedrockAssistant(t histTurn) []map[string]any {
-	calls := make([]*histCall, 0, len(t.blocks))
-	for _, b := range t.blocks {
-		if b.kind == blockCall {
-			calls = append(calls, b.call)
-		}
-	}
+	calls := t.calls()
 	if t.replay != nil {
 		out := make([]map[string]any, 0, len(t.replay.Parts))
 		callIdx := 0
@@ -802,9 +797,7 @@ func (d *bedrockDecoder) finish() (*ChatResponse, error) {
 	if !d.started {
 		return nil, d.st.corrupt("messageStop without messageStart")
 	}
-	var text, thinking strings.Builder
-	var calls []ToolCall
-	var parts []NativePart
+	var r blockReply
 	for _, b := range d.blocks {
 		if b == nil {
 			continue
@@ -814,70 +807,23 @@ func (d *bedrockDecoder) finish() (*ChatResponse, error) {
 		}
 		switch b.kind {
 		case "text":
-			text.WriteString(b.text.String())
-			parts = append(parts, NativePart{Kind: "text", Text: b.text.String()})
+			r.text.WriteString(b.text.String())
+			r.parts = append(r.parts, NativePart{Kind: "text", Text: b.text.String()})
 		case "reasoning":
 			if len(b.redacted) > 0 {
-				parts = append(parts, NativePart{Kind: "redacted", Data: base64.StdEncoding.EncodeToString(b.redacted)})
+				r.parts = append(r.parts, NativePart{Kind: "redacted", Data: base64.StdEncoding.EncodeToString(b.redacted)})
 			}
 			if b.text.Len() > 0 || b.signature.Len() > 0 {
-				thinking.WriteString(b.text.String())
-				parts = append(parts, NativePart{Kind: "reasoning", Thinking: b.text.String(), Signature: b.signature.String()})
+				r.thinking.WriteString(b.text.String())
+				r.parts = append(r.parts, NativePart{Kind: "reasoning", Thinking: b.text.String(), Signature: b.signature.String()})
 			}
 		case "toolUse":
-			args := strings.TrimSpace(b.input.String())
-			switch {
-			case args != "":
-				args = b.input.String()
-			case b.initial != nil:
-				raw, err := encodeJSON(b.initial)
-				if err != nil {
-					return nil, d.st.corrupt("toolUse input")
-				}
-				args = string(raw)
-			default:
-				args = "{}"
-			}
-			if _, _, err := parseCallArguments(args); err != nil {
-				return nil, d.st.corrupt("toolUse arguments are not a complete JSON object")
-			}
-			if b.id == "" || b.name == "" {
-				return nil, d.st.corrupt("toolUse without an ID or name")
-			}
-			upstream := b.id
-			calls = append(calls, ToolCall{ID: b.id, Type: "function", Function: FunctionCall{Name: b.name, Arguments: args}})
-			parts = append(parts, NativePart{Kind: "call", ID: b.id, UpstreamID: &upstream, Name: b.name, Arguments: json.RawMessage(args)})
-		}
-	}
-	probeOK := d.st.probe > 0 && strings.TrimSpace(text.String()) != ""
-	switch d.stop {
-	case "end_turn", "stop_sequence":
-		if len(calls) > 0 {
-			return nil, d.st.corrupt("text stop reason with tool calls")
-		}
-	case "tool_use":
-		if len(calls) == 0 {
-			return nil, d.st.corrupt("tool_use stop reason without tool calls")
-		}
-	case "max_tokens":
-		if !probeOK {
-			return nil, d.st.fail(fmt.Errorf("%w: %s reply stopped at max_tokens", ErrTruncatedStream, d.st.api))
-		}
-	default:
-		return nil, d.st.fail(fmt.Errorf("%w: %s reply stopped with %s", ErrTruncatedStream, d.st.api, providerCode(d.stop)))
-	}
-	if err := d.st.checkVisible(text.String(), calls); err != nil {
-		return nil, err
-	}
-	for _, p := range parts {
-		if p.Kind == "reasoning" || p.Kind == "redacted" {
-			if err := d.st.seal(parts); err != nil {
+			if err := r.addCall(d.st, b.kind, b.id, b.name, b.input.String(), strings.TrimSpace(b.input.String()) != "", b.initial); err != nil {
 				return nil, err
 			}
-			break
 		}
 	}
-	return &ChatResponse{Content: text.String(), ReasoningContent: thinking.String(), ToolCalls: calls, Usage: d.usage.usage()}, nil
+	return r.finish(d.st, d.stop, d.usage.usage())
 }
 
 // decodeBedrock reads the AWS event stream: frames until the body ends,

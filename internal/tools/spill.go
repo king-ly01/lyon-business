@@ -37,11 +37,16 @@ func RedactOutput(s string) string {
 			return "[REDACTED]" + strings.Repeat("\n", strings.Count(block, "\n"))
 		})
 	}
-	s = credentials.ReplaceAllString(s, `${1}[REDACTED]`)
+	if credentials.MatchString(s) {
+		s = credentials.ReplaceAllString(s, `${1}[REDACTED]`)
+	}
 	if strings.Contains(s, "://") {
 		s = urlCredentials.ReplaceAllString(s, `${1}[REDACTED]@`)
 	}
-	return vendorKey.ReplaceAllString(s, "[REDACTED]")
+	if vendorKey.MatchString(s) {
+		return vendorKey.ReplaceAllString(s, "[REDACTED]")
+	}
+	return s
 }
 
 func runeBoundary(s string, n int) int {
@@ -57,7 +62,7 @@ func runeBoundary(s string, n int) int {
 func splitLines(s string) []string { return strings.Split(strings.TrimSuffix(s, "\n"), "\n") }
 
 type spillBuffer struct {
-	buf             bytes.Buffer
+	buf             strings.Builder
 	tail            []byte
 	total, newlines int
 	last            byte
@@ -78,7 +83,7 @@ func (b *spillBuffer) Write(p []byte) (int, error) {
 		p = p[room:]
 	}
 	if b.tail == nil {
-		b.tail = append(make([]byte, 0, 128<<10), b.buf.Bytes()[maxSpillBytes-(64<<10):]...)
+		b.tail = append(make([]byte, 0, 128<<10), b.buf.String()[maxSpillBytes-(64<<10):]...)
 	}
 	if len(p) > 64<<10 {
 		p = p[len(p)-(64<<10):]
@@ -121,6 +126,7 @@ func (b *spillBuffer) summary(env *Env, tool string) (string, bool) {
 		tail = tail[max(1, len(tail)-40):]
 	}
 	var out strings.Builder
+	out.Grow(min(len(text), min(n, 80)*211) + 512)
 	seen := map[string]bool{}
 	recordAnchor := func(line string, number int) bool {
 		if len(meta.Anchors) >= 24 || !anchorWord.MatchString(line) {

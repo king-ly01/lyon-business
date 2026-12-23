@@ -110,7 +110,7 @@ func TestExitWaitsForParkedBackgroundTurns(t *testing.T) {
 	parked := parkedSession()
 	n := len(parked)
 	if n != 2 || parked[0].Role != "user" || parked[0].Content != "park me then exit" ||
-		parked[1].Role != "assistant" || parked[1].Content != "[已取消]" || parked[1].LyonInterruption != "cancelled" {
+		parked[1].Role != "assistant" || parked[1].Content != "[cancelled]" || parked[1].LyonInterruption != "cancelled" {
 		t.Fatalf("parked session as Run returned: %+v", parked)
 	}
 	select {

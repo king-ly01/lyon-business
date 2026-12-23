@@ -861,7 +861,7 @@ func TestRunTurnContextCancellation(t *testing.T) {
 	// the turn stopped: exactly two messages, in memory and in the store.
 	want := []model.Message{
 		{Role: "user", Content: "cancel me"},
-		{Role: "assistant", Content: "[已取消]", LyonInterruption: "cancelled"},
+		{Role: "assistant", Content: "[cancelled]", LyonInterruption: "cancelled"},
 	}
 	if !reflect.DeepEqual(e.Messages, want) {
 		t.Fatalf("history = %+v, want %+v", e.Messages, want)
@@ -887,7 +887,7 @@ func TestRunTurnContextCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(req.Messages) != 4 || req.Messages[0].Role != "system" || req.Messages[1].Content != "cancel me" ||
-		req.Messages[2].Role != "assistant" || req.Messages[2].Content != "[已取消]" || req.Messages[3].Content != "and now" {
+		req.Messages[2].Role != "assistant" || req.Messages[2].Content != "[cancelled]" || req.Messages[3].Content != "and now" {
 		t.Fatalf("reopened request: %+v", req.Messages)
 	}
 	if body := string(fs.requestBody(1)); strings.Contains(body, "lyon_interruption") {
@@ -908,7 +908,7 @@ func TestRunTurnContextCancellation(t *testing.T) {
 		t.Fatalf("err = %v, want context.Canceled", err)
 	}
 	if len(late.Messages) != 4 || late.Messages[2].Content != "cancel me again" ||
-		late.Messages[3].Role != "assistant" || late.Messages[3].Content != "[已取消]" || late.Messages[3].LyonInterruption != "cancelled" {
+		late.Messages[3].Role != "assistant" || late.Messages[3].Content != "[cancelled]" || late.Messages[3].LyonInterruption != "cancelled" {
 		t.Fatalf("history after a cancelled prompt: %+v", late.Messages)
 	}
 }
@@ -970,7 +970,7 @@ func TestRunTurnCancelBeforeFirstTokenAfterAutoCompact(t *testing.T) {
 		t.Fatalf("history was not compacted: %d messages, head %+v", n, e.Messages[0])
 	}
 	if tail := e.Messages[n-2:]; tail[0].Role != "user" || tail[0].Content != "cancel me after compaction" ||
-		tail[1].Role != "assistant" || tail[1].Content != "[已取消]" || tail[1].LyonInterruption != "cancelled" {
+		tail[1].Role != "assistant" || tail[1].Content != "[cancelled]" || tail[1].LyonInterruption != "cancelled" {
 		t.Fatalf("tail after a cancelled prompt: %+v", tail)
 	}
 	saved, err := st.LoadMessages(meta.ID)
@@ -979,7 +979,7 @@ func TestRunTurnCancelBeforeFirstTokenAfterAutoCompact(t *testing.T) {
 	}
 	if len(saved) != n || !reflect.DeepEqual(saved[n-2:], []model.Message{
 		{Role: "user", Content: "cancel me after compaction"},
-		{Role: "assistant", Content: "[已取消]", LyonInterruption: "cancelled"},
+		{Role: "assistant", Content: "[cancelled]", LyonInterruption: "cancelled"},
 	}) {
 		t.Fatalf("stored tail: %+v", saved[max(n-2, 0):])
 	}

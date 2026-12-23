@@ -5,6 +5,7 @@ import (
 	"github.com/rivo/uniseg"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -13,10 +14,10 @@ import (
 const (
 	// TranscriptMaxLines bounds the alternate-screen scrollback by logical
 	// lines so a long session never grows without limit.
-	TranscriptMaxLines = 20000
+	TranscriptMaxLines = 4000
 	newOutputHint      = "↓ 新输出 · End"
-	// TranscriptMaxBytes bounds the same buffer by bytes (16 MiB).
-	TranscriptMaxBytes = 16 << 20
+	// TranscriptMaxBytes bounds the same buffer by bytes (2 MiB).
+	TranscriptMaxBytes = 2 << 20
 )
 
 // TextAnchor identifies a stable content position independent of viewport scroll.
@@ -37,6 +38,7 @@ type Selection struct {
 type transcript struct {
 	mu                       sync.Mutex
 	lines                    []string
+	ends                     []int // scratch for visual row offsets under mu
 	bytes                    int
 	base, anchor, anchorByte int
 	partial                  strings.Builder // current line without its terminator
@@ -49,7 +51,7 @@ func (tr *transcript) reset() {
 	tr.mu.Lock()
 	tr.base, tr.anchor, tr.anchorByte = 0, 0, 0
 	tr.unread = false
-	tr.lines, tr.bytes, tr.scroll, tr.sel = nil, 0, 0, nil
+	tr.lines, tr.bytes, tr.scroll, tr.sel, tr.ends = nil, 0, 0, nil, nil
 	tr.partial.Reset()
 	tr.mu.Unlock()
 }
@@ -76,14 +78,10 @@ func (tr *transcript) flushLine() {
 	tr.lines = append(tr.lines, line)
 	tr.bytes += len(line) + 1
 	for len(tr.lines) > TranscriptMaxLines || tr.bytes > TranscriptMaxBytes {
-		if len(tr.lines) == 0 {
-			break
-		}
 		tr.bytes -= len(tr.lines[0]) + 1
 		tr.lines[0] = ""
 		tr.lines = tr.lines[1:]
 		tr.base++
-
 	}
 }
 
@@ -298,15 +296,24 @@ func (t *Terminal) PrependHistoryLines(older []string) {
 	}
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
-	added := len(older)
-	next := make([]string, 0, added+len(tr.lines))
-	for _, l := range older {
-		clean := strings.TrimRight(displayRuns(l), "\r\n")
-		next = append(next, clean)
+	// Only the suffix adjacent to the current window can fit. Do not retain
+	// substrings of an entire paginated response.
+	room := TranscriptMaxLines - len(tr.lines)
+	page := make([]string, 0, min(len(older), room))
+	for i := len(older) - 1; i >= 0 && len(page) < room; i-- {
+		clean := strings.TrimRight(displayRuns(older[i]), "\r\n")
+		if len(clean)+1 > TranscriptMaxBytes-tr.bytes {
+			break
+		}
 		tr.bytes += len(clean) + 1
+		page = append(page, strings.Clone(clean))
 	}
-	next = append(next, tr.lines...)
-	tr.lines = next
+	added := len(page)
+	if added == 0 {
+		return
+	}
+	slices.Reverse(page)
+	tr.lines = append(page, tr.lines...)
 	tr.anchor += added
 	if tr.sel != nil {
 		tr.sel.Start.LineAbs += added
@@ -321,14 +328,18 @@ func anchorLess(a, b TextAnchor) bool {
 	return a.Byte < b.Byte
 }
 
-func (tr *transcript) anchorAtLocked(cols, h, col, row int) (TextAnchor, bool) {
-	lines := make([]string, len(tr.lines)+1)
-	copy(lines, tr.lines)
-	lines[len(lines)-1] = tr.partial.String()
-	ends := make([]int, len(lines))
-	total := 0
-	anchorRow := 0
-	for i, line := range lines {
+func (tr *transcript) lineLocked(i int) string {
+	if i == len(tr.lines) {
+		return tr.partial.String()
+	}
+	return tr.lines[i]
+}
+
+// The partial line participates in layout but never in scrollback eviction.
+func (tr *transcript) layoutLocked(cols int) (ends []int, total, anchorRow int) {
+	tr.ends = tr.ends[:0]
+	for i := 0; i <= len(tr.lines); i++ {
+		line := tr.lineLocked(i)
 		var starts []rowStart
 		if len(line) >= cols || strings.ContainsAny(line, "\t\x1b") || !utf8.ValidString(line) {
 			_, starts = visualRuns(line, cols)
@@ -342,8 +353,13 @@ func (tr *transcript) anchorAtLocked(cols, h, col, row int) (TextAnchor, bool) {
 			}
 		}
 		total += max(1, len(starts))
-		ends[i] = total
+		tr.ends = append(tr.ends, total)
 	}
+	return tr.ends, total, anchorRow
+}
+
+func (tr *transcript) anchorAtLocked(cols, h, col, row int) (TextAnchor, bool) {
+	ends, total, anchorRow := tr.layoutLocked(cols)
 	top := max(0, total-h)
 	if tr.scroll > 0 {
 		top = min(anchorRow, max(0, total-h))
@@ -352,18 +368,15 @@ func (tr *transcript) anchorAtLocked(cols, h, col, row int) (TextAnchor, bool) {
 	start := 0
 	for i, end := range ends {
 		if target < end {
-			plain := StripANSI(lines[i])
+			plain := StripANSI(tr.lineLocked(i))
 			subrow := target - start
 			bytePos := plainByteAtVisualCol(plain, max(1, cols), subrow, max(0, col))
 			return TextAnchor{LineAbs: tr.base + i, Byte: bytePos}, true
 		}
 		start = end
 	}
-	if len(lines) == 0 {
-		return TextAnchor{}, false
-	}
-	lastPlain := StripANSI(lines[len(lines)-1])
-	return TextAnchor{LineAbs: tr.base + len(lines) - 1, Byte: len(lastPlain)}, true
+	lastPlain := StripANSI(tr.partial.String())
+	return TextAnchor{LineAbs: tr.base + len(tr.lines), Byte: len(lastPlain)}, true
 }
 
 func plainByteAtVisualCol(plain string, width, targetSubrow, targetCol int) int {
@@ -402,17 +415,14 @@ func (tr *transcript) extractSelectionLocked(sel Selection) string {
 	if start == end {
 		return ""
 	}
-	lines := make([]string, len(tr.lines)+1)
-	copy(lines, tr.lines)
-	lines[len(lines)-1] = tr.partial.String()
 	firstAbs := max(start.LineAbs, tr.base)
-	lastAbs := min(end.LineAbs, tr.base+len(lines)-1)
+	lastAbs := min(end.LineAbs, tr.base+len(tr.lines))
 	if firstAbs > lastAbs {
 		return ""
 	}
 	parts := make([]string, 0, lastAbs-firstAbs+1)
 	for abs := firstAbs; abs <= lastAbs; abs++ {
-		plain := StripANSI(lines[abs-tr.base])
+		plain := StripANSI(tr.lineLocked(abs - tr.base))
 		lo := 0
 		if abs == start.LineAbs {
 			lo = min(max(0, start.Byte), len(plain))
@@ -581,28 +591,7 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 	if toBottom {
 		tr.sel = nil
 	}
-	lines := make([]string, len(tr.lines)+1)
-	copy(lines, tr.lines)
-	lines[len(lines)-1] = tr.partial.String()
-	ends := make([]int, len(lines))
-	total := 0
-	anchorRow := 0
-	for i, line := range lines {
-		var starts []rowStart
-		if len(line) >= cols || strings.ContainsAny(line, "\t\x1b") || !utf8.ValidString(line) {
-			_, starts = visualRuns(line, cols)
-		}
-		if tr.anchor == tr.base+i {
-			anchorRow = total
-			for k, st := range starts {
-				if st.at <= tr.anchorByte {
-					anchorRow = total + k
-				}
-			}
-		}
-		total += max(1, len(starts))
-		ends[i] = total
-	}
+	ends, total, anchorRow := tr.layoutLocked(cols)
 	top := max(0, total-h)
 	if tr.scroll > 0 && !toBottom {
 		top = anchorRow
@@ -638,7 +627,7 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 			abs := tr.base + i
 			lineSelected := hasSel && abs >= selStart.LineAbs && abs <= selEnd.LineAbs
 			if lineSelected {
-				plain := StripANSI(lines[i])
+				plain := StripANSI(tr.lineLocked(i))
 				visPlain, starts := visualRuns(plain, cols)
 				a := max(0, top-start)
 				z := min(end-start, top+visible-start)
@@ -663,7 +652,7 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 				b.WriteString(highlightPlainSelection(slice, lo-starts[a].at, hi-starts[a].at))
 				b.WriteString("\x1b[0m")
 			} else {
-				line, starts := visualRuns(lines[i], cols)
+				line, starts := visualRuns(tr.lineLocked(i), cols)
 				a := max(0, top-start)
 				z := min(end-start, top+visible-start)
 				stop := len(line)

@@ -343,25 +343,19 @@ func (a *app) pickItem(title string, items []ui.SelectItem, filter bool) (ui.Sel
 }
 
 func (a *app) cmdEffort(arg string) {
-	arg = strings.TrimSpace(arg)
-	if arg != "" {
-		norm, ok := normalizeEffort(arg)
-		if !ok {
-			current := ""
-			if a.engine != nil {
-				current = a.engine.CurrentReasoningEffort()
-			}
-			fmt.Fprintf(a.stdout, "Usage: /effort [none|low|medium|high] (current: %s)\n", effortDisplay(current))
-			return
+	var raw string
+	if a.engine != nil {
+		raw = a.engine.CurrentReasoningEffort()
+	}
+	current := effortDisplay(raw)
+	if arg = strings.TrimSpace(arg); arg != "" {
+		if norm, ok := normalizeEffort(arg); ok {
+			a.applyEffort(norm)
+		} else {
+			fmt.Fprintf(a.stdout, "Usage: /effort [none|low|medium|high] (current: %s)\n", current)
 		}
-		a.applyEffort(norm)
 		return
 	}
-	currentRaw := ""
-	if a.engine != nil {
-		currentRaw = a.engine.CurrentReasoningEffort()
-	}
-	current := effortDisplay(currentRaw)
 	items := []ui.SelectItem{
 		{Label: "none", Description: "use model default", Value: "none", Selected: current == "none"},
 		{Label: "low", Description: "light reasoning", Value: "low", Selected: current == "low"},
@@ -581,27 +575,13 @@ func (a *app) cmdPermissionMode(args []string) {
 }
 
 func (a *app) cmdPermissions() {
-	scopes := []struct {
-		label string
-		scope permissions.Scope
-	}{
-		{label: "Project", scope: permissions.ScopeProject},
-		{label: "Global", scope: permissions.ScopeGlobal},
-		{label: "Session", scope: permissions.ScopeSession},
-	}
-	scopeItems := make([]ui.SelectItem, 0, len(scopes))
-	for i, s := range scopes {
-		scopeItems = append(scopeItems, ui.SelectItem{
-			Label:    s.label,
-			Value:    string(s.scope),
-			Selected: i == 0,
-		})
-	}
 	displayed := a.globalApprovalState()
-	scopeItems[2].Description = permissionModeHint
-	scopeItems = append(scopeItems, ui.SelectItem{
-		Label: i18n.T(a.lang, "perm_auto", strings.ToLower(displayed)), Description: i18n.T(a.lang, "perm_auto_desc"), Value: "auto-approve",
-	})
+	scopeItems := []ui.SelectItem{
+		{Label: "Project", Value: string(permissions.ScopeProject), Selected: true},
+		{Label: "Global", Value: string(permissions.ScopeGlobal)},
+		{Label: "Session", Value: string(permissions.ScopeSession), Description: permissionModeHint},
+		{Label: i18n.T(a.lang, "perm_auto", strings.ToLower(displayed)), Description: i18n.T(a.lang, "perm_auto_desc"), Value: "auto-approve"},
+	}
 	scopeItem, picked := a.pickItem(i18n.T(a.lang, "perm_scope_title"), scopeItems, false)
 	if !picked {
 		return
@@ -638,18 +618,15 @@ func (a *app) cmdPermissions() {
 		for _, mode := range []sandbox.Mode{sandbox.ModeWorkspaceWrite, sandbox.ModeReadOnly, sandbox.ModeOff} {
 			items = append(items, ui.SelectItem{Label: string(mode), Value: string(mode), Selected: mode == a.perms.ConfiguredSandbox()})
 		}
-		_, item, canceled, err := a.term.SelectOne("Sandbox", items, false)
-		if err == nil && !canceled {
-			err = a.perms.SetSandbox(scope, sandbox.Mode(item.Value))
+		item, ok := a.pickItem("Sandbox", items, false)
+		if !ok {
+			return
 		}
-		if err != nil {
+		if err := a.perms.SetSandbox(scope, sandbox.Mode(item.Value)); err != nil {
 			ui.PrintError(a.stdout, err.Error())
-		} else if !canceled {
-			a.printMessage("perm_saved", string(scope), "sandbox", item.Value)
-			if scope == permissions.ScopeProject {
-				a.syncWorkspaceTrust(true)
-			}
+			return
 		}
+		a.permissionSaved(scope, "sandbox", item.Value)
 		return
 	}
 	cap := permissions.Capability(capItem.Value)
@@ -669,10 +646,14 @@ func (a *app) cmdPermissions() {
 		fmt.Fprintf(ui.ErrorWriter(a.stdout), "Failed to save permission: %v\n", err)
 		return
 	}
-	a.printMessage("perm_saved", string(scope), string(cap), string(decision))
+	a.permissionSaved(scope, string(cap), string(decision))
 	if effective, _ := a.perms.Evaluate(cap); effective != decision {
 		fmt.Fprintf(a.stdout, "Effective: %s = %s\n", cap, effective)
 	}
+}
+
+func (a *app) permissionSaved(scope permissions.Scope, key, value string) {
+	a.printMessage("perm_saved", string(scope), key, value)
 	if scope == permissions.ScopeProject {
 		a.syncWorkspaceTrust(true)
 	}

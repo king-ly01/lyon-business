@@ -218,6 +218,50 @@ func (t *WebSearchTool) validateEndpoint(ctx context.Context, rawURL string) err
 	return nil
 }
 
+func (t *WebSearchTool) decodeSearch(req *http.Request, dst any) error {
+	req.Header.Set("User-Agent", "Lyon Business/0.19.0")
+
+	resp, err := t.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(dst)
+}
+
+func (t *WebSearchTool) searchResults(req *http.Request, brave bool, limit int) ([]SearchResult, error) {
+	type result struct{ Title, URL, Content, Description string }
+	type page struct{ Results []result }
+	var out struct {
+		page
+		Web page
+	}
+	if err := t.decodeSearch(req, &out); err != nil {
+		return nil, err
+	}
+	rows := out.Results
+	if brave {
+		rows = out.Web.Results
+	}
+	results := make([]SearchResult, 0, len(rows))
+	for _, r := range rows {
+		if strings.TrimSpace(r.URL) == "" {
+			continue
+		}
+		if brave {
+			r.Content = r.Description
+		}
+		results = append(results, SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Content})
+		if limit > 0 && len(results) >= limit {
+			break
+		}
+	}
+	return results, nil
+}
+
 func (t *WebSearchTool) searchTavily(ctx context.Context, apiKey, query string, maxResults int) ([]SearchResult, error) {
 	endpoint := firstNonEmpty(t.TavilyEndpoint, "https://api.tavily.com/search")
 	if err := t.validateEndpoint(ctx, endpoint); err != nil {
@@ -236,34 +280,7 @@ func (t *WebSearchTool) searchTavily(ctx context.Context, apiKey, query string, 
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("User-Agent", "Lyon Business/0.19.0")
-
-	resp, err := t.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Results []struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Content string `json:"content"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&out); err != nil {
-		return nil, err
-	}
-	results := make([]SearchResult, 0, len(out.Results))
-	for _, r := range out.Results {
-		if strings.TrimSpace(r.URL) == "" {
-			continue
-		}
-		results = append(results, SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Content})
-	}
-	return results, nil
+	return t.searchResults(req, false, 0)
 }
 
 func (t *WebSearchTool) searchBrave(ctx context.Context, apiKey, query string, maxResults int) ([]SearchResult, error) {
@@ -286,36 +303,7 @@ func (t *WebSearchTool) searchBrave(ctx context.Context, apiKey, query string, m
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-Subscription-Token", apiKey)
-	req.Header.Set("User-Agent", "Lyon Business/0.19.0")
-
-	resp, err := t.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Web struct {
-			Results []struct {
-				Title       string `json:"title"`
-				URL         string `json:"url"`
-				Description string `json:"description"`
-			} `json:"results"`
-		} `json:"web"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&out); err != nil {
-		return nil, err
-	}
-	results := make([]SearchResult, 0, len(out.Web.Results))
-	for _, r := range out.Web.Results {
-		if strings.TrimSpace(r.URL) == "" {
-			continue
-		}
-		results = append(results, SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Description})
-	}
-	return results, nil
+	return t.searchResults(req, true, 0)
 }
 
 func (t *WebSearchTool) searchSearxng(ctx context.Context, base, query string, maxResults int) ([]SearchResult, error) {
@@ -339,37 +327,7 @@ func (t *WebSearchTool) searchSearxng(ctx context.Context, base, query string, m
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lyon Business/0.19.0")
-
-	resp, err := t.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	var out struct {
-		Results []struct {
-			Title   string `json:"title"`
-			URL     string `json:"url"`
-			Content string `json:"content"`
-		} `json:"results"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&out); err != nil {
-		return nil, err
-	}
-	results := make([]SearchResult, 0, len(out.Results))
-	for _, r := range out.Results {
-		if strings.TrimSpace(r.URL) == "" {
-			continue
-		}
-		results = append(results, SearchResult{Title: r.Title, URL: r.URL, Snippet: r.Content})
-		if len(results) >= maxResults {
-			break
-		}
-	}
-	return results, nil
+	return t.searchResults(req, false, maxResults)
 }
 
 func (t *WebSearchTool) searchDuckDuckGo(ctx context.Context, query string, maxResults int) ([]SearchResult, error) {
@@ -493,18 +451,8 @@ func (t *WebSearchTool) searchWikipedia(ctx context.Context, query string, maxRe
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "Lyon Business/0.19.0")
-
-	resp, err := t.httpClient().Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
 	var rawTuple []json.RawMessage
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 512*1024)).Decode(&rawTuple); err != nil {
+	if err := t.decodeSearch(req, &rawTuple); err != nil {
 		return nil, err
 	}
 	if len(rawTuple) < 4 {

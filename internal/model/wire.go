@@ -1152,3 +1152,61 @@ func (u *usageCounter) merge(o usageCounter) {
 		*u = o
 	}
 }
+
+func scanSSELines(data []byte, atEOF bool) (advance int, token []byte, err error) {
+	i := bytes.IndexAny(data, "\r\n")
+	if i < 0 {
+		if atEOF && len(data) > 0 {
+			return len(data), data, nil
+		}
+		return 0, nil, nil
+	}
+	advance = i + 1
+	if data[i] == '\r' {
+		if advance == len(data) && !atEOF {
+			return 0, nil, nil
+		}
+		if advance < len(data) && data[advance] == '\n' {
+			advance++
+		}
+	}
+	return advance, data[:i], nil
+}
+
+func sseData(line string) string {
+	line = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(line), "\ufeff"))
+	data, ok := strings.CutPrefix(line, "data:")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(data), "\ufeff"))
+}
+
+// Chat, Responses and Azure use one data record per line, unlike the
+// multi-line events consumed by sseReader.
+type openAIStream struct {
+	*bufio.Scanner
+	data string
+	done bool
+}
+
+func newOpenAIStream(r io.Reader) *openAIStream {
+	scanner := bufio.NewScanner(r)
+	scanner.Split(scanSSELines)
+	scanner.Buffer(make([]byte, 0, 64*1024), 2*1024*1024)
+	return &openAIStream{Scanner: scanner}
+}
+func (s *openAIStream) next() bool {
+	for s.Scan() {
+		switch s.data = sseData(s.Text()); s.data {
+		case "":
+			continue
+		case "[DONE]":
+			s.done = true
+			return false
+		default:
+			return true
+		}
+	}
+	return false
+}

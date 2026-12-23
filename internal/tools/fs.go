@@ -209,7 +209,7 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 		return readImage(f, args.Path, info, kind)
 	}
 	if env.StoreDir != "" {
-		return t.readSpillable(env, f, args.StartLine, args.EndLine)
+		return t.readSpillable(env, f, info.Size(), args.StartLine, args.EndLine)
 	}
 
 	start := args.StartLine
@@ -274,9 +274,14 @@ func (t *ReadFileTool) Execute(ctx context.Context, raw json.RawMessage, env *En
 	return out.Text, err
 }
 
-func (t *ReadFileTool) readSpillable(env *Env, f *os.File, start, end int) (RichOutput, error) {
+func (t *ReadFileTool) readSpillable(env *Env, f *os.File, size int64, start, end int) (RichOutput, error) {
 	r := bufio.NewReader(f)
 	var out spillBuffer
+	if start <= 1 && end <= 0 && size > 0 {
+		// Allow for line numbers, without reserving an entire large or sparse file.
+		hint := int(min(size, 256<<10))
+		out.buf.Grow(hint + hint/8)
+	}
 	continued := false
 	for n := 1; end <= 0 || n <= end; {
 		line, more, err := r.ReadLine()

@@ -282,12 +282,7 @@ func geminiUserParts(t histTurn) []map[string]any {
 }
 
 func geminiModelParts(t histTurn) []map[string]any {
-	calls := make([]*histCall, 0, len(t.blocks))
-	for _, b := range t.blocks {
-		if b.kind == blockCall {
-			calls = append(calls, b.call)
-		}
-	}
+	calls := t.calls()
 	if t.replay != nil {
 		parts := make([]map[string]any, 0, len(t.replay.Parts))
 		callIdx := 0

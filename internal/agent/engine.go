@@ -890,44 +890,38 @@ func (e *Engine) buildTurnMessages(guidance string) []model.Message {
 
 	// Keep the cached prefix immutable and the compaction summary last.
 	systemPrompt += guidance
-	reqMsgs := make([]model.Message, 0, len(e.Messages)+1)
-	if len(e.Messages) > 0 && e.Messages[0].Role == "system" {
-		first := e.Messages[0]
-		if strings.TrimSpace(first.Content) == "" {
-			first.Content = systemPrompt
-		} else {
-			first.Content = systemPrompt + "\n\n" + first.Content
-		}
-		reqMsgs = append(reqMsgs, first)
-		reqMsgs = append(reqMsgs, e.Messages[1:]...)
-	} else {
-		reqMsgs = append(reqMsgs, model.Message{Role: "system", Content: systemPrompt})
-		reqMsgs = append(reqMsgs, e.Messages...)
-	}
-	if len(e.inlinedUsers) > 0 {
-		offset := 1
-		if len(e.Messages) > 0 && e.Messages[0].Role == "system" {
-			offset = 0
-		}
-		for idx, text := range e.inlinedUsers {
-			pos := idx + offset
-			if pos >= 0 && pos < len(reqMsgs) && reqMsgs[pos].Role == "user" {
-				reqMsgs[pos].Content = text
-			}
+	history := e.Messages
+	first := model.Message{Role: "system"}
+	if len(history) > 0 && history[0].Role == "system" {
+		first, history = history[0], history[1:]
+		if strings.TrimSpace(first.Content) != "" {
+			systemPrompt += "\n\n" + first.Content
 		}
 	}
-	for i, m := range reqMsgs {
-		if m.OutputMetadata == "" {
+	first.Content = systemPrompt
+	// Only copy headers: inlining, metadata and pruning must not mutate history.
+	reqMsgs := make([]model.Message, 1, len(history)+1)
+	reqMsgs[0] = first
+	reqMsgs = append(reqMsgs, history...)
+	for idx, text := range e.inlinedUsers {
+		pos := idx + len(reqMsgs) - len(e.Messages)
+		if pos >= 0 && pos < len(reqMsgs) && reqMsgs[pos].Role == "user" {
+			reqMsgs[pos].Content = text
+		}
+	}
+	var assistant *model.Message
+	for i := 1; i < len(reqMsgs); i++ {
+		m := &reqMsgs[i]
+		if m.OutputMetadata != "" && assistant != nil {
+			assistant.Content += fmt.Sprintf("\nread_file result for call %q:\n%s", m.ToolCallID, m.OutputMetadata)
+		}
+		switch m.Role {
+		case "assistant":
+			assistant = m
+		case "tool":
 			continue
-		}
-		for j := i - 1; j > 0; j-- {
-			if reqMsgs[j].Role == "tool" {
-				continue
-			}
-			if reqMsgs[j].Role == "assistant" {
-				reqMsgs[j].Content += fmt.Sprintf("\nread_file result for call %q:\n%s", m.ToolCallID, m.OutputMetadata)
-			}
-			break
+		default:
+			assistant = nil
 		}
 	}
 	pruneStaleToolOutputsIfLarge(reqMsgs, 96*1024)
@@ -1550,7 +1544,11 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		if !errors.Is(turnErr, context.Canceled) || assistantEmitted {
 			return
 		}
-		_ = e.appendMessage(model.Message{Role: "assistant", Content: "[已取消]", LyonInterruption: "cancelled"})
+		marker := "[已取消]"
+		if i18n.NormalizeLang(e.Lang) == "en" {
+			marker = "[cancelled]"
+		}
+		_ = e.appendMessage(model.Message{Role: "assistant", Content: marker, LyonInterruption: "cancelled"})
 	}()
 	// The workspace notes are a record of the user's explicit facts, written for
 	// the user to read; nothing of them is built into the request.

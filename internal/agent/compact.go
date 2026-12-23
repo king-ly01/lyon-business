@@ -403,9 +403,21 @@ func (e *Engine) persistMessages(msgs []model.Message) error {
 	if e.Store == nil || e.SessionID == "" {
 		return nil
 	}
-	persisted := make([]model.Message, len(msgs))
+	var persisted []model.Message
 	for i, m := range msgs {
-		persisted[i] = persistableMessage(m)
+		if len(m.ContentParts) == 0 {
+			continue
+		}
+		clean := persistableMessage(m)
+		if len(clean.ContentParts) == 0 {
+			if persisted == nil {
+				persisted = append([]model.Message(nil), msgs...)
+			}
+			persisted[i] = clean
+		}
+	}
+	if persisted == nil {
+		persisted = msgs
 	}
 	rev, err := e.Store.ReplaceMessages(e.SessionID, persisted, e.StoreRevision)
 	if err != nil {
