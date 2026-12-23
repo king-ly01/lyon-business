@@ -67,9 +67,9 @@ jobs:
         include:
           - runner: windows-latest
             binary: lyon-business-windows-amd64.exe
-          - runner: macos-14
+          - runner: macos-15
             binary: lyon-business-darwin-arm64
-          - runner: macos-14
+          - runner: macos-15-intel
             binary: lyon-business-darwin-amd64
     runs-on: ${{ matrix.runner }}
     steps:
