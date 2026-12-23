@@ -58,16 +58,15 @@ func (a *app) cmdCopy(cmd, arg string) {
 	arg = strings.ToLower(arg)
 	if cmd == "/copy-mode" {
 		usage = "[on|off|status]"
+		if arg == "classic" || arg == "clean" {
+			arg = "on"
+		}
 		switch arg {
 		case "on", "off", "status", "":
 			if arg == "on" || arg == "off" {
 				a.term.SetCopyMode(arg == "on")
 			}
-			state := "copy_mode_off"
-			if a.term.CopyMode() {
-				state = "copy_mode_on"
-			}
-			fmt.Fprintln(a.stdout, i18n.T(a.lang, state))
+			fmt.Fprintln(a.stdout, i18n.T(a.lang, "copy_mode_on"))
 			return
 		}
 	} else {

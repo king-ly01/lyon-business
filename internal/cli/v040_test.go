@@ -260,6 +260,18 @@ func TestV040ModelsRefreshKeepsCachedModelsWhenUpstreamFails(t *testing.T) {
 	}
 	assertNoForbiddenCLI(t, out)
 }
+func TestModelPickerDistinctRows(t *testing.T) {
+	ws, dir := v040SetupEnv(t)
+	p := newV040Provider(t, v040ModelsJSON("m-one"))
+	v040SaveProfiles(t, "prof-a", v040Profile("prof-a", p.URL(), "m-one", "LYON_BUSINESS_TEST_API_KEY"))
+	v040WriteCache(t, dir, 0, v040Endpoint(p.URL(), "prof-a", "m-one", "m-two", "m-two", "M-two"))
+	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws}, "/model\r\r/exit\r")
+	first, _, found := strings.Cut(out, "Refresh model cache")
+	if code != 0 || !found || strings.Count(first, "m-two") != 1 || strings.Count(first, "M-two") != 1 || strings.Count(first, endpointHostLabel(p.URL())) > 1 {
+		t.Fatalf("%d %s: %s", code, stderr, first)
+	}
+}
+
 func TestV040ModelsPickerListsOtherProviders(t *testing.T) {
 	ws, cfgDir := v040SetupEnv(t)
 	providerA := newV040Provider(t, v040ModelsJSON("m-alpha", "m-beta"))

@@ -45,26 +45,22 @@ func TestDesign(t *testing.T) {
 	if full != pieces.String() {
 		t.Fatal(pieces.String())
 	}
-	for _, v := range []string{"◆  中文", "01   宽度", "02   回归", "── 验收", "╭─ rust", "│  TIP", "┼"} {
-		if !strings.Contains(full, v) {
-			t.Fatal(v)
-		}
-	}
-	var widths []int
-	count := 0
-	for _, l := range strings.Split(full, "\n") {
-		if strings.Count(l, "│") == 5 {
-			count++
-			for i, c := range strings.Split(l, "│") {
-				if count == 1 {
-					widths = append(widths, cells(c))
-				} else if widths[i] != cells(c) {
-					t.Fatal(l)
-				}
-			}
-		}
-	}
-	if count != 3 {
-		t.Fatal(full)
+	want := `中文列已对齐
+宽度计算
+─── rust ───
+fn cells() { // 中文
+  let x = 42;
+}
+──────────────
+回归测试
+样本  字节数  显示列  结果
+────────────────────────────
+Lyon       4       4  ✓ 通过
+中文       6       4  ✓ 通过
+验收步骤
+TIP
+使用 /density compact`
+	if full != want {
+		t.Fatalf("got %q, want %q", full, want)
 	}
 }

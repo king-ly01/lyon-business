@@ -1800,12 +1800,15 @@ func argumentPreview(raw json.RawMessage) string {
 
 func collapsePreview(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
-	const maxRunes = 160
-	if utf8.RuneCountInString(s) <= maxRunes {
-		return s
+	return preview(s, 160, false)
+}
+
+func preview(s string, n int, more bool) string {
+	text, cut := model.CutRunes(s, n)
+	if cut || more {
+		return text + "…"
 	}
-	runes := []rune(s)
-	return string(runes[:maxRunes]) + "…"
+	return text
 }
 
 // applyPendingModel hands a selection made during the foreground turn to the

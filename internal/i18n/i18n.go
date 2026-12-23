@@ -105,7 +105,6 @@ var catalog = map[string]map[string]string{
 	"zh-CN": {
 		"copy_thinking_title":    "思考过程",
 		"copy_mode_on":           "完整复制排版：开",
-		"copy_mode_off":          "经典边框",
 		"copy_no_code":           "没有完整代码块",
 		"copy_no_thinking":       "没有可见的思考内容",
 		"copy_unsafe":            "包含不安全的控制字符",
@@ -289,7 +288,6 @@ var catalog = map[string]map[string]string{
 	"zh-TW": {
 		"copy_thinking_title":    "思考過程",
 		"copy_mode_on":           "完整複製排版：開",
-		"copy_mode_off":          "經典邊框",
 		"copy_no_code":           "沒有完整程式碼區塊",
 		"copy_no_thinking":       "沒有可見的思考內容",
 		"copy_unsafe":            "含有不安全的控制字元",
@@ -393,7 +391,6 @@ var catalog = map[string]map[string]string{
 	"en": {
 		"copy_thinking_title":    "Thinking",
 		"copy_mode_on":           "Clean copy: on",
-		"copy_mode_off":          "Classic framed",
 		"copy_no_code":           "No complete code block",
 		"copy_no_thinking":       "No visible thinking",
 		"copy_unsafe":            "Unsafe control characters",
@@ -577,7 +574,6 @@ var catalog = map[string]map[string]string{
 	"ja": {
 		"copy_thinking_title":    "思考過程",
 		"copy_mode_on":           "コピー用レイアウト：オン",
-		"copy_mode_off":          "従来の枠付き表示",
 		"copy_no_code":           "完全なコードブロックがありません",
 		"copy_no_thinking":       "表示対象の思考がありません",
 		"copy_unsafe":            "安全でない制御文字",
@@ -621,7 +617,6 @@ var catalog = map[string]map[string]string{
 	"ko": {
 		"copy_thinking_title":    "생각 과정",
 		"copy_mode_on":           "복사용 레이아웃: 켜짐",
-		"copy_mode_off":          "기존 테두리",
 		"copy_no_code":           "완전한 코드 블록 없음",
 		"copy_no_thinking":       "표시된 생각 없음",
 		"copy_unsafe":            "안전하지 않은 제어 문자",
@@ -665,7 +660,6 @@ var catalog = map[string]map[string]string{
 	"es": {
 		"copy_thinking_title":    "Razonamiento",
 		"copy_mode_on":           "Copia limpia: activada",
-		"copy_mode_off":          "Marco clásico",
 		"copy_no_code":           "No hay bloque de código completo",
 		"copy_no_thinking":       "No hay razonamiento visible",
 		"copy_unsafe":            "Caracteres de control no seguros",
@@ -709,7 +703,6 @@ var catalog = map[string]map[string]string{
 	"fr": {
 		"copy_thinking_title":    "Réflexion",
 		"copy_mode_on":           "Copie propre activée",
-		"copy_mode_off":          "Cadre classique",
 		"copy_no_code":           "Aucun bloc de code complet",
 		"copy_no_thinking":       "Aucune réflexion visible",
 		"copy_unsafe":            "Caractères de contrôle dangereux",
@@ -753,7 +746,6 @@ var catalog = map[string]map[string]string{
 	"de": {
 		"copy_thinking_title":    "Denkprozess",
 		"copy_mode_on":           "Kopierlayout: ein",
-		"copy_mode_off":          "Klassischer Rahmen",
 		"copy_no_code":           "Kein vollständiger Codeblock",
 		"copy_no_thinking":       "Kein sichtbarer Denkprozess",
 		"copy_unsafe":            "Unsichere Steuerzeichen",
@@ -797,7 +789,6 @@ var catalog = map[string]map[string]string{
 	"pt": {
 		"copy_thinking_title":    "Raciocínio",
 		"copy_mode_on":           "Cópia limpa ativada",
-		"copy_mode_off":          "Moldura clássica",
 		"copy_no_code":           "Nenhum bloco de código completo",
 		"copy_no_thinking":       "Nenhum raciocínio visível",
 		"copy_unsafe":            "Caracteres de controle inseguros",
@@ -841,7 +832,6 @@ var catalog = map[string]map[string]string{
 	"ru": {
 		"copy_thinking_title":    "Размышление",
 		"copy_mode_on":           "Чистое копирование включено",
-		"copy_mode_off":          "Классическая рамка",
 		"copy_no_code":           "Нет полного блока кода",
 		"copy_no_thinking":       "Нет видимых размышлений",
 		"copy_unsafe":            "Небезопасные управляющие символы",
@@ -885,7 +875,6 @@ var catalog = map[string]map[string]string{
 	"ar": {
 		"copy_thinking_title":    "التفكير",
 		"copy_mode_on":           "النسخ النظيف مفعّل",
-		"copy_mode_off":          "الإطار التقليدي",
 		"copy_no_code":           "لا توجد كتلة تعليمات مكتملة",
 		"copy_no_thinking":       "لا يوجد تفكير ظاهر",
 		"copy_unsafe":            "محارف تحكم غير آمنة",
@@ -929,7 +918,6 @@ var catalog = map[string]map[string]string{
 	"hi": {
 		"copy_thinking_title":    "विचार प्रक्रिया",
 		"copy_mode_on":           "साफ़ कॉपी चालू",
-		"copy_mode_off":          "पारंपरिक फ़्रेम",
 		"copy_no_code":           "पूरा कोड ब्लॉक नहीं है",
 		"copy_no_thinking":       "कोई प्रदर्शित विचार नहीं",
 		"copy_unsafe":            "असुरक्षित नियंत्रण वर्ण",

@@ -145,9 +145,7 @@ func safeLegacyMessage(body string, secrets []string) string {
 		return ""
 	}
 	body = redactMany(body, secrets)
-	if run := []rune(body); len(run) > 200 {
-		body = string(run[:200])
-	}
+	body, _ = CutRunes(body, 200)
 	body = strings.TrimSpace(body)
 	if strings.Contains(body, redactedMarker) {
 		return ""
@@ -168,4 +166,15 @@ func suspiciousToken(body string) bool {
 		}
 	}
 	return false
+}
+
+// CutRunes limits text by code points, not terminal columns or wire bytes.
+func CutRunes(s string, n int) (string, bool) {
+	for i := range s {
+		if n <= 0 {
+			return s[:i], true
+		}
+		n--
+	}
+	return s, false
 }

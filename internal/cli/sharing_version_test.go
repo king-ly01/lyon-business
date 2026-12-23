@@ -24,6 +24,8 @@ func TestSharingAttachHostVersionWarning(t *testing.T) {
 		wantSubstr  string
 	}{
 		{
+			name: "tagged release stays silent", hostVersion: "v" + Version, lang: "en",
+		}, {
 			name:        "matching version stays silent",
 			lang:        "zh-CN",
 			hostVersion: Version,
@@ -91,7 +93,7 @@ func TestSharingAttachHostVersionWarning(t *testing.T) {
 				t.Fatalf("output missing %q:\n%s", tc.wantSubstr, got)
 			}
 			status := a.sharingStatusLine()
-			wantStatusVer := tc.hostVersion
+			wantStatusVer := strings.TrimPrefix(tc.hostVersion, "v")
 			if wantStatusVer == "" {
 				wantStatusVer = "<0.16.2"
 			}

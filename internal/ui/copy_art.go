@@ -67,7 +67,7 @@ var tableDivider = regexp.MustCompile(`^:?-{3,}:?$`)
 
 func boldText(s string, color bool) string {
 	if color {
-		return "\x1b[1m" + s + "\x1b[0m"
+		return "\x1b[1m" + strings.ReplaceAll(s, "\x1b[0m", "\x1b[0m\x1b[1m") + "\x1b[0m"
 	}
 	return s
 }
@@ -78,14 +78,7 @@ func artRule(w int, lang string, color bool) string {
 	return paint(fit("──────────────", w), 0, color)
 }
 func artHR(w int, color bool) string {
-	n := w - 1
-	if n > 60 {
-		n = 60
-	}
-	if n < 3 {
-		return ""
-	}
-	return paint(strings.Repeat("─", n), 0, color)
+	return paint(strings.Repeat("─", max(1, min(60, w-1))), 0, color)
 }
 func emitLine(b *strings.Builder, s string, lf bool) {
 	b.WriteString(s)
@@ -110,28 +103,8 @@ func renderCleanInline(s string, color bool) string {
 			return paint(v[1:len(v)-1], 11, color)
 		}
 		inner := v[2 : len(v)-2]
-		if strings.Contains(inner, "`") {
-			var b strings.Builder
-			for inner != "" {
-				i := strings.IndexByte(inner, '`')
-				if i < 0 {
-					b.WriteString(boldText(inner, color))
-					break
-				}
-				if i > 0 {
-					b.WriteString(boldText(inner[:i], color))
-				}
-				rest := inner[i+1:]
-				j := strings.IndexByte(rest, '`')
-				if j <= 0 {
-					b.WriteString(boldText("`", color))
-					inner = rest
-					continue
-				}
-				b.WriteString(boldText(paint(rest[:j], 11, color), color))
-				inner = rest[j+1:]
-			}
-			return b.String()
+		if strings.ContainsAny(inner, "`[") {
+			inner = renderCleanInline(inner, color)
 		}
 		return boldText(inner, color)
 	})
@@ -210,32 +183,25 @@ func (m *markdown) cleanTable(b *strings.Builder, w int, color bool) {
 			continue
 		}
 		for j, cell := range row {
-			if cw := DisplayWidth(renderCleanInline(cell, false)); cw > colWidths[j] {
-				colWidths[j] = cw
-			}
+			row[j] = renderCleanInline(cell, color)
+			colWidths[j] = max(colWidths[j], DisplayWidth(row[j]))
 		}
 	}
 	totalW := (n - 1) * 2
 	for _, cw := range colWidths {
 		totalW += cw
 	}
-	if n >= 2 && len(parsed) > 2 && w > 0 && (w < 60 || totalW > w-2) {
+	if len(parsed) > 2 && w > 0 && (w < 60 || totalW > w-2) {
 		for i, row := range parsed[2:] {
 			if i > 0 {
 				b.WriteByte('\n')
 			}
 			for j, cell := range row {
-				line := renderCleanInline(parsed[0][j], color) + ":"
+				line := parsed[0][j] + ":"
 				if cell != "" {
-					line += " " + renderCleanInline(cell, color)
+					line += " " + cell
 				}
-				wrapped, starts := visualRuns(line, w)
-				start := 0
-				for _, next := range starts[1:] {
-					emitLine(b, strings.TrimRight(wrapped[start:next.at], " "), true)
-					start = next.at
-				}
-				emitLine(b, strings.TrimRight(wrapped[start:], " "), j+1 < n || lines[i+2].lf)
+				emitLine(b, line, j+1 < n || lines[i+2].lf)
 			}
 		}
 		return
@@ -246,9 +212,7 @@ func (m *markdown) cleanTable(b *strings.Builder, w int, color bool) {
 			if ruleLen < 14 {
 				ruleLen = 14
 			}
-			if w > 1 && ruleLen > w-1 {
-				ruleLen = w - 1
-			}
+			ruleLen = min(ruleLen, max(1, w-1))
 			emitLine(b, paint(strings.Repeat("─", ruleLen), 0, color), lines[i].lf)
 			continue
 		}
@@ -257,30 +221,34 @@ func (m *markdown) cleanTable(b *strings.Builder, w int, color bool) {
 			if j > 0 {
 				sb.WriteString("  ")
 			}
-			cw := DisplayWidth(renderCleanInline(cell, false))
-			pad := colWidths[j] - cw
-			if pad < 0 {
-				pad = 0
-			}
-			formatted := renderCleanInline(cell, color)
-			if i == 0 {
-				formatted = boldText(formatted, color)
+			padding := strings.Repeat(" ", colWidths[j]-DisplayWidth(cell))
+			if i == 0 && cell != "" {
+				cell = boldText(cell, color)
 			}
 			if right[j] {
-				sb.WriteString(strings.Repeat(" ", pad))
-				sb.WriteString(formatted)
-			} else {
-				sb.WriteString(formatted)
-				if j+1 < n {
-					sb.WriteString(strings.Repeat(" ", pad))
-				}
+				sb.WriteString(padding)
+			}
+			sb.WriteString(cell)
+			if !right[j] && j+1 < n {
+				sb.WriteString(padding)
 			}
 		}
 		emitLine(b, strings.TrimRight(sb.String(), " "), lines[i].lf)
 	}
 }
+func displayText(s string) string {
+	s = expandTabs(cleanText(StripANSI(s)))
+	if !strings.Contains(s, " \n") {
+		return strings.TrimRight(s, " ")
+	}
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		lines[i] = strings.TrimRight(line, " ")
+	}
+	return strings.Join(lines, "\n")
+}
 func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, color bool) {
-	s = strings.TrimRight(cleanText(StripANSI(s)), " \t")
+	s = displayText(s)
 	v := strings.TrimSpace(s)
 	if !m.fence && len(v) >= 2 && v[0] == '|' && v[len(v)-1] == '|' {
 		m.tableLines = append(m.tableLines, logicalLine{s, lf})
@@ -304,10 +272,6 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, color
 		s = artRule(w, m.lang, color)
 	case strings.HasPrefix(s, ">"):
 		body := strings.TrimPrefix(s[1:], " ")
-		bar := ""
-		if color {
-			bar = paint("▎ ", 1, true)
-		}
 		if strings.HasPrefix(body, "[!") {
 			if end := strings.IndexByte(body, ']'); end > 2 {
 				tag := body[2:end]
@@ -323,10 +287,7 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, color
 				case "CAUTION":
 					alertColor = 9
 				}
-				if color {
-					bar = paint("▎ ", alertColor, true)
-				}
-				s = bar + boldText(paint(tag, alertColor, color), color)
+				s = boldText(paint(tag, alertColor, color), color)
 				if rest != "" {
 					s += " " + renderCleanInline(rest, color)
 				}
@@ -334,9 +295,9 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, color
 			}
 		}
 		if strings.Contains(body, "`") || strings.Contains(body, "**") || strings.Contains(body, "[") {
-			s = bar + renderCleanInline(body, color)
+			s = renderCleanInline(body, color)
 		} else {
-			s = bar + paint(body, 1, color)
+			s = paint(body, 1, color)
 		}
 	case v == "---":
 		s = artHR(w, color)

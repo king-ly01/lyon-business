@@ -1573,10 +1573,14 @@ func (a *app) modelPicker() bool {
 	}
 	activeHost := endpointHostLabel(a.profile.BaseURL)
 	items := make([]ui.SelectItem, 0, len(active)+len(others)+3)
-	listed := false
+	listed := make(map[string]bool)
 	for _, m := range active {
+		m.ID = strings.TrimSpace(m.ID)
+		if m.ID == "" || listed[m.ID] {
+			continue
+		}
+		listed[m.ID] = true
 		isCurrent := m.ID == current
-		listed = listed || isCurrent
 		rawDesc := modelDescription(a.profile.Provider, m.OwnedBy)
 		desc := ""
 		if multiProvider {
@@ -1598,7 +1602,7 @@ func (a *app) modelPicker() bool {
 		})
 	}
 	// Mark the manual ID independently of the initial cursor position.
-	if current != "" && !listed {
+	if current != "" && !listed[current] {
 		desc := currentBadge
 		if multiProvider && a.profile.Provider != "" {
 			desc = currentBadge + " · " + a.profile.Provider
@@ -1608,7 +1612,7 @@ func (a *app) modelPicker() bool {
 			Description: desc,
 			Search:      strings.TrimSpace(a.profile.Provider + " " + activeHost + " " + a.profile.Name),
 			Value:       modelPickerValue(a.profile.Name, current),
-			Selected:    len(active) == 0,
+			Selected:    len(listed) == 0,
 		})
 	}
 	items = append(items, others...)
@@ -2376,16 +2380,18 @@ func (a *app) cmdDiff() {
 		fmt.Fprintln(a.stdout, stat)
 	}
 	if diffOut != "" {
-		const maxDiffBytes = 8192
-		if len(diffOut) > maxDiffBytes {
-			cut := maxDiffBytes
-			for cut > 0 && !utf8.RuneStart(diffOut[cut]) {
-				cut--
-			}
-			diffOut = diffOut[:cut] + "\n...[diff truncated]"
-		}
-		fmt.Fprintln(a.stdout, diffOut)
+		fmt.Fprintln(a.stdout, limitDiff(diffOut, 8192))
 	}
+}
+
+func limitDiff(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "\n...[diff truncated]"
 }
 
 func runGit(workspace string, args ...string) (string, error) {

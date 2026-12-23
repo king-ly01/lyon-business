@@ -31,40 +31,16 @@ func (t *Terminal) colorize(code, s string) string {
 }
 
 func wrapText(s string, width int) []string {
-	if width < 1 {
-		width = 1
-	}
 	var out []string
-	paras := strings.Split(s, "\n")
-	for _, para := range paras {
-		if para == "" {
-			out = append(out, "")
-			continue
-		}
-		var line strings.Builder
-		w := 0
-		for _, r := range para {
-			if r == '\t' {
-				r = ' '
+	for _, para := range strings.Split(strings.ReplaceAll(s, "\r", ""), "\n") {
+		run, starts := visualRuns(para, width)
+		for i, r := range starts {
+			end := len(run)
+			if i+1 < len(starts) {
+				end = starts[i+1].at
 			}
-			if r == '\r' {
-				continue
-			}
-			rw := RuneWidth(r)
-			if w > 0 && w+rw > width {
-				out = append(out, line.String())
-				line.Reset()
-				w = 0
-			}
-			line.WriteRune(r)
-			w += rw
+			out = append(out, run[r.at:end])
 		}
-		if line.Len() > 0 {
-			out = append(out, line.String())
-		}
-	}
-	if len(out) == 0 {
-		out = append(out, "")
 	}
 	return out
 }
@@ -85,26 +61,12 @@ func selectLabelColumn(items []SelectItem, maxCols int) int {
 	if !hasDesc {
 		return 0
 	}
-	upper := maxCols / 2
-	if upper > 36 {
-		upper = 36
-	}
-	if upper < 14 {
-		upper = 14
-	}
-	if limit := maxCols - 4; limit < upper {
-		upper = limit
-	}
+	upper := min(max(maxCols/2, 14), 36, maxCols-4)
 	if upper < 4 {
 		return 0
 	}
-	if maxW < 14 {
-		maxW = 14
-	}
-	if maxW > upper {
-		maxW = upper
-	}
-	return maxW
+	minCol := min(14, max(4, maxCols-10))
+	return min(max(minCol, maxW), upper)
 }
 
 func (t *Terminal) formatSelectRow(it SelectItem, selected bool, labelCol, maxCols int) string {
@@ -112,30 +74,17 @@ func (t *Terminal) formatSelectRow(it SelectItem, selected bool, labelCol, maxCo
 	if selected {
 		marker = "› "
 	}
-	if it.Description == "" || labelCol <= 0 {
+	width := min(labelCol, maxCols-DisplayWidth(marker))
+	rem := maxCols - DisplayWidth(marker) - width - 2
+	if it.Description == "" || width <= 0 || rem <= 0 {
 		plain := truncateWidth(marker+it.Label, maxCols)
 		if selected {
 			return t.colorize("1;36", plain)
 		}
 		return plain
 	}
-	availLabel := labelCol
-	if maxCols-2 < availLabel {
-		availLabel = maxCols - 2
-	}
-	lbl := truncateWidth(it.Label, availLabel)
-	pad := availLabel - DisplayWidth(lbl) + 2
-	if pad < 2 {
-		pad = 2
-	}
-	rem := maxCols - 2 - DisplayWidth(lbl) - pad
-	if rem <= 0 {
-		plain := truncateWidth(marker+it.Label, maxCols)
-		if selected {
-			return t.colorize("1;36", plain)
-		}
-		return plain
-	}
+	lbl := truncateWidth(it.Label, width)
+	pad := width - DisplayWidth(lbl) + 2
 	desc := truncateWidth(it.Description, rem)
 	if !t.Color() {
 		return marker + lbl + strings.Repeat(" ", pad) + desc

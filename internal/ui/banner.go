@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/king-ly01/lyon-business/internal/i18n"
-	"github.com/mattn/go-runewidth"
 	"github.com/rivo/uniseg"
 )
 
@@ -46,13 +45,13 @@ func styledTint(s string, p [5]int, color bool, attributes, ansiAttributes strin
 }
 func paint(s string, i int, color bool) string { return tint(s, palette[i], color) }
 
-var western = &runewidth.Condition{EastAsianWidth: false, StrictEmojiNeutral: true}
-
-func cells(s string) int { return western.StringWidth(s) }
+func expandTabs(s string) string { return strings.ReplaceAll(s, "\t", "  ") }
+func cells(s string) int         { return uniseg.StringWidth(expandTabs(s)) }
 func fit(s string, n int) string {
+	s = expandTabs(s)
 	g := uniseg.NewGraphemes(s)
 	for g.Next() {
-		n -= cells(g.Str())
+		n -= g.Width()
 		if n < 0 {
 			i, _ := g.Positions()
 			return s[:i]
@@ -61,6 +60,9 @@ func fit(s string, n int) string {
 	return s
 }
 func middle(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if cells(s) <= n {
 		return s
 	}
@@ -69,7 +71,7 @@ func middle(s string, n int) string {
 	g := uniseg.NewGraphemes(s)
 	skip := cells(s) - left
 	for g.Next() {
-		skip -= cells(g.Str())
+		skip -= g.Width()
 		if skip <= 0 {
 			_, i := g.Positions()
 			return a + "…" + s[i:]
@@ -113,7 +115,7 @@ func RenderBanner(info BannerInfo, color bool) string {
 		model = strings.Trim(collapseWhitespace(StripANSI(info.Provider+" / "+info.Model)), " /")
 	}
 	if w < 40 {
-		return "LYON  " + middle(path, w-6) + "\n"
+		return strings.TrimRight(fit("LYON  "+middle(path, w-6), w), " ") + "\n"
 	}
 	sigil := info.Theme == "sigil"
 	mini := w < 76 || info.Density == "compact"

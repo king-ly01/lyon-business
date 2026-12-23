@@ -950,15 +950,7 @@ func gatherReviewContext(workspace, target string) string {
 		fmt.Fprintf(&b, "Diff stat:\n%s\n\n", stat)
 	}
 	if diffOut != "" {
-		const maxReviewDiffBytes = 16 * 1024
-		if len(diffOut) > maxReviewDiffBytes {
-			cut := maxReviewDiffBytes
-			for cut > 0 && !utf8.RuneStart(diffOut[cut]) {
-				cut--
-			}
-			diffOut = diffOut[:cut] + "\n...[diff truncated]"
-		}
-		fmt.Fprintf(&b, "Diff:\n```diff\n%s\n```\n", diffOut)
+		fmt.Fprintf(&b, "Diff:\n```diff\n%s\n```\n", limitDiff(diffOut, 16*1024))
 	} else {
 		b.WriteString("Diff: (no uncommitted diff captured; inspect relevant files or commits with tools as needed)\n")
 	}

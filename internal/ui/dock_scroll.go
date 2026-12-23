@@ -136,17 +136,33 @@ func (tw *TranscriptWriter) Write(p []byte) (int, error) {
 	return tw.w.Write(p)
 }
 
-// Only trusted SGR survives in retained display runs; cursor and OSC sequences
-// are never replayed. Terminal controls and spinner writes use the raw sink.
+// Retain SGR and balanced Markdown links, never cursor or clipboard controls.
 var terminalSeq = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)`)
 
+const closeLink = "\x1b]8;;\x1b\\"
+
 func displayRuns(s string) string {
+	link := false
 	s = terminalSeq.ReplaceAllStringFunc(s, func(v string) string {
+		if v == closeLink && link {
+			link = false
+			return v
+		}
+		if strings.HasPrefix(v, "\x1b]8;;") && strings.HasSuffix(v, "\x1b\\") {
+			url := v[5 : len(v)-2]
+			if (strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "file://")) && cleanText(url) == url && !strings.ContainsAny(url, " \n\t") {
+				link = true
+				return v
+			}
+		}
 		if len(v) >= 3 && v[1] == '[' && v[len(v)-1] == 'm' && strings.Trim(v[2:len(v)-1], "0123456789;:") == "" {
 			return v
 		}
 		return ""
 	})
+	if link {
+		s += closeLink
+	}
 	return strings.Map(func(r rune) rune {
 		if (r < 32 || r >= 127 && r < 160) && r != 27 && r != '\t' && r != '\n' {
 			return -1
@@ -222,13 +238,18 @@ func visualRuns(line string, w int) (string, []rowStart) {
 	w = max(1, w)
 	rows := []rowStart{{}}
 	col := 0
-	style := ""
+	style, link := "", ""
 	var b strings.Builder
+	line = expandTabs(line)
 	for len(line) > 0 {
 		if line[0] == 27 {
 			// Inline table links use zero-width OSC 8 sequences around the label.
 			if strings.HasPrefix(line, "\x1b]8;") {
 				if seq := terminalSeq.FindString(line); seq != "" {
+					link = seq
+					if seq == closeLink || seq == "\x1b]8;;\a" {
+						link = ""
+					}
 					b.WriteString(seq)
 					line = line[len(seq):]
 					continue
@@ -259,12 +280,12 @@ func visualRuns(line string, w int) (string, []rowStart) {
 		for g.Next() {
 			text := g.Str()
 			size := g.Width()
-			if text == "\t" {
-				size = min(w, 8-col%8)
-				text = strings.Repeat(" ", size)
+			// The transcript retains the original cluster for wider repaints.
+			if size > w {
+				text, size = "…", 1
 			}
 			if col > 0 && size > 0 && col+size > w {
-				rows = append(rows, rowStart{b.Len(), style})
+				rows = append(rows, rowStart{b.Len(), link + style})
 				col = 0
 			}
 			b.WriteString(text)
@@ -667,6 +688,9 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 				fmt.Fprintf(&b, "\x1b[%d;1H", 1+start+a-top)
 				b.WriteString(starts[a].style)
 				b.WriteString(line[starts[a].at:stop])
+				if z < len(starts) && strings.HasPrefix(starts[z].style, "\x1b]8;") {
+					b.WriteString(closeLink)
+				}
 				b.WriteString("\x1b[0m")
 			}
 		}

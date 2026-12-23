@@ -39,6 +39,10 @@ func TestCopyCommands(t *testing.T) {
 	if term.CopyMode() {
 		t.Fatal("still clean")
 	}
+	a.handleSlashCommand("/copy-mode classic")
+	if !term.CopyMode() {
+		t.Fatal("classic must map to clean")
+	}
 	a.handleSlashCommand("/copy-mode on")
 	if !term.CopyMode() {
 		t.Fatal("still classic")

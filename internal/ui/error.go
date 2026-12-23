@@ -10,21 +10,20 @@ import (
 var (
 	errorBadge = [5]int{220, 38, 38, 203, 31}
 	errorText  = [5]int{239, 68, 68, 203, 31}
-	errorRail  = [5]int{185, 72, 84, 167, 31}
 )
 
 // RenderError formats a terminal diagnostic without a trailing newline.
-func RenderError(message string, width int, color bool) string {
+func RenderError(message string, _ int, color bool) string {
 	message = strings.TrimSuffix(NormalizePastedText(message), "\n")
 	prefix := styledTint("✗", errorBadge, color, "1;", "1;") + " "
-	rail := "\n" + tint("  │ ", errorRail, color)
-	var b strings.Builder
-	for _, line := range wrapText(message, width-4) {
-		b.WriteString(prefix)
-		b.WriteString(tint(line, errorText, color))
-		prefix = rail
+	lines := strings.Split(message, "\n")
+	for i, line := range lines {
+		lines[i] = tint(displayText(line), errorText, color)
 	}
-	return b.String()
+	if lines[0] == "" {
+		prefix = strings.TrimRight(prefix, " ")
+	}
+	return prefix + strings.Join(lines, "\n")
 }
 
 // ErrorWriter styles complete diagnostics (e.g. flag parser messages) on a

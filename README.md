@@ -251,6 +251,6 @@ lyon-business -p "运行现有测试并报告失败原因" --verify code --stric
 
 ### Copy-friendly terminal output
 
-Interactive replies use terminal soft wrap by default. `/copy-mode off` restores classic frames for future replies; `/copy-mode status` reports the current layout. Use `/copy last` for the exact Markdown, `/copy code` for the last fenced block, `/copy thinking` for visible thinking, or `/copy all` for the assistant's full turn. Rendering alone never writes to the clipboard.
+Interactive replies use terminal soft wrap by default. `/copy-mode off` is accepted for compatibility; legacy `classic` settings use the same frameless layout. Use `/copy last` for the exact Markdown, `/copy code` for the last fenced block, `/copy thinking` for visible thinking, or `/copy all` for the assistant's full turn. Rendering alone never writes to the clipboard.
 
 `LYON_CLIPBOARD=auto` tries the local desktop clipboard, then OSC 52. Over SSH it uses only the terminal. Set `native`, `osc52`, or `off` to override. A terminal can ignore OSC 52; “Sent to terminal” is not a clipboard acknowledgment. Page Up/Down reviews history, End returns to live output, and `LYON_MOUSE=1` opts into mouse reporting instead of the default native drag selection.

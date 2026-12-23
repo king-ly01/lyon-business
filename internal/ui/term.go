@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -539,66 +540,7 @@ func csiKeyEvent(params string, final byte) KeyEvent {
 }
 
 // RuneWidth returns the number of terminal columns occupied by r.
-func RuneWidth(r rune) int {
-	if r == 0 {
-		return 0
-	}
-	if unicode.IsControl(r) {
-		return 0
-	}
-	if unicode.Is(unicode.Mn, r) || unicode.Is(unicode.Me, r) || unicode.Is(unicode.Cf, r) {
-		return 0
-	}
-	if r == '\u200d' || (r >= 0xfe00 && r <= 0xfe0f) {
-		return 0
-	}
-	if isWideRune(r) {
-		return 2
-	}
-	return 1
-}
-
-func isWideRune(r rune) bool {
-	switch {
-	case r >= 0x1100 && r <= 0x115F:
-		return true
-	case r == 0x2329 || r == 0x232A:
-		return true
-	case r >= 0x2E80 && r <= 0x303E:
-		return true
-	case r >= 0x3041 && r <= 0x33FF:
-		return true
-	case r >= 0x3400 && r <= 0x4DBF:
-		return true
-	case r >= 0x4E00 && r <= 0x9FFF:
-		return true
-	case r >= 0xA000 && r <= 0xA4CF:
-		return true
-	case r >= 0xA960 && r <= 0xA97F:
-		return true
-	case r >= 0xAC00 && r <= 0xD7A3:
-		return true
-	case r >= 0xF900 && r <= 0xFAFF:
-		return true
-	case r >= 0xFE10 && r <= 0xFE19:
-		return true
-	case r >= 0xFE30 && r <= 0xFE6F:
-		return true
-	case r >= 0xFF00 && r <= 0xFF60:
-		return true
-	case r >= 0xFFE0 && r <= 0xFFE6:
-		return true
-	case r >= 0x1F300 && r <= 0x1F6FF:
-		return true
-	case r >= 0x1F900 && r <= 0x1F9FF:
-		return true
-	case r >= 0x1FA70 && r <= 0x1FAFF:
-		return true
-	case r >= 0x20000 && r <= 0x3FFFD:
-		return true
-	}
-	return false
-}
+func RuneWidth(r rune) int { return cells(string(r)) }
 
 // StripANSI removes ANSI escape sequences from s.
 func StripANSI(s string) string {
@@ -664,42 +606,17 @@ func NormalizePastedText(s string) string {
 }
 
 // DisplayWidth returns the visible terminal column width of s, ignoring ANSI escapes.
-func DisplayWidth(s string) int {
-	plain := StripANSI(s)
-	w := 0
-	for _, r := range plain {
-		w += RuneWidth(r)
-	}
-	return w
-}
+func DisplayWidth(s string) int { return cells(StripANSI(s)) }
 
 func truncateWidth(s string, maxWidth int) string {
 	if maxWidth <= 0 {
 		return ""
 	}
 	plain := StripANSI(s)
-	if DisplayWidth(plain) <= maxWidth {
-		if strings.ContainsRune(s, 0x1b) {
-			return s
-		}
-		return plain
+	if cells(plain) <= maxWidth {
+		return s
 	}
-	if maxWidth == 1 {
-		return "…"
-	}
-	target := maxWidth - 1
-	var b strings.Builder
-	w := 0
-	for _, r := range plain {
-		rw := RuneWidth(r)
-		if w+rw > target {
-			break
-		}
-		b.WriteRune(r)
-		w += rw
-	}
-	b.WriteRune('…')
-	return b.String()
+	return fit(plain, maxWidth-1) + "…"
 }
 
 // Terminal wraps input/output streams and optional TTY file descriptors.
@@ -722,7 +639,7 @@ type Terminal struct {
 	dec            *keyDecoder
 	buf            *bufio.Reader
 	writeMu        sync.Mutex
-	classic        bool
+	copyModeOff    bool
 	dockHeight     int
 	stateMu        sync.Mutex
 	setTTYMu       sync.Mutex
@@ -1189,19 +1106,7 @@ func (rs *RenderState) Clear() error {
 	return rs.eraseLocked()
 }
 
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
-}
+func itoa(n int) string { return strconv.Itoa(n) }
 
 func (t *Terminal) Display() (string, string) {
 	w, _ := t.Size()
@@ -1217,9 +1122,7 @@ func (t *Terminal) Display() (string, string) {
 			d = "plain"
 		}
 	}
-	if w < 24 {
-		d = "plain"
-	} else if w < 40 && d == "rich" {
+	if w < 40 && d == "rich" {
 		d = "compact"
 	}
 	return d, theme
@@ -1234,13 +1137,9 @@ func (t *Terminal) SetDisplay(key, value string) {
 	}
 }
 
-func (t *Terminal) CopyMode() bool { t.stateMu.Lock(); defer t.stateMu.Unlock(); return !t.classic }
+func (t *Terminal) CopyMode() bool { t.stateMu.Lock(); defer t.stateMu.Unlock(); return !t.copyModeOff }
 func (t *Terminal) SetCopyMode(clean bool) {
 	t.stateMu.Lock()
-	t.classic = !clean
-	active := t.screenRows != 0
+	t.copyModeOff = !clean
 	t.stateMu.Unlock()
-	if active {
-		t.setMouse(clean)
-	}
 }

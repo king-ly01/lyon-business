@@ -23,10 +23,9 @@ func TestCleanTableResponsive(t *testing.T) {
 	if !strings.Contains(strings.ReplaceAll(got, "\n", ""), "目录: "+long) {
 		t.Fatalf("lost content: %q", got)
 	}
-	for _, line := range strings.Split(got, "\n") {
-		if DisplayWidth(line) > 60 || strings.HasSuffix(line, " ") {
-			t.Fatalf("bad wrap: %q", line)
-		}
+	checkRows(t, got, 60)
+	if !strings.Contains(got, long) {
+		t.Fatal("hard-wrapped card")
 	}
 }
 

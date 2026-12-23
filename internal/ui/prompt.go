@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/rivo/uniseg"
 )
 
 type SlashCommand struct {
@@ -202,15 +204,8 @@ func applyLineEdit(buf []rune, cursor int, ke KeyEvent) (newBuf []rune, newCurso
 // rows indent by the same display width.
 func layoutWrappedInput(label string, buf []rune, cursor int, secret bool, cols, maxRows int) ([]string, int, int) {
 	maxLine := max(1, cols-1)
+	label = truncateWidth(label, maxLine-4)
 	labelW := DisplayWidth(label)
-	if labelW > maxLine {
-		label = truncateWidth(label, maxLine)
-		labelW = DisplayWidth(label)
-	}
-	if maxLine > 4 && labelW > maxLine-4 {
-		label = truncateWidth(label, maxLine-4)
-		labelW = DisplayWidth(label)
-	}
 	avail := max(1, maxLine-labelW)
 	if maxRows < 1 {
 		maxRows = 1
@@ -226,34 +221,38 @@ func layoutWrappedInput(label string, buf []rune, cursor int, secret bool, cols,
 	curCol := labelW
 	placed := false
 
-	for i, r := range buf {
-		if i == cursor {
+	g := uniseg.NewGraphemes(string(buf))
+	offset := 0
+	for g.Next() {
+		chunk := g.Str()
+		start := offset
+		offset += len(g.Runes())
+		if secret {
+			chunk = strings.Repeat("*", offset-start)
+		} else if chunk == "\t" {
+			chunk = "  "
+		}
+		width := cells(chunk)
+		last := rows[len(rows)-1]
+		if last.w > 0 && last.w+width > avail {
+			last = &rowBuf{}
+			rows = append(rows, last)
+		}
+		if start <= cursor && cursor < offset {
 			curRow = len(rows) - 1
-			curCol = min(maxLine, labelW+rows[curRow].w)
+			curCol = labelW + last.w
 			placed = true
 		}
-		if r == '\n' && !secret {
+		if chunk == "\n" {
 			rows = append(rows, &rowBuf{})
 			continue
 		}
-		var chunk string
-		if secret {
-			chunk = "*"
-		} else if r == '\t' {
-			chunk = "    "
-		} else {
-			chunk = string(r)
+		if width > avail {
+			chunk = "…"
+			width = 1
 		}
-		for _, dr := range chunk {
-			rw := RuneWidth(dr)
-			last := rows[len(rows)-1]
-			if last.w > 0 && last.w+rw > avail {
-				rows = append(rows, &rowBuf{})
-				last = rows[len(rows)-1]
-			}
-			last.text.WriteRune(dr)
-			last.w += rw
-		}
+		last.text.WriteString(chunk)
+		last.w += width
 	}
 	if !placed {
 		curRow = len(rows) - 1
@@ -302,71 +301,29 @@ func (t *Terminal) buildInputLine(label string, buf []rune, cursor int, secret b
 }
 
 func layoutInputLine(label string, buf []rune, cursor int, secret bool, cols int) (string, string, int) {
-	maxLine := cols - 1
-	if maxLine < 1 {
-		maxLine = 1
-	}
+	maxLine := max(1, cols-1)
+	label = truncateWidth(label, maxLine-4)
 	labelW := DisplayWidth(label)
-	if labelW > maxLine {
-		label = truncateWidth(label, maxLine)
-		labelW = DisplayWidth(label)
-	}
-	if maxLine > 4 && labelW > maxLine-4 {
-		label = truncateWidth(label, maxLine-4)
-		labelW = DisplayWidth(label)
-	}
 	avail := maxLine - labelW
-	if avail < 0 {
-		avail = 0
-	}
-
 	cursor = max(0, min(cursor, len(buf)))
-	dispCursor := cursor
-	var disp []rune
+	text, prefix := string(buf), string(buf[:cursor])
 	if secret {
-		disp = make([]rune, len(buf))
-		for i := range disp {
-			disp[i] = '*'
-		}
+		text = strings.Repeat("*", len(buf))
+		prefix = text[:cursor]
 	} else {
-		disp = make([]rune, 0, len(buf))
-		bufToDisp := make([]int, len(buf)+1)
-		for i, r := range buf {
-			if r == '\t' {
-				disp = append(disp, ' ', ' ', ' ', ' ')
-			} else {
-				disp = append(disp, r)
-			}
-			bufToDisp[i+1] = len(disp)
-		}
-		dispCursor = bufToDisp[cursor]
+		text = strings.ReplaceAll(text, "\t", "    ")
+		prefix = strings.ReplaceAll(prefix, "\t", "    ")
 	}
-	pref := make([]int, len(disp)+1)
-	for i, r := range disp {
-		pref[i+1] = pref[i] + RuneWidth(r)
-	}
-	totalW := pref[len(disp)]
-	cursorW := pref[dispCursor]
-	start := 0
-	if totalW > avail && cursorW >= avail {
-		target := cursorW - avail + 1
-		for start < len(disp) && pref[start] < target {
-			start++
+	// Keep one cell for the caret, scrolling by whole graphemes.
+	col := cells(prefix)
+	if cells(text) > avail {
+		g := uniseg.NewGraphemes(text)
+		for col >= avail && g.Next() {
+			col -= g.Width()
+			text = text[len(g.Str()):]
 		}
 	}
-	end := start
-	for end < len(disp) && pref[end+1]-pref[start] <= avail {
-		end++
-	}
-	visible := string(disp[start:end])
-	cursorCol := labelW + (cursorW - pref[start])
-	if cursorCol < 0 {
-		cursorCol = 0
-	}
-	if cursorCol > maxLine {
-		cursorCol = maxLine
-	}
-	return label, visible, cursorCol
+	return label, fit(text, avail), labelW + max(0, col)
 }
 
 func (t *Terminal) renderPromptMenu(matches []SlashCommand, sel int) []string {

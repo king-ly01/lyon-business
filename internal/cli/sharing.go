@@ -409,24 +409,29 @@ func (a *app) applyShareLink(link *sharing.Link, isTakeover bool) {
 		a.syncEngineUsage(link.Client.TotalUsage())
 	}
 	a.startShareSubscription()
-	hostPID := link.Descriptor.PID
-	hostVer := strings.TrimSpace(link.Descriptor.Version)
-	if link.Client != nil {
-		if pid := link.Client.HostPID(); pid > 0 {
+	hostPID, hostVer := hostIdentity(link.Descriptor, link.Client)
+	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_sharing_attached", a.engine.SessionID, hostPID, link.Descriptor.Addr))
+	if hostVer != Version {
+		fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_sharing_version_mismatch", hostVer, hostPID, Version))
+	}
+}
+
+func hostIdentity(d sharing.Descriptor, client *sharing.AttachClient) (int, string) {
+	hostPID := d.PID
+	hostVer := strings.TrimSpace(d.Version)
+	if client != nil {
+		if pid := client.HostPID(); pid > 0 {
 			hostPID = pid
 		}
-		if v := strings.TrimSpace(link.Client.HostVersion()); v != "" {
+		if v := strings.TrimSpace(client.HostVersion()); v != "" {
 			hostVer = v
 		}
 	}
-	fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_sharing_attached", a.engine.SessionID, hostPID, link.Descriptor.Addr))
-	if hostVer != Version {
-		displayVer := hostVer
-		if displayVer == "" {
-			displayVer = "<0.16.2"
-		}
-		fmt.Fprintln(a.stdout, i18n.T(a.lang, "session_sharing_version_mismatch", displayVer, hostPID, Version))
+	hostVer = strings.TrimPrefix(hostVer, "v")
+	if hostVer == "" {
+		hostVer = "<0.16.2"
 	}
+	return hostPID, hostVer
 }
 
 func (a *app) leaveSessionSharing() {
@@ -1566,14 +1571,7 @@ func (a *app) sharingStatusLine() string {
 		return fmt.Sprintf("host (%s, pid=%d)", d.Addr, d.PID)
 	case a.shareClient != nil:
 		d := a.shareClient.Descriptor()
-		pid := a.shareClient.HostPID()
-		if pid <= 0 {
-			pid = d.PID
-		}
-		ver := a.shareClient.HostVersion()
-		if ver == "" {
-			ver = "<0.16.2"
-		}
+		pid, ver := hostIdentity(d, a.shareClient)
 		return fmt.Sprintf("attached (%s, host pid=%d, v%s)", d.Addr, pid, ver)
 	default:
 		return "local"

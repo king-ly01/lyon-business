@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/king-ly01/lyon-business/internal/i18n"
 	"github.com/king-ly01/lyon-business/internal/model"
@@ -125,12 +124,7 @@ func formatReplayArgs(raw string) string {
 	} else {
 		trimmed = strings.Join(strings.Fields(trimmed), " ")
 	}
-	const maxRunes = 240
-	if utf8.RuneCountInString(trimmed) <= maxRunes {
-		return trimmed
-	}
-	runes := []rune(trimmed)
-	return string(runes[:maxRunes]) + "…"
+	return preview(trimmed, 240, false)
 }
 
 func previewToolOutput(raw string) string {
@@ -138,24 +132,7 @@ func previewToolOutput(raw string) string {
 	if trimmed == "" {
 		return "(empty)"
 	}
-	const (
-		maxLines = 6
-		maxRunes = 360
-	)
-	lines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
-	truncated := false
-	if len(lines) > maxLines {
-		lines = lines[:maxLines]
-		truncated = true
-	}
-	joined := strings.Join(lines, " | ")
-	if utf8.RuneCountInString(joined) > maxRunes {
-		runes := []rune(joined)
-		joined = string(runes[:maxRunes])
-		truncated = true
-	}
-	if truncated {
-		return joined + "…"
-	}
-	return joined
+	const maxLines = 6
+	lines := strings.SplitN(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n", maxLines+1)
+	return preview(strings.Join(lines[:min(maxLines, len(lines))], " | "), 360, len(lines) > maxLines)
 }

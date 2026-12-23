@@ -28,10 +28,9 @@ func (t *Terminal) EnterScreen() func() {
 	}
 	t.screenRows = rows
 	t.transcript = &transcript{}
-	clean := !t.classic
 	t.stateMu.Unlock()
 	seq := "\x1b[?1049h"
-	seq += mouseSequence(clean)
+	seq += mouseSequence()
 	_ = t.writeString(seq + "\x1b[H\x1b[2J" + contentRegion(rows-dockRows))
 	return sync.OnceFunc(func() {
 		t.stateMu.Lock()
@@ -52,14 +51,13 @@ func mouseReporting() bool {
 	return os.Getenv("LYON_MOUSE") != "0"
 }
 
-func mouseSequence(clean bool) string {
-	_ = clean
+func mouseSequence() string {
 	if mouseReporting() {
 		return "\x1b[?1000h\x1b[?1002h\x1b[?1006h"
 	}
 	return "\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 }
-func (t *Terminal) setMouse(clean bool) { _ = t.writeString(mouseSequence(clean)) }
+
 func contentRegion(bottom int) string {
 	if bottom < 2 {
 		return "\x1b[r"
@@ -128,6 +126,9 @@ func (t *Terminal) SetTaskProgress(progress string) {
 }
 
 func dockStatus(left, ready string, width int, color bool) string {
+	if width < 3 {
+		return paint(fit("●", width), 7, color)
+	}
 	ready = fit(dockText(ready), width-3)
 	room := width - 2 - cells(ready)
 	left = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(NormalizePastedText(left))
@@ -143,6 +144,9 @@ func dockMenu(matches []SlashCommand, sel, width, rows int, lang string, color b
 	}
 	start := sel / perPage * perPage
 	end := min(start+perPage, len(matches))
+	if width < 4 {
+		return nil, ""
+	}
 	nameWidth := 0
 	for _, cmd := range matches {
 		nameWidth = max(nameWidth, cells(dockText(canonicalCommandName(cmd.Name))))
