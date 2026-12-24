@@ -598,6 +598,9 @@ read:
 		// Claude Code Esc / Ctrl+C ergonomics:
 		// - Ctrl+C: clears non-empty draft (saves to history); double Ctrl+C exits when empty.
 		// - Esc: menu closes first; double Esc clears non-empty draft (saves to history) or recalls history when empty.
+		if ke.Kind == KeyVoice {
+			return "/voice", false, false, nil
+		}
 		if ke.Kind == KeyCtrlC {
 			lastEscAt = time.Time{}
 			if len(buf) > 0 {

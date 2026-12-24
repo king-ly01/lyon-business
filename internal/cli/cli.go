@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
-const Version = "0.21.0"
+const Version = "0.22.0"
 
 var newModelClient = model.NewClient
 
@@ -115,6 +115,7 @@ type app struct {
 	profile           config.Profile
 	client            *model.Client
 	skills            []skills.Skill
+	nextDraft         string
 	hooks             *hooks.Manager
 	agents            []agents.AgentDef
 	activeAgent       string
@@ -762,6 +763,8 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 		a.docked = true
 		if !opts.Inline {
 			defer term.EnterScreen()()
+		} else if ui.PinnedDockEnabled() {
+			defer term.EnterPrimaryDock()()
 		}
 	}
 	return a.runInteractive()
@@ -1392,7 +1395,15 @@ func (a *app) runHeadless(prompt string) int {
 			}
 			emitJSON(ev)
 			if result.Name == "update_tasks" && result.Status == agent.ToolSucceeded {
-				tasks, done, _ := a.taskProgress()
+				tasks, done, progress := a.taskProgress()
+				if a.term != nil {
+					a.term.SetTaskProgress(progress)
+					steps := make([]ui.TaskStep, 0, len(tasks))
+					for _, t := range tasks {
+						steps = append(steps, ui.TaskStep{Text: t.Text, Status: t.Status})
+					}
+					a.term.SetTaskSteps(steps)
+				}
 				emitJSON(map[string]any{"type": "tasks_updated", "tasks": tasks, "done": done, "total": len(tasks)})
 			}
 		},
@@ -1644,8 +1655,15 @@ func (a *app) runInteractive() int {
 			label = "› "
 			a.redrawScreen()
 			a.term.SetStatus(a.dockStatus())
-			_, _, progress := a.taskProgress()
-			a.term.SetTaskProgress(progress)
+			// AGY-style ephemeral checklist: always clear the floating dock checklist
+			// once a turn finishes/cancels (even at 3/4, failed, or skipped) so stale
+			// rows never hang above `›`. Full history remains available via `/tasks`.
+			a.term.SetTaskSteps(nil)
+			a.term.SetTaskProgress("")
+		}
+		if draft == "" && a.nextDraft != "" {
+			draft = a.nextDraft
+			a.nextDraft = ""
 		}
 		line, canceled, eof, err := a.term.ReadPromptDraft(promptCtx, label, draft, a.slashCommands(), a.history, a.lang)
 		close(promptDone)

@@ -84,8 +84,10 @@ func TestDisplayPTY(t *testing.T) {
 			send("", "› ")
 			for _, q := range []struct{ query, name string }{{"/auto", "/permissions mode autosafe"}, {"/verb", "/verbose"}, {"/mcp", "/mcps"}, {"/mod", "/mode"}} {
 				raw := send(q.query, "["+q.name+"]")
-				cursor := fmt.Sprintf("\r\x1b[%dC", ui.DisplayWidth("› "+q.query))
-				if !strings.HasSuffix(raw, cursor) || !strings.Contains(ui.StripANSI(raw), "› "+q.query) {
+				col := ui.DisplayWidth("› " + q.query)
+				relCursor := fmt.Sprintf("\r\x1b[%dC", col)
+				pinnedCursor := fmt.Sprintf("\x1b[31;%dH\x1b[?2026l", col+1)
+				if (!strings.HasSuffix(raw, relCursor) && !strings.HasSuffix(raw, pinnedCursor)) || !strings.Contains(ui.StripANSI(raw), "› "+q.query) {
 					t.Errorf("prompt %q", raw)
 				}
 				send(strings.Repeat("\x7f", len(q.query)), "› ")

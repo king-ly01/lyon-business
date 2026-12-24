@@ -414,6 +414,7 @@ func TestReadFileImageFromGlobalSkillDir(t *testing.T) {
 		}
 	}
 
+	t.Setenv("LYON_EXTERNAL_SKILLS", "1")
 	allowed := writePNG(filepath.Join(home, ".claude", "skills", "design", "assets", "shot.png"))
 	for _, path := range []string{allowed, "~/.claude/skills/design/assets/shot.png"} {
 		rich, err := tool.ExecuteRich(ctx, imageArgs(t, map[string]any{"path": path}), env)

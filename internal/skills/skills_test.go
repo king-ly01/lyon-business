@@ -111,6 +111,7 @@ func TestDiscoverProjectOverridesGlobal(t *testing.T) {
 	workspace := filepath.Join(root, "workspace")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("LYON_EXTERNAL_SKILLS", "1")
 
 	// Project skill in .lyon-business/skills overrides global config skill.
 	writeFile(t, filepath.Join(workspace, ".lyon-business", "skills", "shared", "SKILL.md"),
@@ -179,15 +180,28 @@ func TestDiscoverEmptyWorkspace(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(root, "home"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(root, "xdg"))
 
+	writeFile(t, filepath.Join(root, "home", ".lyon", "skills", "lyon-home", "SKILL.md"),
+		"---\nname: lyon-home\ndescription: works without workspace\n---\nbody\n")
 	writeFile(t, filepath.Join(root, "home", ".agents", "skills", "home-only", "SKILL.md"),
-		"---\nname: home-only\ndescription: works without workspace\n---\nbody\n")
+		"---\nname: home-only\ndescription: external vendor skill\n---\nbody\n")
 
+	// Default (external skills off): only Lyon-owned skill is discovered.
 	skills, err := Discover("")
 	if err != nil {
 		t.Fatalf("Discover empty workspace: %v", err)
 	}
-	if len(skills) != 1 || skills[0].Name != "home-only" {
-		t.Fatalf("skills = %+v, want only home-only", skills)
+	if len(skills) != 1 || skills[0].Name != "lyon-home" {
+		t.Fatalf("default skills = %+v, want only lyon-home (external excluded)", skills)
+	}
+
+	// Opt-in external skills: external skill is also discovered, sorted after Lyon skill.
+	t.Setenv("LYON_EXTERNAL_SKILLS", "1")
+	skills, err = Discover("")
+	if err != nil {
+		t.Fatalf("Discover empty workspace (external=1): %v", err)
+	}
+	if len(skills) != 2 || skills[0].Name != "lyon-home" || skills[1].Name != "home-only" {
+		t.Fatalf("external=1 skills = %+v, want [lyon-home, home-only]", skills)
 	}
 }
 
@@ -294,21 +308,34 @@ func TestCompatGlobalDirs(t *testing.T) {
 	xdg := filepath.Join(t.TempDir(), "xdg")
 
 	tests := []struct {
-		name string
-		home string
-		xdg  string
-		want []string
+		name     string
+		home     string
+		xdg      string
+		external string
+		want     []string
 	}{
 		{
-			name: "default global dir under HOME, then the shared vendor dirs",
+			name: "default Lyon-only global dirs under HOME (no external vendors)",
 			home: home,
 			want: []string{
 				filepath.Join(home, ".config", "lyon-business", "skills"),
 				filepath.Join(home, ".lyon", "skills"),
+				filepath.Join(home, ".config", "lyon-rust", "skills"),
+				filepath.Join(home, ".config", "lyon", "skills"),
+			},
+		},
+		{
+			name:     "external=1 includes third-party vendor dirs after Lyon dirs",
+			home:     home,
+			external: "1",
+			want: []string{
+				filepath.Join(home, ".config", "lyon-business", "skills"),
+				filepath.Join(home, ".lyon", "skills"),
+				filepath.Join(home, ".config", "lyon-rust", "skills"),
+				filepath.Join(home, ".config", "lyon", "skills"),
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
-				filepath.Join(home, ".config", "lyon-rust", "skills"),
 				filepath.Join(home, ".gemini", "skills"),
 				filepath.Join(home, ".gemini", "antigravity", "skills"),
 				filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "skills"),
@@ -317,16 +344,18 @@ func TestCompatGlobalDirs(t *testing.T) {
 			},
 		},
 		{
-			name: "XDG_CONFIG_HOME wins over HOME for the global dir",
-			home: home,
-			xdg:  xdg,
+			name:     "XDG_CONFIG_HOME wins over HOME for the global dir (external=1)",
+			home:     home,
+			xdg:      xdg,
+			external: "1",
 			want: []string{
 				filepath.Join(xdg, "lyon-business", "skills"),
 				filepath.Join(home, ".lyon", "skills"),
+				filepath.Join(home, ".config", "lyon-rust", "skills"),
+				filepath.Join(home, ".config", "lyon", "skills"),
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
-				filepath.Join(home, ".config", "lyon-rust", "skills"),
 				filepath.Join(home, ".gemini", "skills"),
 				filepath.Join(home, ".gemini", "antigravity", "skills"),
 				filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "skills"),
@@ -352,6 +381,7 @@ func TestCompatGlobalDirs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("HOME", tt.home)
 			t.Setenv("XDG_CONFIG_HOME", tt.xdg)
+			t.Setenv("LYON_EXTERNAL_SKILLS", tt.external)
 			got := CompatGlobalDirs()
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("CompatGlobalDirs() = %q, want %q", got, tt.want)
@@ -365,7 +395,7 @@ func TestCompatGlobalDirs(t *testing.T) {
 	}
 }
 
-// skillRoots lists every directory Discover scans, highest priority first.
+// skillRoots lists every directory Discover scans when external skills are enabled, highest priority first.
 func skillRoots(workspace, home, xdg string) []string {
 	return []string{
 		filepath.Join(workspace, ".lyon-business", "skills"),
@@ -375,10 +405,11 @@ func skillRoots(workspace, home, xdg string) []string {
 		filepath.Join(workspace, ".claude", "skills"),
 		filepath.Join(xdg, "lyon-business", "skills"),
 		filepath.Join(home, ".lyon", "skills"),
+		filepath.Join(home, ".config", "lyon-rust", "skills"),
+		filepath.Join(home, ".config", "lyon", "skills"),
 		filepath.Join(home, ".agents", "skills"),
 		filepath.Join(home, ".codex", "skills"),
 		filepath.Join(home, ".claude", "skills"),
-		filepath.Join(home, ".config", "lyon-rust", "skills"),
 		filepath.Join(home, ".gemini", "skills"),
 		filepath.Join(home, ".gemini", "antigravity", "skills"),
 		filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "skills"),
@@ -396,6 +427,7 @@ func TestDiscoverPriorityAcrossAllDirs(t *testing.T) {
 	ws := filepath.Join(root, "workspace")
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
+	t.Setenv("LYON_EXTERNAL_SKILLS", "1")
 	roots := skillRoots(ws, home, xdg)
 
 	for i, dir := range roots {

@@ -509,6 +509,8 @@ func TestLoadSkillTool(t *testing.T) {
 			t.Errorf("expected no skills available error, got %v", err)
 		}
 
+		// Opt in to external .agents skill directory for this compatibility test.
+		t.Setenv("LYON_EXTERNAL_SKILLS", "1")
 		// Populate .lyon-business/skills/my-skill/SKILL.md and .agents/skills/helper-skill/SKILL.md.
 		mySkillDir := filepath.Join(realWS, ".lyon-business", "skills", "my-skill")
 		if err := os.MkdirAll(mySkillDir, 0o755); err != nil {

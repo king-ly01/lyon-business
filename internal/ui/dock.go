@@ -16,6 +16,45 @@ const (
 	rowEndSeq   = "\x1b[?7h"
 )
 
+// PinnedDockEnabled reports whether primary-screen DECSTBM bottom-pinned dock
+// is active (default true; set LYON_PINNED_DOCK=0 to opt out).
+func PinnedDockEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("LYON_PINNED_DOCK")))
+	return v != "0" && v != "false" && v != "off" && v != "no"
+}
+
+// EnterPrimaryDock reserves the bottom dock on the primary screen using
+// DECSTBM (top margin = 1), preserving native terminal scrollback and mouse
+// wheel/zoom while keeping the input + task checklist + status bar locked to
+// the exact bottom rows of the terminal.
+func (t *Terminal) EnterPrimaryDock() func() {
+	if !t.FullScreen() || !PinnedDockEnabled() {
+		return func() {}
+	}
+	_, rows := t.Size()
+	t.stateMu.Lock()
+	if t.screenRows != 0 {
+		t.stateMu.Unlock()
+		return func() {}
+	}
+	t.screenRows = rows
+	t.primaryDock = true
+	t.transcript = &transcript{}
+	t.stateMu.Unlock()
+	_ = t.writeString("\x1b[H\x1b[2J" + contentRegion(rows-dockRows) + savePos)
+	return sync.OnceFunc(func() {
+		_, curRows := t.Size()
+		t.stateMu.Lock()
+		t.screenRows = 0
+		t.primaryDock = false
+		if t.transcript != nil {
+			t.transcript.reset()
+		}
+		t.stateMu.Unlock()
+		_ = t.writeString(fmt.Sprintf("\x1b[r\x1b[%d;1H\r\n", max(1, curRows)))
+	})
+}
+
 // EnterScreen reserves the dock before the banner or any replay is printed.
 // DECSTBM homes the cursor, so set it here and not after writing the banner.
 func (t *Terminal) EnterScreen() func() {
@@ -121,6 +160,104 @@ func TaskProgress(done, total int, active string) string {
 	return label + " ▸ " + dockText(active)
 }
 
+// TaskStep represents one structured row in the AGY-style live task checklist.
+type TaskStep struct {
+	Text   string
+	Status string // "completed" | "in_progress" | "pending" | "failed" | "skipped"
+}
+
+func (t *Terminal) SetTaskSteps(steps []TaskStep) {
+	t.stateMu.Lock()
+	if len(steps) == 0 {
+		t.taskSteps = nil
+		t.taskProgress = ""
+	} else {
+		cp := make([]TaskStep, len(steps))
+		copy(cp, steps)
+		t.taskSteps = cp
+	}
+	t.stateMu.Unlock()
+}
+
+func taskPanelLines(steps []TaskStep, width, maxRows int, color bool) []string {
+	if len(steps) == 0 || width < 12 || maxRows < 2 {
+		return nil
+	}
+	total := len(steps)
+	done := 0
+	for _, s := range steps {
+		if s.Status == "completed" {
+			done++
+		}
+	}
+	headerPlain := fmt.Sprintf("  ▸ 任务清单 · %d/%d", done, total)
+	headerTone := 4
+	if done == total {
+		headerPlain = fmt.Sprintf("  ✓ 任务清单 · %d/%d", done, total)
+		headerTone = 3
+	}
+	lines := make([]string, 0, min(total, maxRows)+1)
+	lines = append(lines, paint(fit(headerPlain, width), headerTone, color))
+
+	// Reserve 1 row for header; if steps overflow remaining slots, center the
+	// sliding window on the active in_progress (or next pending) step so the
+	// currently executing row is NEVER truncated off on short terminals.
+	avail := maxRows - 1
+	maxVisible := min(5, avail)
+	start, end := 0, total
+	if total > maxVisible {
+		// If we have room for an overflow footer line, reserve 1 slot for it.
+		stepSlots := maxVisible
+		if stepSlots >= 2 {
+			stepSlots--
+		}
+		focus := total - 1
+		for i, s := range steps {
+			if s.Status == "in_progress" {
+				focus = i
+				break
+			}
+		}
+		if focus == total-1 {
+			for i, s := range steps {
+				if s.Status == "pending" {
+					focus = i
+					break
+				}
+			}
+		}
+		if stepSlots == 1 {
+			start = focus
+		} else {
+			start = max(0, min(focus-1, total-stepSlots))
+		}
+		end = min(total, start+stepSlots)
+	}
+	for _, s := range steps[start:end] {
+		glyph, tone := "○", 1
+		switch s.Status {
+		case "completed":
+			glyph, tone = "✓", 3
+		case "in_progress":
+			glyph, tone = "▸", 4
+		case "failed":
+			glyph, tone = "✗", 5
+		case "skipped":
+			glyph, tone = "–", 1
+		}
+		title := fit(dockText(s.Text), max(1, width-6))
+		if s.Status == "completed" || s.Status == "skipped" {
+			lines = append(lines, "    "+paint(glyph, tone, color)+" "+paint(title, 1, color))
+		} else {
+			lines = append(lines, "    "+paint(glyph, tone, color)+" "+title)
+		}
+	}
+	if end < total && len(lines) < maxRows {
+		lines = append(lines, paint(fit(fmt.Sprintf("    … +%d 项", total-end), width), 1, color))
+	}
+	return lines
+}
+
 func (t *Terminal) SetTaskProgress(progress string) {
 	t.stateMu.Lock()
 	t.taskProgress = progress
@@ -223,7 +360,12 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 	width := max(0, cols-1) // Keep ConPTY out of right-margin autowrap.
 	t.stateMu.Lock()
 	left, ready, screenRows := t.statusLeft, t.statusReady, t.screenRows
-	if t.taskProgress != "" {
+	var steps []TaskStep
+	if len(t.taskSteps) > 0 {
+		steps = make([]TaskStep, len(t.taskSteps))
+		copy(steps, t.taskSteps)
+	}
+	if len(steps) == 0 && t.taskProgress != "" {
 		left = t.taskProgress
 	}
 	if screenRows != 0 {
@@ -261,6 +403,13 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 		return d.inline.RenderWithCursor(inputLines, cursorRow, col)
 	}
 	menu, status := dockMenu(matches, sel, width, rows, d.lang, color)
+	var panel []string
+	if len(menu) == 0 && len(steps) > 0 {
+		maxPanel := min(7, max(0, rows-dockRows-len(inputLines)-2))
+		if maxPanel >= 2 {
+			panel = taskPanelLines(steps, width, maxPanel, color)
+		}
+	}
 	if len(menu) == 0 {
 		if transientHint != "" {
 			left, ready = transientHint, ""
@@ -271,8 +420,9 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 			status = dockStatus(left, ready, width, color)
 		}
 	}
-	lines := make([]string, 0, len(menu)+len(inputLines)+2)
+	lines := make([]string, 0, len(menu)+len(panel)+len(inputLines)+2)
 	lines = append(lines, menu...)
+	lines = append(lines, panel...)
 	lines = append(lines, paint(strings.Repeat("─", width), 0, color))
 	promptStartIdx := len(lines)
 	lines = append(lines, inputLines...)
@@ -285,6 +435,7 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 	t.dockHeight = len(lines)
 	t.stateMu.Unlock()
 	var b strings.Builder
+	b.WriteString("\x1b[?2026h")
 	// Either dimension redraws every row: the rows moved, or the lines were
 	// padded for a width that is no longer there.
 	changed := d.cols != cols || d.rows != rows || len(d.lines) != len(lines)
@@ -312,7 +463,7 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 		}
 	}
 	cursorScreenRow := rows - len(lines) + 1 + promptStartIdx + cursorRow
-	fmt.Fprintf(&b, "\x1b[%d;%dH", cursorScreenRow, col+1)
+	fmt.Fprintf(&b, "\x1b[%d;%dH\x1b[?2026l", cursorScreenRow, col+1)
 	d.cols, d.rows, d.lines = cols, rows, lines
 	return t.writeString(b.String())
 }

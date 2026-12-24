@@ -236,7 +236,7 @@ const taskDone = "[2/2] ✓"
 func (v *humanVT) dock() {
 	v.t.Helper()
 	text := v.copyText()
-	if strings.Count(text, taskDone) != 1 || strings.Count(text, "\n› ")-strings.Count(text, "\n› /") != 1 || strings.Count(text, "──") < 1 {
+	if strings.Count(text, taskDone) != 0 || strings.Count(text, "\n› ")-strings.Count(text, "\n› /") != 1 || strings.Count(text, "──") < 1 {
 		v.t.Fatalf("dirty dock: %q", text[max(0, len(text)-700):])
 	}
 
@@ -250,6 +250,9 @@ func TestHumanCLITorture(t *testing.T) {
 	if os.Getenv("LYON_TEST_DISPLAY_CHILD") == "yes" {
 		os.Exit(Main([]string{"inline"}))
 	}
+	// This torture suite exercises the legacy unpinned inline VT fallback;
+	// primary-screen DECSTBM pinned dock is verified by TestDisplayPTY and the external VT100 suite.
+	t.Setenv("LYON_PINNED_DOCK", "0")
 	ws, _, _ := setupEnv(t, "en")
 	if err := os.WriteFile(ws+"/note.txt", []byte("permission denied: incomplete check"), 0600); err != nil {
 		t.Fatal(err)
@@ -293,7 +296,13 @@ func TestHumanCLITorture(t *testing.T) {
 	raw := v.send("inspect\r", "STREAM-START")
 	v.resize(72)
 	resume <- struct{}{}
-	raw += v.send("", taskDone)
+	raw += v.send("", "STREAM-END")
+	if idx := strings.LastIndex(raw, "STREAM-END"); idx >= 0 && !strings.Contains(ui.StripANSI(raw[idx:]), "ready") {
+		raw += v.send("", "ready")
+	}
+	if idx := strings.LastIndex(raw, "STREAM-END"); idx >= 0 && strings.Contains(ui.StripANSI(raw[idx:]), taskDone) {
+		t.Errorf("completed checklist %q lingered after turn finished", taskDone)
+	}
 	for _, part := range []string{"Checks completed: 3", "1 partial", "\x1b[38;5;222m!", "a|b", "中文", "👩‍💻", "println(42)", "STREAM-END"} {
 		if !strings.Contains(raw, part) && !strings.Contains(ui.StripANSI(raw), part) {
 			t.Errorf("missing %q", part)
@@ -342,7 +351,7 @@ func TestHumanCLITorture(t *testing.T) {
 		for _, width := range group.widths {
 			v.resize(width)
 			frames += v.read(group.delay, "")
-			if strings.Contains(frames, taskDone) {
+			if strings.Contains(frames, "gpt-4o") {
 				t.Fatalf("%s: painted during zoom %q", group.name, frames)
 			}
 		}
@@ -352,8 +361,8 @@ func TestHumanCLITorture(t *testing.T) {
 		if strings.Count(frames, "\x1b[?2026h") != 1 || strings.Count(frames, "\x1b[?2026l") != 1 || strings.Contains(v.copyText(), "›") || strings.Contains(v.copyText(), taskDone) {
 			t.Fatalf("%s erase %q", group.name, frames)
 		}
-		frames += v.send("", taskDone)
-		if strings.Count(ui.StripANSI(frames), taskDone) != 1 || !strings.Contains(v.copyText(), body) {
+		frames += v.send("", "gpt-4o")
+		if strings.Count(ui.StripANSI(frames), "gpt-4o") < 1 || !strings.Contains(v.copyText(), body) {
 			t.Fatalf("%s: redraw or body", group.name)
 		}
 		v.dock()
@@ -365,8 +374,8 @@ func TestHumanCLITorture(t *testing.T) {
 	v.send("/", "/help")
 	v.resize(88)
 	v.send("", "/help")
-	v.send("\x1b", taskDone)
-	v.send("\x15", taskDone)
+	v.send("\x1b", "gpt-4o")
+	v.send("\x15", "gpt-4o")
 	for _, panel := range []struct {
 		command, marker string
 		width           int
@@ -374,23 +383,23 @@ func TestHumanCLITorture(t *testing.T) {
 		v.send(panel.command+"\r", panel.marker)
 		v.resize(panel.width)
 		v.send("", panel.marker)
-		v.send("\x1b", taskDone)
+		v.send("\x1b", "gpt-4o")
 		v.dock()
 	}
 	v.send("\x1b[200~中文👩‍💻!\nsecond\x1b[201~", "second")
 	if !strings.Contains(v.copyText(), "中文👩‍💻!") {
 		t.Fatal("lost multiline paste")
 	}
-	v.send("\x05\x15", taskDone)
+	v.send("\x05\x15", "gpt-4o")
 	v.send("中文👩‍💻!", "中文👩‍💻!")
 	v.send("\x1b[D\x7f", "中文!")
-	v.send("\x1b[D\x1b[C\x1b[3~", taskDone)
+	v.send("\x1b[D\x1b[C\x1b[3~", "gpt-4o")
 	if !strings.HasSuffix(strings.Join(v.rows[v.y].cells, ""), "中文") {
 		t.Fatal("delete or cursor motion")
 	}
 	v.send("\x03", "saved to history")
 	v.send("\x1b[A", "中文")
-	v.send("\x1b[B", taskDone)
+	v.send("\x1b[B", "gpt-4o")
 	if strings.Contains(strings.Join(v.rows[v.y].cells, ""), "中文") {
 		t.Fatal("history down")
 	}

@@ -743,6 +743,7 @@ func TestReadFileGlobalSkillAllowlist(t *testing.T) {
 	t.Setenv("HOME", homeLink)
 	t.Setenv("XDG_CONFIG_HOME", xdgLink)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("LYON_EXTERNAL_SKILLS", "1")
 	env := &Env{Workspace: ws}
 
 	type fixture struct {
@@ -880,6 +881,7 @@ func TestLoadSkillToolCompatGlobalSkills(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("LYON_EXTERNAL_SKILLS", "1")
 
 	global := map[string]string{
 		"config-skill": skillFixture(t, filepath.Join(xdg, "lyon-business", "skills"), "config-skill", "body"),

@@ -58,6 +58,7 @@ const (
 	KeyMouseDrag
 	KeyMouseUp
 	KeyPaste
+	KeyVoice
 )
 
 const maxBracketedPasteBytes = 1 << 20
@@ -344,6 +345,8 @@ func (d *keyDecoder) readEscape() KeyEvent {
 				}
 			}
 		}
+	case 'v', 'V':
+		return KeyEvent{Kind: KeyVoice}
 	case 'O':
 		fb, got, rerr := d.readByte(30*time.Millisecond, true)
 		if rerr != nil || !got {
@@ -453,6 +456,8 @@ func csiKeyEvent(params string, final byte) KeyEvent {
 			return KeyEvent{Kind: KeyPageUp}
 		case "6":
 			return KeyEvent{Kind: KeyPageDown}
+		case "19":
+			return KeyEvent{Kind: KeyVoice}
 		}
 	}
 	return KeyEvent{Kind: KeyUnknown}
@@ -585,8 +590,10 @@ type Terminal struct {
 	density, theme string
 	statusLeft     string
 	taskProgress   string
+	taskSteps      []TaskStep
 	statusReady    string
 	screenRows     int
+	primaryDock    bool
 	transcript     *transcript
 	in             io.Reader
 	out            io.Writer

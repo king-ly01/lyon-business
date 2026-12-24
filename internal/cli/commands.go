@@ -93,7 +93,8 @@ func init() {
 		{"/diff", noArg, "cmd_diff", nil, simple((*app).cmdDiff)},
 		{"/cd", optionalArg, "cmd_cd", nil, option((*app).cmdCD)},
 		{"/tasks", optionalArg, "cmd_tasks", nil, option((*app).cmdTasks)},
-		{"/skills", noArg, "skills_title", nil, simple((*app).cmdSkills)},
+		{"/skills", optionalArg, "skills_title", nil, option((*app).cmdSkills)},
+		{"/voice", optionalArg, "多国语言高精度语音输入（Alt+V / F8）：/voice [lang|translate|autosend|polish|config|glossary|音频路径]", nil, option((*app).cmdVoice)},
 		{"/hooks", optionalArg, "cmd_hooks", nil, (*app).cmdHooks},
 		{"/agents", optionalArg, "cmd_agents", nil, (*app).cmdAgents},
 		{"/mcps", optionalArg, "cmd_mcps", []string{"/mcp"}, (*app).cmdMCPs},
@@ -263,6 +264,28 @@ func (a *app) handleSlashCommand(line string) bool {
 		if run := commandActions[cmd]; run != nil {
 			err = run(a, arg)
 			break
+		}
+		if skillName, ok := strings.CutPrefix(cmd, "/"); ok && skillName != "" {
+			for _, sk := range skills.Catalog(a.workspace) {
+				if strings.EqualFold(sk.Name, skillName) {
+					if strings.TrimSpace(arg) == "" && a.term != nil && a.term.TTY() {
+						a.nextDraft = "/" + sk.Name + " "
+						return false
+					}
+					body, fmtErr := sk.Format()
+					if fmtErr != nil {
+						err = fmtErr
+						break
+					}
+					userTask := strings.TrimSpace(arg)
+					if userTask == "" {
+						userTask = "请按技能要求执行当前任务。"
+					}
+					prompt := fmt.Sprintf("[Skill: %s]\n%s\n\n---\nUser request:\n%s", sk.Name, body, userTask)
+					a.runAgentTurn(prompt)
+					return false
+				}
+			}
 		}
 		ui.PrintError(a.stdout, "Unknown command: "+fields[0]+". Use /help for available commands.")
 	}
@@ -2594,7 +2617,42 @@ func (a *app) cmdTasks(arg string) {
 	}
 }
 
-func (a *app) cmdSkills() {
+func (a *app) cmdSkills(arg string) {
+	trimmed := strings.TrimSpace(arg)
+	if strings.HasPrefix(strings.ToLower(trimmed), "external") {
+		sub := strings.ToLower(strings.TrimSpace(trimmed[len("external"):]))
+		switch sub {
+		case "", "status":
+			status := "已关闭（仅显示 Lyon 自有技能）"
+			if skills.ExternalSkillsEnabled() {
+				status = "已开启"
+			}
+			fmt.Fprintf(a.stdout, "外部第三方工具技能（.codex/.claude/.cursor/.gemini）：%s（用法：/skills external on|off）\n", status)
+		case "on", "1", "true":
+			if err := skills.SetExternalSkills(true); err != nil {
+				ui.PrintError(a.stderr, err.Error())
+				return
+			}
+			fmt.Fprintln(a.stdout, "已开启外部第三方工具技能发现。")
+		case "off", "0", "false":
+			if err := skills.SetExternalSkills(false); err != nil {
+				ui.PrintError(a.stderr, err.Error())
+				return
+			}
+			fmt.Fprintln(a.stdout, "已关闭外部第三方工具技能发现（仅显示 Lyon 自有与内置技能）。")
+		default:
+			fmt.Fprintln(a.stdout, "用法：/skills external [on|off|status]")
+		}
+		if a.workspace != "" {
+			if found, err := skills.Discover(a.workspace); err == nil {
+				a.skills = found
+				if a.engine != nil {
+					a.engine.Skills = found
+				}
+			}
+		}
+		return
+	}
 	if a.workspace != "" {
 		if found, err := skills.Discover(a.workspace); err == nil {
 			a.skills = found
@@ -2605,21 +2663,35 @@ func (a *app) cmdSkills() {
 			fmt.Fprintln(a.stdout, err)
 		}
 	}
+	catalog := skills.Catalog(a.workspace)
+	if (strings.EqualFold(trimmed, "pick") || strings.EqualFold(trimmed, "select")) && a.term != nil && a.term.TTY() && len(catalog) > 0 {
+		items := make([]ui.SelectItem, 0, len(catalog))
+		for _, sk := range catalog {
+			desc := "[" + sk.SourceBadge() + "]"
+			if sk.Description != "" {
+				desc += " " + sk.Description
+			}
+			items = append(items, ui.SelectItem{
+				Label:       "/" + sk.Name,
+				Value:       sk.Name,
+				Description: desc,
+			})
+		}
+		_, item, canceled, err := a.term.SelectOne("/skills", items, false)
+		if !canceled && err == nil && item.Value != "" {
+			a.nextDraft = "/" + item.Value + " "
+		}
+		return
+	}
 	a.printMessage("skills_title")
-	if len(a.skills) == 0 {
+	if len(catalog) == 0 {
 		a.printMessage("no_skills")
 		return
 	}
-	for _, skill := range a.skills {
-		line := "  " + skill.Name
-		if skill.Scope != "" {
-			line += " [" + skill.Scope + "]"
-		}
+	for _, skill := range catalog {
+		line := "  /" + skill.Name + " [" + skill.SourceBadge() + "]"
 		if skill.Description != "" {
 			line += " — " + skill.Description
-		}
-		if skill.Path != "" {
-			line += " (" + skill.Path + ")"
 		}
 		fmt.Fprintln(a.stdout, line)
 	}

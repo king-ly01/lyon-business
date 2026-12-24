@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -35,6 +36,7 @@ type DirSpec struct {
 const (
 	ScopeProject = "project"
 	ScopeGlobal  = "global"
+	ScopeBuiltin = "builtin"
 
 	maxPromptBodyBytes  = 2000
 	maxSkillFileBytes   = 1 << 20
@@ -44,6 +46,167 @@ const (
 	// directory can be resolved. It is informational and not expected to exist.
 	defaultGlobalDir = "~/.config/lyon-business/skills"
 )
+
+func externalSkillsFlagPath() string {
+	if cfgDir, err := config.ConfigDir(); err == nil {
+		if cfgDir = strings.TrimSpace(cfgDir); cfgDir != "" {
+			return filepath.Join(cfgDir, "external-skills")
+		}
+	}
+	return ""
+}
+
+// ExternalSkillsEnabled reports whether third-party tool skill directories
+// (.codex/.claude/.cursor/.gemini/.opencode/.agents) are included in discovery.
+// Defaults to false so Lyon shows only its own skills unless opted in.
+func ExternalSkillsEnabled() bool {
+	if raw, ok := os.LookupEnv("LYON_EXTERNAL_SKILLS"); ok {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "1", "true", "on", "yes":
+			return true
+		case "0", "false", "off", "no":
+			return false
+		}
+	}
+	flagPath := externalSkillsFlagPath()
+	if flagPath == "" {
+		return false
+	}
+	data, err := os.ReadFile(flagPath)
+	if err != nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(string(data))) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+// SetExternalSkills persists whether third-party tool skill directories are discovered.
+func SetExternalSkills(on bool) error {
+	flagPath := externalSkillsFlagPath()
+	if flagPath == "" {
+		return fmt.Errorf("cannot resolve Lyon Business config directory")
+	}
+	if err := os.MkdirAll(filepath.Dir(flagPath), 0o700); err != nil {
+		return err
+	}
+	val := "off\n"
+	if on {
+		val = "on\n"
+	}
+	return os.WriteFile(flagPath, []byte(val), 0o600)
+}
+
+// ExternalVendor returns the third-party tool name if this skill lives under an
+// external vendor directory, or "" for Lyon-owned skills.
+func (s Skill) ExternalVendor() string {
+	loc := strings.ToLower(filepath.ToSlash(s.Path))
+	switch {
+	case strings.Contains(loc, "/.codex/") || strings.HasPrefix(loc, ".codex/"):
+		return "Codex"
+	case strings.Contains(loc, "/.claude/") || strings.HasPrefix(loc, ".claude/"):
+		return "Claude"
+	case strings.Contains(loc, "/.cursor/") || strings.HasPrefix(loc, ".cursor/"):
+		return "Cursor"
+	case strings.Contains(loc, "/.gemini/") || strings.HasPrefix(loc, ".gemini/"):
+		return "Gemini"
+	case strings.Contains(loc, "/.opencode/") || strings.HasPrefix(loc, ".opencode/"):
+		return "OpenCode"
+	case strings.Contains(loc, "/.agents/") || strings.HasPrefix(loc, ".agents/"):
+		return "Agents"
+	default:
+		return ""
+	}
+}
+
+// IsBuiltin reports whether the skill is a native Lyon built-in skill.
+func (s Skill) IsBuiltin() bool {
+	return s.Scope == ScopeBuiltin || strings.HasPrefix(s.Path, "builtin/")
+}
+
+// SortRank orders Lyon-owned skills ahead of external ones:
+// 0 = Project, 1 = Lyon Global, 2 = Lyon Builtin, 3 = External.
+func (s Skill) SortRank() int {
+	if s.ExternalVendor() != "" {
+		return 3
+	}
+	if s.IsBuiltin() {
+		return 2
+	}
+	if s.Scope == ScopeGlobal {
+		return 1
+	}
+	return 0
+}
+
+// SourceBadge returns a short human-readable origin badge for /skills UI.
+func (s Skill) SourceBadge() string {
+	if vendor := s.ExternalVendor(); vendor != "" {
+		return "外部·" + vendor
+	}
+	if s.IsBuiltin() {
+		return "Lyon 内置"
+	}
+	if s.Scope == ScopeGlobal {
+		return "Lyon"
+	}
+	return "项目"
+}
+
+// BuiltinSkills returns Lyon Business's built-in native skill catalog.
+func BuiltinSkills() []Skill {
+	defs := []struct {
+		name string
+		desc string
+		body string
+	}{
+		{"code-review", "系统化代码审查：正确性、边界条件、安全与性能回归核查", "# Code Review\n1. 先阅读改动上下文与调用方，逐项检查正确性、并发安全、错误处理、边界条件与资源泄漏。\n2. 优先标出阻断级/高危缺陷，给出最小修复建议与对应测试。\n3. 避免无关风格吹毛求疵，先给清晰结论与证据文件路径。"},
+		{"systematic-debugging", "系统化排错：复现、二分定位根因、最小修复与回归测试", "# Systematic Debugging\n1. 先收集真实报错/日志/状态并构造最小复现，禁止盲猜乱改。\n2. 沿数据流逐层验证假设，锁定根因后再一次性做最小闭环修改。\n3. 补写回归测试并重新验证原复现路径与关联测试全通过。"},
+		{"plan", "复杂任务架构设计：先调研影响面、列可执行方案与验收标准，再分步落地", "# Plan\n1. 先只读调研受影响模块、数据流与现有测试，明确约束与风险。\n2. 拆解为清晰有序的最小可验证步骤，标注待用户确认的关键决策。\n3. 获批后按步骤逐项落地并同步更新任务进度与回归验证结果。"},
+		{"refactor", "安全重构：保持外部行为零回归的前提下消除重复、降低复杂度", "# Refactor\n1. 先确认现有测试覆盖率，对关键路径补齐保护性测试。\n2. 每次小步提取或化简后立即跑测试与静态检查，确保零警告、零行为漂移。\n3. 清理死代码与冗余依赖，输出清晰变更摘要。"},
+		{"test-suite", "补齐高价值单元测试、边界/并发竞态测试与真实端到端回归测试", "# Test Suite\n1. 覆盖核心正常路径、边界空值、错误恢复与并发安全。\n2. 优先用隔离临时目录与本地回环服务，不污染用户真实环境。\n3. 跑通全部新增与既有测试，确认 100% 稳定通过。"},
+		{"office-documents", "原生零脚本 DOCX / XLSX（含实时公式）/ PPTX 制作与排版验真", "# Office Documents\n1. 优先用原生工具或标准库生成结构清晰、无公式错误、样式统一的办公文档。\n2. 完成后执行版面与数据复核，确认无乱码、无截断、数值准确。"},
+		{"visual-qa-check", "渲染截图、图表与界面视觉像素级巡检，核对排版与截断缺陷", "# Visual QA Check\n1. 实际渲染并查看视觉输出，逐项核查重叠、裁切、换行错位与对比度。\n2. 修复缺陷后重新渲染对比，直到无肉眼可见排版瑕疵。"},
+		{"cad-3d-modeling", "参数化 3D 建模（STL / OBJ / 3MF）、几何校验与多视图预览", "# CAD 3D Modeling\n1. 明确尺寸单位、公差与装配约束，生成可复现的参数化模型。\n2. 校验流形完整性、边界盒与多角度渲染预览。"},
+		{"multi-agent-swarm", "多子智能体并行协作、任务拆解、上下文隔离与结果汇总", "# Multi-Agent Swarm\n1. 按独立文件/模块拆分无冲突子任务，并行派发并明确验收标准。\n2. 汇总各子任务结果后统一执行集成构建与端到端回归验证。"},
+	}
+	out := make([]Skill, 0, len(defs))
+	for _, d := range defs {
+		out = append(out, Skill{
+			Name:        d.name,
+			Description: d.desc,
+			Path:        "builtin/" + d.name + "/SKILL.md",
+			Body:        d.body,
+			Scope:       ScopeBuiltin,
+		})
+	}
+	return out
+}
+
+// Catalog returns discovered skills combined with Lyon's built-in skills,
+// deduplicated by name and sorted Project -> Lyon Global -> Lyon Builtin -> External.
+func Catalog(workspace string) []Skill {
+	found, _ := Discover(workspace)
+	seen := make(map[string]struct{}, len(found)+12)
+	out := make([]Skill, 0, len(found)+12)
+	for _, s := range found {
+		seen[s.Name] = struct{}{}
+		out = append(out, s)
+	}
+	for _, b := range BuiltinSkills() {
+		if _, ok := seen[b.Name]; !ok {
+			seen[b.Name] = struct{}{}
+			out = append(out, b)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].SortRank() < out[j].SortRank()
+	})
+	return out
+}
 
 // GlobalDir returns Lyon Business's global skills directory: "skills" under the config
 // directory ($XDG_CONFIG_HOME/lyon-business or ~/.config/lyon-business). If the config
@@ -74,12 +237,12 @@ func ProjectDir(workspace string) string {
 	return config.WorkspacePath(workspace, "skills")
 }
 
-var sharedVendors = [...]string{".lyon", ".agents", ".codex", ".claude"}
+var lyonVendors = [...]string{".lyon"}
+var externalVendors = [...]string{".agents", ".codex", ".claude"}
 
-// CompatGlobalDirs lists native, plugin and shared skills in priority order.
-// Unresolvable entries
-// (the literal "~" fallback, empty paths) and duplicates are omitted, so the
-// earliest occurrence of a directory wins.
+// CompatGlobalDirs lists native, plugin and (when opted in) external shared skills
+// in priority order. Unresolvable entries (the literal "~" fallback, empty paths)
+// and duplicates are omitted, so the earliest occurrence of a directory wins.
 func CompatGlobalDirs() []string {
 	candidates := []string{GlobalDir()}
 	candidates = append(candidates, plugins.InstalledSkillDirs(plugins.PluginsRoot())...)
@@ -88,18 +251,26 @@ func CompatGlobalDirs() []string {
 	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if home = strings.TrimSpace(home); home != "" {
-			for _, vendor := range sharedVendors {
+			for _, vendor := range lyonVendors {
 				candidates = append(candidates, filepath.Join(home, vendor, "skills"))
 			}
-			for _, extra := range []string{
-				filepath.Join(".config", "lyon-rust", "skills"),
-				filepath.Join(".gemini", "skills"),
-				filepath.Join(".gemini", "antigravity", "skills"),
-				filepath.Join(".gemini", "antigravity-cli", "builtin", "skills"),
-				filepath.Join(".cursor", "skills"),
-				filepath.Join(".opencode", "skills"),
-			} {
-				candidates = append(candidates, filepath.Join(home, extra))
+			candidates = append(candidates,
+				filepath.Join(home, ".config", "lyon-rust", "skills"),
+				filepath.Join(home, ".config", "lyon", "skills"),
+			)
+			if ExternalSkillsEnabled() {
+				for _, vendor := range externalVendors {
+					candidates = append(candidates, filepath.Join(home, vendor, "skills"))
+				}
+				for _, extra := range []string{
+					filepath.Join(".gemini", "skills"),
+					filepath.Join(".gemini", "antigravity", "skills"),
+					filepath.Join(".gemini", "antigravity-cli", "builtin", "skills"),
+					filepath.Join(".cursor", "skills"),
+					filepath.Join(".opencode", "skills"),
+				} {
+					candidates = append(candidates, filepath.Join(home, extra))
+				}
 			}
 		}
 	}
@@ -128,14 +299,26 @@ func Discover(workspace string) ([]Skill, error) {
 	workspace = strings.TrimSpace(workspace)
 	if workspace != "" {
 		specs = append(specs, DirSpec{Dir: ProjectDir(workspace), Scope: ScopeProject})
-		for _, vendor := range sharedVendors {
+		for _, vendor := range lyonVendors {
 			specs = append(specs, DirSpec{Dir: filepath.Join(workspace, vendor, "skills"), Scope: ScopeProject})
+		}
+		if ExternalSkillsEnabled() {
+			for _, vendor := range externalVendors {
+				specs = append(specs, DirSpec{Dir: filepath.Join(workspace, vendor, "skills"), Scope: ScopeProject})
+			}
 		}
 	}
 	for _, dir := range CompatGlobalDirs() {
 		specs = append(specs, DirSpec{Dir: dir, Scope: ScopeGlobal})
 	}
-	return LoadFromDirs(specs)
+	found, err := LoadFromDirs(specs)
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(found, func(i, j int) bool {
+		return found[i].SortRank() < found[j].SortRank()
+	})
+	return found, nil
 }
 
 // LoadFromDirs loads skills from each spec.Dir/*/SKILL.md. Missing or unreadable
