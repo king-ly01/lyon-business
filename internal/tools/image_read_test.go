@@ -133,7 +133,11 @@ func TestReadFileImageAccepted(t *testing.T) {
 			if !bytes.Equal(decoded, tc.data) {
 				t.Errorf("decoded image differs from fixture (%d vs %d bytes)", len(decoded), len(tc.data))
 			}
-			wantText := fmt.Sprintf("[image: %s (%s, %d bytes)]", tc.file, tc.mime, len(tc.data))
+			dims := ", 8x8"
+			if len(tc.data) < 30 {
+				dims = ""
+			}
+			wantText := fmt.Sprintf("[image: %s (%s, %d bytes%s)]", tc.file, tc.mime, len(tc.data), dims)
 			if rich.Text != wantText {
 				t.Errorf("ExecuteRich text = %q, want %q", rich.Text, wantText)
 			}
@@ -161,7 +165,7 @@ func TestReadFileImageSizeLimit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteRich exact.png: %v", err)
 	}
-	if rich.Text != "[image: exact.png (image/png, 4194304 bytes)]" {
+	if rich.Text != "[image: exact.png (image/png, 4194304 bytes, 8x8)]" {
 		t.Errorf("text = %q", rich.Text)
 	}
 	if len(rich.Images) != 1 {
@@ -416,7 +420,7 @@ func TestReadFileImageFromGlobalSkillDir(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ExecuteRich %s: %v", path, err)
 		}
-		want := fmt.Sprintf("[image: %s (image/png, %d bytes)]", path, len(pngBytes))
+		want := fmt.Sprintf("[image: %s (image/png, %d bytes, 8x8)]", path, len(pngBytes))
 		if rich.Text != want || len(rich.Images) != 1 || rich.Images[0].MIMEType != "image/png" {
 			t.Errorf("ExecuteRich %s = (%q, %d images), want (%q, 1 image)", path, rich.Text, len(rich.Images), want)
 		}

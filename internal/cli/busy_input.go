@@ -72,6 +72,11 @@ func (a *app) watchBusyInput(ctx context.Context, cancelTurn func()) (stop func(
 				typed = joinTyped(completed, line)
 				return
 			}
+			board := a.currentBoard()
+			if board.key(ke) {
+				board.draw(t, false)
+				continue
+			}
 			switch ke.Kind {
 			case ui.KeyCtrlC:
 				t.ShowBusyInput("")
@@ -85,6 +90,10 @@ func (a *app) watchBusyInput(ctx context.Context, cancelTurn func()) (stop func(
 				text := string(line)
 				line = nil
 				t.ShowBusyInput("")
+				if strings.TrimSpace(text) == "/agents" && board.key(ui.KeyEvent{Kind: ui.KeyCtrlA}) {
+					board.draw(t, false)
+					continue
+				}
 				if busyCommand(text) {
 					if watchCtx.Err() != nil {
 						typed = joinTyped(completed, []rune(text))

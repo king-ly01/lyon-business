@@ -101,7 +101,7 @@ func TestDisplayPTY(t *testing.T) {
 			if start < 0 || end < start {
 				t.Fatal("missing stream bounds")
 			}
-			answer := plain[start:end]
+			answer := plain[start:end+len("FINISHED")]
 			for _, line := range strings.Split(strings.ReplaceAll(answer, "\r", ""), "\n") {
 				if ui.DisplayWidth(line) > cols || strings.TrimRight(line, " \t") != line || strings.Contains(line, "\t") {
 					t.Fatalf("invalid display row %q", line)
@@ -111,7 +111,7 @@ func TestDisplayPTY(t *testing.T) {
 				t.Fatalf("indentation or tool collapse")
 			}
 			got := strings.Join(strings.Fields(answer[strings.Index(answer, "Row00"):]), "")
-			want := strings.Join(strings.Fields(strings.Join(parts[4:len(parts)-1], "")), "")
+			want := strings.Join(strings.Fields(strings.Join(parts[4:], "")), "")
 			if got != want {
 				t.Errorf("reply mismatch: %d / %d", len(got), len(want))
 			}

@@ -155,6 +155,7 @@ type Hooks struct {
 	ThinkingVisible func() bool
 	guard           *turnGuard
 	OnAgentStart    func(title string) (Hooks, func(bool))
+	OnAgentState    func(AgentState)
 	OnThinkingDelta func(delta string)
 	OnThinkingDone  func(totalChars int, elapsed time.Duration)
 	OnTextDelta     func(delta string)
@@ -1283,7 +1284,7 @@ func (e *Engine) toolWave(calls []model.ToolCall) []parallelToolCall {
 		if name == "browser" || shellCommand(tc) != "" {
 			break
 		}
-		if name == "delegate" {
+		if name == "delegate" || name == "orchestrate" {
 			if len(wave) > 0 && !waveDelegate {
 				break
 			}
@@ -1400,6 +1401,9 @@ func (e *Engine) executeToolCall(ctx context.Context, tool tools.Tool, rawArgs j
 
 // RunTurn runs a single user turn through the model and tool loop.
 func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnRes *TurnResult, turnErr error) {
+	if cb.OnAgentState != nil {
+		ctx = context.WithValue(ctx, agentStateKey{}, cb.OnAgentState)
+	}
 	if cb.OnAgentStart != nil {
 		ctx = context.WithValue(ctx, agentActivityKey{}, cb.OnAgentStart)
 	}
@@ -1873,7 +1877,7 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 					return nil, interrupt(err)
 				}
 				accept.observe(tc, activities[i], out, reason)
-				if out.name == "delegate" || out.name == "task" {
+				if out.name == "delegate" || out.name == "orchestrate" || out.name == "task" {
 					failedDelegates[out.sig] = true
 				}
 				i++
@@ -1959,13 +1963,13 @@ func (e *Engine) RunTurn(ctx context.Context, userInput string, cb Hooks) (turnR
 		}
 		for _, out := range stepOutcomes {
 			switch out.name {
-			case "delegate", "task":
+			case "delegate", "orchestrate", "task":
 				if out.failed {
 					failedDelegates[out.sig] = true
 				} else {
 					delete(failedDelegates, out.sig)
 				}
-			case "write_file", "edit_file", "apply_patch":
+			case "write_file", "office_create", "edit_file", "apply_patch":
 				if !out.failed {
 					wroteCode = true
 				}
@@ -2005,7 +2009,7 @@ var auditUnavailable = errors.New("execution audit unavailable")
 
 func (e *Engine) beginAudit(name string, args json.RawMessage) (*executionAudit, error) {
 	switch name {
-	case "shell", "background_run", "manage_task", "delegate":
+	case "shell", "background_run", "manage_task", "delegate", "orchestrate":
 	default:
 		return nil, nil
 	}
@@ -2444,7 +2448,7 @@ func toolInterrupted(err error) bool {
 
 func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool tools.Tool, args json.RawMessage) toolExecResult {
 	name := tc.Function.Name
-	if wave, _ := ctx.Value(delegateWaveKey{}).(*delegateWave); wave != nil && name != "delegate" {
+	if wave, _ := ctx.Value(delegateWaveKey{}).(*delegateWave); wave != nil && name != "delegate" && name != "orchestrate" {
 		wave.invalidate()
 	}
 	result := toolExecResult{ToolOutcome: ToolOutcome{CallID: tc.ID, Name: name}}
@@ -2505,7 +2509,7 @@ func (e *Engine) runApprovedTool(ctx context.Context, tc model.ToolCall, tool to
 	default:
 		result.Status = ToolSucceeded
 	}
-	if name == "delegate" {
+	if name == "delegate" || name == "orchestrate" {
 		var report struct {
 			Passed *bool  `json:"verify_passed"`
 			Error  string `json:"error"`
@@ -2590,7 +2594,7 @@ func (e *Engine) publishToolResult(tc model.ToolCall, result toolExecResult, hoo
 }
 
 func (e *Engine) runParallelToolBatch(ctx context.Context, batch []parallelToolCall, hooks Hooks, pendingImages *[]model.Message) ([]toolCallOutcome, error) {
-	if len(batch) > 0 && batch[0].tool.Name() == "delegate" && ctx.Value(delegateWaveKey{}) == nil {
+	if len(batch) > 0 && (batch[0].tool.Name() == "delegate" || batch[0].tool.Name() == "orchestrate") && ctx.Value(delegateWaveKey{}) == nil {
 		ctx = withDelegateWave(ctx)
 	}
 	contexts := make([]context.Context, len(batch))

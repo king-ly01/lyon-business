@@ -28,7 +28,7 @@ func (e *Engine) fileRuleTargets(name string, rawArgs json.RawMessage) []string 
 			}
 		}
 		return targets
-	case "read_file", "view_image", "list_dir", "write_file", "edit_file", "grep_search", "find_files", "browser":
+	case "read_file", "view_image", "list_dir", "write_file", "office_create", "edit_file", "grep_search", "find_files", "browser":
 		var args struct {
 			Path string `json:"path"`
 		}

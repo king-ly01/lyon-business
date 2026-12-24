@@ -64,7 +64,7 @@ func classify(tc model.ToolCall) activity {
 		a.read, a.exec = true, true
 	case "remember":
 		a.exec = true
-	case "write_file", "edit_file":
+	case "write_file", "office_create", "edit_file":
 		a.write = true
 		if in.Target != "" && in.Target != in.Replacement {
 			a.forward = sha256.Sum256([]byte(in.Target + "\x00" + in.Replacement))

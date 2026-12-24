@@ -83,7 +83,7 @@ func artRule(w int, lang string, style colorStyle) string {
 	return style.paint("──────────────"[:3*min(14, max(0, w))], 0)
 }
 func artHR(w int, style colorStyle) string {
-	return style.paint(strings.Repeat("─", max(1, min(60, w-1))), 0)
+	return style.paint("──────"[:3*max(1, min(6, w-2))], 0)
 }
 func emitLine(b *strings.Builder, s string, lf bool) {
 	b.WriteString(s)
@@ -301,6 +301,14 @@ func displayText(s string) string {
 }
 func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, style colorStyle) {
 	s = displayText(s)
+	if m.col > 0 {
+		m.prose(b, "", styledInline(s, style), w, false)
+		if lf {
+			b.WriteByte('\n')
+		}
+		m.col = 0
+		return
+	}
 	v := strings.TrimSpace(s)
 	if !m.fence && len(v) >= 2 && v[0] == '|' && v[len(v)-1] == '|' {
 		m.tableLines = append(m.tableLines, logicalLine{s, lf})
@@ -308,6 +316,8 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, style
 	}
 	m.cleanTable(b, w, style)
 	f, info := fenceParts(s)
+	margin := !m.fence && f == ""
+	var prefix string
 	switch {
 	case m.fence && closes(m.marker, f, info):
 		m.fence = false
@@ -351,7 +361,7 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, style
 		} else {
 			s = style.paint(body, 1)
 		}
-	case v == "---":
+	case v == "---" || v == "***":
 		s = artHR(w, style)
 	default:
 		h := len(s) - len(strings.TrimLeft(s, "#"))
@@ -359,29 +369,31 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, style
 		if heading {
 			s = s[h+1:]
 		}
-		if !heading && style >= 0 {
+		if !heading {
 			indent := len(s) - len(strings.TrimLeft(s, " "))
 			body := s[indent:]
-			if strings.HasPrefix(body, "- ") || strings.HasPrefix(body, "* ") {
+			if strings.HasPrefix(body, "- ") || strings.HasPrefix(body, "* ") || strings.HasPrefix(body, "+ ") {
 				bullet := "• "
 				if indent > 0 {
-					bullet = "◦ "
+					if indent > 4 || (m.childIndent > 0 && indent > m.childIndent) {
+						bullet = "◦ "
+						indent = 6
+					} else {
+						m.childIndent = indent
+						indent = 4
+					}
+				} else {
+					m.childIndent = 0
 				}
-				s = s[:indent] + style.paint(bullet, 1) + styledInline(body[2:], style)
+				prefix = strings.Repeat(" ", indent) + style.paint(bullet, 1)
+				s = styledInline(strings.TrimLeft(body[2:], " "), style)
 				break
 			}
-			if dot := strings.Index(body, ". "); dot > 0 && dot <= 3 {
-				allDigits := true
-				for i := 0; i < dot; i++ {
-					if body[i] < '0' || body[i] > '9' {
-						allDigits = false
-						break
-					}
-				}
-				if allDigits {
-					s = s[:indent] + style.paint(body[:dot+2], 1) + styledInline(body[dot+2:], style)
-					break
-				}
+			if dot := strings.Index(body, ". "); dot > 0 && dot <= 3 && strings.Trim(body[:dot], "0123456789") == "" {
+				m.childIndent = 0
+				prefix = s[:indent] + style.paint(body[:dot+2], 1)
+				s = styledInline(strings.TrimLeft(body[dot+2:], " "), style)
+				break
 			}
 		}
 		s = styledInline(s, style)
@@ -396,7 +408,14 @@ func (m *markdown) cleanLine(b *strings.Builder, s string, lf bool, w int, style
 			s = boldText(style.paint(s, paletteIdx), style >= 0)
 		}
 	}
+	if margin && s != "" {
+		m.prose(b, prefix, s, w, false)
+		s = ""
+	}
 	emitLine(b, s, lf)
+	if lf {
+		m.col = 0
+	}
 }
 func (m *markdown) cleanPush(s string, finish bool, w int, color bool) string {
 	style := renderStyle(color)
@@ -418,7 +437,16 @@ func (m *markdown) cleanPush(s string, finish bool, w int, color bool) string {
 		}
 		s = rest
 	}
+	if !finish && !m.fence && len(m.tableLines) == 0 {
+		line := m.pending.String()
+		if n := stablePrefix(line, m.col > 0); n > 0 {
+			m.prose(&b, "", styledInline(displayText(line[:n]), style), w, true)
+			m.pending.Reset()
+			m.pending.WriteString(line[n:])
+		}
+	}
 	if finish {
+		defer func() { m.col, m.childIndent = 0, 0 }()
 		if m.pending.Len() > 0 {
 			m.cleanLine(&b, m.pending.String(), false, w, style)
 			m.pending.Reset()

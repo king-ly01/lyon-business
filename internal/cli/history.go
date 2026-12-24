@@ -153,7 +153,7 @@ func (t *turnFiles) capture(name string, raw json.RawMessage) {
 	switch name {
 	case "remember":
 		paths = []string{memoryPath}
-	case "write_file", "edit_file", "apply_patch":
+	case "write_file", "office_create", "edit_file", "apply_patch":
 		if json.Unmarshal(raw, &args) != nil {
 			return
 		}

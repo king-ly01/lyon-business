@@ -7,11 +7,13 @@ import (
 )
 
 type markdown struct {
-	marker     string
-	tableLines []logicalLine
-	pending    strings.Builder
-	lang       string
-	fence      bool
+	marker           string
+	tableLines       []logicalLine
+	pending          strings.Builder
+	lang             string
+	fence            bool
+	reflow           bool // preserve logical prose in the alternate-screen transcript
+	childIndent, col int
 }
 
 func digit(c byte) bool      { return '0' <= c && c <= '9' }
@@ -136,4 +138,87 @@ func (m *markdown) push(s string, finish bool, w int, density string, color bool
 		return cleanText(tail[:n])
 	}
 	return m.cleanPush(s, finish, w, color)
+}
+
+// Commit only complete inline spans. Leave whitespace and the last grapheme
+// pending so a later delta can extend them without rewriting scrollback.
+func stablePrefix(s string, continued bool) int {
+	if len(s) < 2 || !continued && strings.ContainsRune(" #>|-+~0123456789", rune(s[0])) || !continued && (strings.HasPrefix(s, "* ") || strings.HasPrefix(s, "``") || strings.HasPrefix(s, "***")) {
+		return 0
+	}
+	safe := 0
+	for i := 0; i < len(s); {
+		if strings.ContainsRune("\r\t\x1b", rune(s[i])) {
+			break
+		}
+		if s[i] == ' ' {
+			safe = i
+		}
+		if s[i] == '`' || s[i] == '*' || s[i] == '[' {
+			at := inlineSpan.FindStringIndex(s[i:])
+			if at == nil || at[0] != 0 {
+				return len(strings.TrimRight(s[:i], " "))
+			}
+			i += at[1]
+			safe = i
+			continue
+		}
+		if !utf8.FullRuneInString(s[i:]) {
+			break
+		}
+		r, n := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsControl(r) {
+			break
+		}
+		i += n
+		if strings.ContainsRune("。！？；，", r) {
+			safe = i
+		}
+	}
+	return len(strings.TrimRight(s[:safe], " "))
+}
+
+func (m *markdown) prose(b *strings.Builder, prefix, s string, w int, partial bool) {
+	if s == "" {
+		return
+	}
+	pad := min(2, max(0, w-2))
+	if m.col == 0 {
+		b.WriteString("  "[:pad])
+		b.WriteString(prefix)
+	}
+	if prefix != "" {
+		pad += DisplayWidth(prefix)
+	}
+	width := max(2, w-pad)
+	if m.reflow && prefix == "" || w <= pad+1 || len(s)+m.col <= width || DisplayWidth(s)+m.col <= width {
+		b.WriteString(s)
+		if partial {
+			m.col += DisplayWidth(s)
+		}
+		return
+	}
+	run, rows := visualFrom(s, width, m.col)
+	for i, row := range rows {
+		end := len(run)
+		if i+1 < len(rows) {
+			end = rows[i+1].at
+		}
+		piece := strings.TrimRight(run[row.at:end], " ")
+		if i > 0 {
+			b.WriteByte('\n')
+			b.WriteString(strings.Repeat(" ", pad))
+			b.WriteString(row.style)
+		}
+		b.WriteString(piece)
+		if i+1 < len(rows) && rows[i+1].style != "" {
+			if strings.HasPrefix(rows[i+1].style, "\x1b]") {
+				b.WriteString(closeLink)
+			}
+			b.WriteString("\x1b[0m")
+		}
+		if partial {
+			m.col = DisplayWidth(piece)
+		}
+	}
 }

@@ -127,3 +127,37 @@ func ValidateLimits(cap *permissions.DelegateCap, timeout, rounds *int, checks [
 	}
 	return nil
 }
+
+// OrchestrateTool is a read-only composition of the normal delegation path.
+type OrchestrateTool struct{ DelegateTool }
+
+func (*OrchestrateTool) Name() string { return "orchestrate" }
+func (*OrchestrateTool) Description() string {
+	return "Run read-only child roles concurrently or pass each result to the next stage. Returns ordered JSON results. Model overrides stay on this endpoint."
+}
+func (*OrchestrateTool) Parameters() json.RawMessage {
+	return json.RawMessage(`{"type":"object","required":["mode","tasks"],"additionalProperties":false,"properties":{"mode":{"enum":["parallel","pipeline"]},"tasks":{"type":"array","minItems":1,"items":{"type":"object","additionalProperties":false,"required":["role","prompt"],"properties":{"role":{"enum":["explore","core","audit"]},"prompt":{"type":"string"},"model":{"type":"string"}}}}}}`)
+}
+func (*OrchestrateTool) Execute(ctx context.Context, raw json.RawMessage, env *Env) (string, error) {
+	var args struct {
+		Mode  string                                 `json:"mode"`
+		Tasks []struct{ Role, Prompt, Model string } `json:"tasks"`
+	}
+	if err := decodeArgs(raw, &args); err != nil {
+		return "", err
+	}
+	if len(args.Tasks) == 0 || args.Mode != "parallel" && args.Mode != "pipeline" {
+		return "", errors.New("expected parallel or pipeline and non-empty tasks")
+	}
+	req := DelegateRequest{Orchestration: args.Mode, Mode: "readonly"}
+	for i, t := range args.Tasks {
+		if (t.Role != "explore" && t.Role != "core" && t.Role != "audit") || strings.TrimSpace(t.Prompt) == "" || len(t.Model) > 256 || strings.ContainsAny(t.Model, "\r\n\t\x1b") {
+			return "", fmt.Errorf("invalid orchestration task %d", i+1)
+		}
+		req.Tasks = append(req.Tasks, DelegateTask{Role: t.Role, Prompt: t.Prompt, Model: strings.TrimSpace(t.Model), Mode: "readonly"})
+	}
+	if env == nil || env.Delegate == nil {
+		return "", errors.New("sub-agent delegation unavailable")
+	}
+	return env.Delegate(ctx, req)
+}

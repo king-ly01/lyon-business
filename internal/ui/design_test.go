@@ -45,21 +45,21 @@ func TestDesign(t *testing.T) {
 	if full != pieces.String() {
 		t.Fatal(pieces.String())
 	}
-	want := `中文列已对齐
-宽度计算
+	want := `  中文列已对齐
+  宽度计算
 ─── rust ───
 fn cells() { // 中文
   let x = 42;
 }
 ──────────────
-回归测试
+  回归测试
 样本  字节数  显示列  结果
 ────────────────────────────
 Lyon       4       4  ✓ 通过
 中文       6       4  ✓ 通过
-验收步骤
-TIP
-使用 /density compact`
+  验收步骤
+  TIP
+  使用 /density compact`
 	if full != want {
 		t.Fatalf("got %q, want %q", full, want)
 	}

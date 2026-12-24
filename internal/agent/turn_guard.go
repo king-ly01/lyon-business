@@ -36,7 +36,7 @@ func (g *turnGuard) observeInRequestOrder(tc model.ToolCall, out *ToolOutcome) {
 	if out.Status == ToolSucceeded {
 		g.repeats = 0
 		switch out.Name {
-		case "write_file", "edit_file", "apply_patch":
+		case "write_file", "office_create", "edit_file", "apply_patch":
 			g.verified = false
 		case "shell":
 			a := classify(tc)

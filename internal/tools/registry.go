@@ -29,6 +29,7 @@ type QuestionResponse struct {
 type QuestionHandler func(ctx context.Context, req QuestionRequest) (QuestionResponse, error)
 
 type DelegateTask struct {
+	Model           string                   `json:"model,omitempty"`
 	Permissions     *permissions.DelegateCap `json:"permissions,omitempty"`
 	Writable        *bool                    `json:"writable,omitempty"`
 	TimeoutSecs     *int                     `json:"timeout_secs,omitempty"`
@@ -47,6 +48,8 @@ type DelegateTask struct {
 }
 
 type DelegateRequest struct {
+	Orchestration   string                   `json:"-"`
+	Model           string                   `json:"-"`
 	Permissions     *permissions.DelegateCap `json:"permissions,omitempty"`
 	Writable        *bool                    `json:"writable,omitempty"`
 	TimeoutSecs     *int                     `json:"timeout_secs,omitempty"`
@@ -128,6 +131,7 @@ func NewDefaultRegistry() *Registry {
 	r.Register(&ReadToolOutputTool{})
 	r.Register(&ViewImageTool{})
 	r.Register(&WriteFileTool{})
+	r.Register(&OfficeCreateTool{})
 	r.Register(&EditFileTool{})
 	r.Register(&ApplyPatchTool{})
 	r.Register(&ListDirTool{})
@@ -146,6 +150,7 @@ func NewDefaultRegistry() *Registry {
 	r.Register(&RememberTool{})
 	r.Register(&RecallMemoryTool{})
 	r.Register(&DelegateTool{})
+	r.Register(&OrchestrateTool{})
 	return r
 }
 

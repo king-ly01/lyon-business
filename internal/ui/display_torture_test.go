@@ -120,7 +120,7 @@ func TestDisplayTortureGrid(t *testing.T) {
 				sp.Flush()
 				got := out.String()
 				checkRows(t, got, w)
-				for _, want := range append(tags, "A\nB\n170G  .\n─", "引用 code", "printf ok\n") {
+				for _, want := range append(tags, "A\nB\n170G  .\n"+strings.Repeat(" ", min(2, max(0, w-2)))+strings.Repeat("─", min(6, max(1, w-2))), "引用 code", "printf ok\n") {
 					if strings.Count(StripANSI(got), want) != 1 {
 						t.Fatalf("missing %s: %q", want, got)
 					}

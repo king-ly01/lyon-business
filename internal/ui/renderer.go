@@ -309,6 +309,7 @@ func (sp *StreamPrinter) renderLocked(delta string, finish bool) {
 		return
 	}
 	cols := sp.maxCols()
+	sp.md.reflow = sp.term.InAltScreen()
 	s := sp.md.push(delta, finish, cols, sp.density, sp.term.Color())
 	if !strings.HasSuffix(s, "\n") && len(s) > cols && sp.term.realFD && sp.term.TTY() && !sp.term.InAltScreen() {
 		s = wrapStreamRows(s, cols)

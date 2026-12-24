@@ -691,7 +691,7 @@ func (a *app) cmdSwarm(goal string) error {
 	}
 	a.runAgentTurn(`Act as the swarm coordinator.
 1. Break the goal into sub-tasks and track them with update_tasks.
-2. Use delegate for independent workers in parallel, using worktree isolation for edits as needed.
+2. Call orchestrate with role-prompt tasks: parallel for independent analyses, pipeline for dependent stages. Use delegate with worktree isolation for edits.
 3. Review and integrate worker findings, verify the result, and update task status.
 4. Report consolidated results and any unresolved issues.` + agentHint + `
 

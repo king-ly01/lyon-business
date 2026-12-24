@@ -163,7 +163,7 @@ var _ RichTool = (*ReadFileTool)(nil)
 func (t *ReadFileTool) Name() string                       { return "read_file" }
 func (t *ReadFileTool) Capability() permissions.Capability { return permissions.CapRead }
 func (t *ReadFileTool) Description() string {
-	return "Read a workspace file, or a file inside the global skill directories. Text files always include 1-indexed line numbers, even when start_line and end_line are omitted. Over 400 lines: defaults to an outline (first 60 lines and up to 200 declarations). Use full=true or a line range. Local images (.png, .jpg, .jpeg, .webp, .gif, up to 4 MiB) are returned directly as multimodal visual input."
+	return "Read a workspace file, or a file inside the global skill directories. Text files always include 1-indexed line numbers, even when start_line and end_line are omitted. Over 400 lines: defaults to an outline (first 60 lines and up to 200 declarations). Use full=true or a line range. Read DOCX/XLSX/PPTX/ODT/ODS/ODP, PDF text or page images, audio/video metadata and video frames. Local images (.png, .jpg, .jpeg, .webp, .gif, up to 4 MiB) are returned directly as multimodal visual input."
 }
 func (t *ReadFileTool) Parameters() json.RawMessage {
 	return json.RawMessage(`{
@@ -171,6 +171,9 @@ func (t *ReadFileTool) Parameters() json.RawMessage {
 		"properties": {
 			"path": {"type": "string", "description": "File path relative to the workspace, or a file inside the global skill directories."},
 			"full": {"type":"boolean"},
+        "sheet_index":{"type":"integer","minimum":1},"visible_cells":{"type":"string","description":"A1:D20"},
+        "start_page":{"type":"integer","minimum":1},"end_page":{"type":"integer","minimum":1},
+        "content_layers":{"type":"array","items":{"enum":["data","formulas","page_text","page_image","metadata","frame"]}},"frame_seconds":{"type":"number","minimum":0},
 			"start_line": {"type": "integer", "description": "1-indexed start line (inclusive)."},
 			"end_line": {"type": "integer", "description": "1-indexed end line (inclusive)."}
 		},
@@ -183,6 +186,7 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 		return RichOutput{}, errors.New("workspace environment is required")
 	}
 	var args struct {
+		mediaOptions
 		Path      string `json:"path"`
 		Full      bool   `json:"full"`
 		StartLine int    `json:"start_line"`
@@ -207,6 +211,9 @@ func (t *ReadFileTool) ExecuteRich(ctx context.Context, raw json.RawMessage, env
 
 	if kind, ok := imageKinds[strings.ToLower(filepath.Ext(f.Name()))]; ok {
 		return readImage(f, args.Path, info, kind)
+	}
+	if out, handled, err := readMedia(ctx, f, info, args.mediaOptions); handled {
+		return out, err
 	}
 	if env.StoreDir != "" {
 		return t.readSpillable(env, f, info.Size(), args.StartLine, args.EndLine)
@@ -335,7 +342,7 @@ func readImage(f *os.File, path string, info fs.FileInfo, kind imageKind) (RichO
 		return RichOutput{}, fmt.Errorf("%s: not a valid %s file (detected %s)", path, kind.mime, sniffed)
 	}
 	return RichOutput{
-		Text:   fmt.Sprintf("[image: %s (%s, %d bytes)]", path, kind.mime, len(data)),
+		Text:   fmt.Sprintf("[image: %s (%s, %d bytes%s)]", path, kind.mime, len(data), imageSize(data)),
 		Images: []ImageAttachment{{MIMEType: kind.mime, Base64Data: base64.StdEncoding.EncodeToString(data)}},
 	}, nil
 }

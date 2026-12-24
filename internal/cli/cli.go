@@ -37,7 +37,7 @@ import (
 	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
-const Version = "0.20.0"
+const Version = "0.21.0"
 
 var newModelClient = model.NewClient
 
@@ -95,6 +95,7 @@ type cliOptions struct {
 }
 
 type app struct {
+	board             *agentBoard // protected by activeTurnMu
 	clipboard         func(string) string
 	opts              cliOptions
 	term              *ui.Terminal
@@ -273,6 +274,9 @@ func (a *app) parkActiveTurnForSwitch() bool {
 		return false
 	}
 	a.activeTurnSkip.Store(seq)
+	if a.board != nil {
+		a.board.draw(a.term, true)
+	}
 	a.activeTurnDone = nil
 	a.activeTurnCancel = nil
 	a.activeDetach = nil
@@ -429,6 +433,9 @@ func (a *app) cancelActiveTurnForSwitch() bool {
 	cancel := a.activeTurnCancel
 	if done != nil {
 		a.activeTurnSkip.Store(seq)
+		if a.board != nil {
+			a.board.draw(a.term, true)
+		}
 	}
 	a.activeTurnMu.Unlock()
 	if cancel != nil {

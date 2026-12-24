@@ -117,7 +117,7 @@ func (m *Manager) EvaluateTool(cap Capability, tool string) (Decision, bool) {
 	d, plan := m.evaluateRLocked(cap)
 	if !m.forbidEscalation && d == Ask && cap == CapWrite && m.acceptsEditsLocked() {
 		switch tool {
-		case "write_file", "edit_file", "apply_patch":
+		case "write_file", "office_create", "edit_file", "apply_patch":
 			return Allow, false
 		}
 	}

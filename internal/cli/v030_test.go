@@ -537,7 +537,7 @@ func TestV030MCPHTTPImagesE2E(t *testing.T) {
 	second := v030RequestBody(t, srv, 1)
 	for id, want := range map[string]string{
 		"mcp_img":  fmt.Sprintf("snapshot: screen\n[image: image/png, %d bytes]", len(mcpPNG)),
-		"read_img": fmt.Sprintf("[image: local.png (image/png, %d bytes)]", len(localPNG)),
+		"read_img": fmt.Sprintf("[image: local.png (image/png, %d bytes, 1x1)]", len(localPNG)),
 	} {
 		if got, ok := findToolMessage(second, id); !ok || got != want {
 			t.Errorf("second request: %s result = (ok=%t, %q), want %q", id, ok, got, want)
@@ -1386,7 +1386,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyon-business", "version": "0.20.0"},
+		"clientInfo": map[string]any{"name": "lyon-business", "version": "0.21.0"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{

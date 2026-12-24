@@ -809,7 +809,9 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		}
 	}
 	turnSeq, turnDone := a.beginActiveTurn(cancelTurn)
+	board := new(agentBoard)
 	a.activeTurnMu.Lock()
+	a.board = board
 	// Under the lock, before the busy reader exists: a park from here on
 	// finds the detach in place, and none can have happened before.
 	a.activeDetach = func() { stopParent() }
@@ -834,7 +836,7 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	toolLabel := func(name string, args json.RawMessage) string {
 		label := name
 		switch name {
-		case "shell", "read_file", "write_file", "edit_file", "list_dir":
+		case "shell", "read_file", "write_file", "office_create", "edit_file", "list_dir":
 			var preview struct{ Path, Command string }
 			if json.Unmarshal(args, &preview) == nil {
 				detail := preview.Path
@@ -894,13 +896,16 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	clockDone := make(chan struct{})
 	go func() {
 		defer close(clockDone)
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(125 * time.Millisecond)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-stopClock:
 				return
 			case <-ticker.C:
+				if !a.isTurnSuppressed(turnSeq) {
+					board.draw(a.term, false)
+				}
 				activityMu.Lock()
 				if len(agents) > 0 {
 					showActivity()
@@ -911,6 +916,13 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 	}()
 
 	hooks := agent.Hooks{
+		OnAgentState: func(s agent.AgentState) {
+			if c := eng.CurrentClient(); c != nil && c.APIKey != "" {
+				s.Tail = strings.ReplaceAll(s.Tail, c.APIKey, "***")
+				s.Model = strings.ReplaceAll(s.Model, c.APIKey, "***")
+			}
+			board.update(s)
+		},
 		OnAgentStart: func(title string) (agent.Hooks, func(bool)) {
 			if c := eng.CurrentClient(); c != nil && c.APIKey != "" {
 				title = strings.ReplaceAll(title, c.APIKey, "***")
@@ -1093,6 +1105,9 @@ func (a *app) executeTurnOnForeground(parentCtx context.Context, req sharing.Tur
 		cancel()
 		close(stopClock)
 		<-clockDone
+		if !suppressed {
+			board.draw(a.term, true)
+		}
 		defer a.endActiveTurn(turnSeq, turnDone)
 		if suppressed {
 			// Nothing of the foreground is touched: the session that replaced

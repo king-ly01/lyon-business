@@ -1,6 +1,6 @@
 {
   "name": "@king-ly01/lyon-business",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "description": "Lyon Business — All-In standard-terminal AI coding CLI (self-contained binaries, no download at install time).",
   "license": "MIT",
   "bin": {

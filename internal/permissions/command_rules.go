@@ -93,7 +93,7 @@ func toolClasses(tool string) (ruleClass, bool) {
 		return classRead, false
 	case "list_dir":
 		return classList, false
-	case "write_file", "edit_file", "apply_patch", "browser":
+	case "write_file", "office_create", "edit_file", "apply_patch", "browser":
 		return classWrite, false
 	case "grep_search":
 		return classRead | classList, true

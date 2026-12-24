@@ -25,7 +25,7 @@ func TestPartialAndCollapsedTools(t *testing.T) {
 	}
 	sp.OnTextDelta("结论\n")
 	got := StripANSI(out.String())
-	if !strings.HasPrefix(got, "! 已完成 3 项检查（1 项部分完成） +5 -2 · ") || !strings.HasSuffix(got, "(/verbose 展开)\n结论\n") {
+	if !strings.HasPrefix(got, "! 已完成 3 项检查（1 项部分完成） +5 -2 · ") || !strings.HasSuffix(got, "(/verbose 展开)\n  结论\n") {
 		t.Fatalf("summary: %q", got)
 	}
 	out.Reset()

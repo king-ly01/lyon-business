@@ -114,6 +114,7 @@ func (tw *TranscriptWriter) Write(p []byte) (int, error) {
 	}
 	tw.t.writeMu.Lock()
 	defer tw.t.writeMu.Unlock()
+	tw.t.eraseInlineBoard()
 	if tw.t.record(string(p)) {
 		return len(p), nil
 	}
@@ -186,6 +187,7 @@ func (t *Terminal) record(s string) bool {
 func (t *Terminal) contentWrite(s string) {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
+	t.eraseInlineBoard()
 	if !t.record(s) {
 		_, _ = io.WriteString(t.out, s)
 	}
@@ -209,9 +211,9 @@ func (t *Terminal) reservedRows() int {
 	t.stateMu.Lock()
 	defer t.stateMu.Unlock()
 	if t.dockHeight > 0 {
-		return t.dockHeight
+		return t.dockHeight + t.boardAlt
 	}
-	return dockRows
+	return dockRows + t.boardAlt
 }
 
 type rowStart struct {
@@ -221,10 +223,10 @@ type rowStart struct {
 
 // Continuation offsets are transient. Emit an intersecting logical line as
 // one run so DECAWM, rather than cursor positioning, creates its soft wraps.
-func visualRuns(line string, w int) (string, []rowStart) {
+func visualRuns(line string, w int) (string, []rowStart) { return visualFrom(line, w, 0) }
+func visualFrom(line string, w, col int) (string, []rowStart) {
 	w = max(1, w)
 	rows := []rowStart{{}}
-	col := 0
 	style, link := "", ""
 	var b strings.Builder
 	line = expandTabs(line)

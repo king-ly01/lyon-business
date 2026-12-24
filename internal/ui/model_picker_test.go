@@ -55,7 +55,7 @@ func TestCleanMarkdownTableBackticksAndBlockquoteInline(t *testing.T) {
 		t.Fatalf("missing expected rendered content:\n%s", out)
 	}
 	colored := md.cleanPush("- 见 [copy_art.go](file:///tmp/copy_art.go#L1)\n  - 子项\n> [!TIP] 提示\n", true, 80, true)
-	if !strings.Contains(colored, "\x1b]8;;file:///tmp/copy_art.go#L1\x1b\\") || !strings.Contains(colored, "• ") || !strings.Contains(colored, "◦ ") || strings.Contains(colored, "▎ ") || !strings.Contains(colored, paint("TIP", 7, true)) {
+	if !strings.Contains(colored, "\x1b]8;;file:///tmp/copy_art.go#L1\x1b\\") || !strings.Contains(colored, "• ") || !strings.Contains(StripANSI(colored), "\n      • 子项") || strings.Contains(colored, "▎ ") || !strings.Contains(colored, paint("TIP", 7, true)) {
 		t.Fatalf("missing AGY styling (OSC 8 / bullets / frameless alert):\n%q", colored)
 	}
 }

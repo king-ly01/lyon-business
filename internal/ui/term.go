@@ -580,6 +580,8 @@ func truncateWidth(s string, maxWidth int) string {
 
 // Terminal wraps input/output streams and optional TTY file descriptors.
 type Terminal struct {
+	boardRows      int // protected by writeMu
+	boardAlt       int // protected by stateMu
 	density, theme string
 	statusLeft     string
 	taskProgress   string
@@ -778,6 +780,7 @@ func (t *Terminal) writeString(s string) error {
 func (t *Terminal) writeFrame(s string, flush bool) error {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
+	t.eraseInlineBoard()
 	_, err := io.WriteString(t.out, s)
 	if flush && err == nil {
 		if w, ok := t.out.(interface{ Flush() error }); ok {

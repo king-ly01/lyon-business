@@ -719,7 +719,7 @@ func (e *Engine) compactFacts(messages []model.Message) *model.CompactFacts {
 				}
 			}
 			f.LastError = name + ": " + TrimHeadTail(tools.RedactOutput(line), 500)
-		} else if name == "write_file" || name == "edit_file" || name == "apply_patch" {
+		} else if name == "write_file" || name == "office_create" || name == "edit_file" || name == "apply_patch" {
 			paths := classify(tc).paths
 			if name == "apply_patch" {
 				var args struct{ Patch string }
