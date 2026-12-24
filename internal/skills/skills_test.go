@@ -308,6 +308,12 @@ func TestCompatGlobalDirs(t *testing.T) {
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
+				filepath.Join(home, ".config", "lyon-rust", "skills"),
+				filepath.Join(home, ".gemini", "skills"),
+				filepath.Join(home, ".gemini", "antigravity", "skills"),
+				filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "skills"),
+				filepath.Join(home, ".cursor", "skills"),
+				filepath.Join(home, ".opencode", "skills"),
 			},
 		},
 		{
@@ -320,6 +326,12 @@ func TestCompatGlobalDirs(t *testing.T) {
 				filepath.Join(home, ".agents", "skills"),
 				filepath.Join(home, ".codex", "skills"),
 				filepath.Join(home, ".claude", "skills"),
+				filepath.Join(home, ".config", "lyon-rust", "skills"),
+				filepath.Join(home, ".gemini", "skills"),
+				filepath.Join(home, ".gemini", "antigravity", "skills"),
+				filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "skills"),
+				filepath.Join(home, ".cursor", "skills"),
+				filepath.Join(home, ".opencode", "skills"),
 			},
 		},
 		{
@@ -366,6 +378,12 @@ func skillRoots(workspace, home, xdg string) []string {
 		filepath.Join(home, ".agents", "skills"),
 		filepath.Join(home, ".codex", "skills"),
 		filepath.Join(home, ".claude", "skills"),
+		filepath.Join(home, ".config", "lyon-rust", "skills"),
+		filepath.Join(home, ".gemini", "skills"),
+		filepath.Join(home, ".gemini", "antigravity", "skills"),
+		filepath.Join(home, ".gemini", "antigravity-cli", "builtin", "skills"),
+		filepath.Join(home, ".cursor", "skills"),
+		filepath.Join(home, ".opencode", "skills"),
 	}
 }
 

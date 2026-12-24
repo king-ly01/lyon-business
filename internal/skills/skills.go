@@ -83,10 +83,23 @@ var sharedVendors = [...]string{".lyon", ".agents", ".codex", ".claude"}
 func CompatGlobalDirs() []string {
 	candidates := []string{GlobalDir()}
 	candidates = append(candidates, plugins.InstalledSkillDirs(plugins.PluginsRoot())...)
+	if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+		candidates = append(candidates, filepath.Join(appData, "lyon-rust", "skills"))
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		if home = strings.TrimSpace(home); home != "" {
 			for _, vendor := range sharedVendors {
 				candidates = append(candidates, filepath.Join(home, vendor, "skills"))
+			}
+			for _, extra := range []string{
+				filepath.Join(".config", "lyon-rust", "skills"),
+				filepath.Join(".gemini", "skills"),
+				filepath.Join(".gemini", "antigravity", "skills"),
+				filepath.Join(".gemini", "antigravity-cli", "builtin", "skills"),
+				filepath.Join(".cursor", "skills"),
+				filepath.Join(".opencode", "skills"),
+			} {
+				candidates = append(candidates, filepath.Join(home, extra))
 			}
 		}
 	}
