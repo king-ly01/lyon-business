@@ -163,7 +163,7 @@ func (sp *StreamPrinter) renderIndicatorLocked() {
 	text := frame + " " + i18n.T(sp.lang, "thinking") + fmt.Sprintf(" (%d chars)", sp.thinkingChars)
 	text = truncateWidth(text, sp.maxCols())
 	text = tint(text, thinkingHeader, sp.term.Color())
-	_ = sp.term.writeString("\r\x1b[K" + text)
+	_ = sp.term.writeString("\r\x1b[K" + rowStartSeq + text + rowEndSeq)
 	sp.indicatorOn = true
 	sp.atLineStart = false
 }
@@ -362,9 +362,18 @@ func (sp *StreamPrinter) Finish(background int) {
 		if background > 0 {
 			v += fmt.Sprintf(" · 后台 %d", background)
 		}
-		v = strings.Repeat("─", min(sp.maxCols(), 72)) + "\n" + v
+		rule := strings.Repeat("─", min(sp.maxCols(), 72))
+		sp.writeStatusLocked(rule)
 	}
-	sp.writeLocked(paint(v, 1, sp.term.Color()) + "\n")
+	sp.writeStatusLocked(v)
+}
+
+func (sp *StreamPrinter) writeStatusLocked(s string) {
+	line := paint(s, 1, sp.term.Color())
+	if sp.term.TTY() {
+		line = rowStartSeq + line + rowEndSeq
+	}
+	sp.term.contentWrite(line + "\n")
 }
 
 func (sp *StreamPrinter) formatToolHeaderLocked(name, args string) string {

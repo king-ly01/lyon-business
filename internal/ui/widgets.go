@@ -218,16 +218,10 @@ func (t *Terminal) SelectOneWithAction(title string, items []SelectItem, allowFi
 		}
 		return filterIndices(items, strings.TrimPrefix(string(filter), "/"))
 	}
-	cols, rows := t.Size()
-	maxCols := cols - 1
-	maxCols = max(maxCols, 1)
-	window := 10
-	if rows > 0 && rows-4 < window {
-		window = rows - 4
-		window = max(window, 3)
-	}
-
 	for {
+		cols, rows := t.Size()
+		maxCols := max(1, cols-1)
+		window := max(1, min(10, rows-4))
 		vi := visible()
 		sel = max(0, min(sel, len(vi)-1))
 		lines := wrapText(title, maxCols)
@@ -250,7 +244,10 @@ func (t *Terminal) SelectOneWithAction(title string, items []SelectItem, allowFi
 			return -1, SelectItem{}, 0, false, rerr
 		}
 
-		ke, kerr := t.ReadKey()
+		ke, kerr, redraw := rs.waitKey(context.Background(), cols, rows)
+		if redraw {
+			continue
+		}
 		if kerr != nil || ke.Kind == KeyEsc || ke.Kind == KeyCtrlC {
 			_ = rs.Clear()
 			if kerr != nil && !errors.Is(kerr, io.EOF) {
@@ -492,6 +489,8 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 	openedAt := now()
 	inGrace := func() bool { return required && now().Sub(openedAt) < approvalGrace }
 	for {
+		cols, rows := t.Size()
+		maxCols = max(1, cols-1)
 		var lines []string
 		lines = append(lines, wrapText(i18n.T(lang, "approval_title", toolName), maxCols)...)
 		capLine := truncateWidth(fmt.Sprintf("capability: %s", cap), maxCols)
@@ -533,7 +532,10 @@ func (t *Terminal) SelectLocalApproval(ctx context.Context, toolName string, cap
 			return 2, rerr
 		}
 
-		ke, kerr := t.ReadKeyContext(ctx)
+		ke, kerr, redraw := rs.waitKey(ctx, cols, rows)
+		if redraw {
+			continue
+		}
 		if kerr != nil {
 			_ = rs.Clear()
 			if ctx.Err() != nil && errors.Is(kerr, ctx.Err()) {
@@ -721,6 +723,8 @@ func (t *Terminal) AskQuestionContext(ctx context.Context, req tools.QuestionReq
 	}
 
 	for {
+		cols, rows = t.Size()
+		maxCols = max(1, cols-1)
 		lines := wrapText(req.Question, maxCols)
 		maxVisible := len(items)
 		if rows > 0 {
@@ -760,7 +764,10 @@ func (t *Terminal) AskQuestionContext(ctx context.Context, req tools.QuestionReq
 			return tools.QuestionResponse{}, rerr
 		}
 
-		ke, kerr := t.ReadKeyContext(ctx)
+		ke, kerr, redraw := rs.waitKey(ctx, cols, rows)
+		if redraw {
+			continue
+		}
 		if kerr != nil || ke.Kind == KeyEsc || ke.Kind == KeyCtrlC || ke.Kind == KeyCtrlD {
 			checked, cursor = nil, 0
 			_ = rs.Clear()
@@ -860,11 +867,15 @@ func (t *Terminal) ReadLineContext(ctx context.Context, label, defaultVal string
 	buf := []rune{}
 	cursor := 0
 	for {
+		cols, rows := t.Size()
 		lineText, cursorCol := t.buildInputLine(label, buf, cursor, secret)
 		if rerr := rs.RenderWithCursor([]string{lineText}, 0, cursorCol); rerr != nil {
 			return "", false, rerr
 		}
-		ke, kerr := t.ReadKeyContext(ctx)
+		ke, kerr, redraw := rs.waitKey(ctx, cols, rows)
+		if redraw {
+			continue
+		}
 		if kerr != nil || ke.Kind == KeyEsc || ke.Kind == KeyCtrlC || (ke.Kind == KeyCtrlD && len(buf) == 0) {
 			buf, cursor = nil, 0
 			_ = rs.Clear()

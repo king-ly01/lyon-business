@@ -14,6 +14,7 @@ import (
 
 	"github.com/king-ly01/lyon-business/internal/config"
 	"github.com/king-ly01/lyon-business/internal/permissions"
+	"github.com/king-ly01/lyon-business/internal/ui"
 )
 
 var (
@@ -435,7 +436,7 @@ func slashDoctorReport(t *testing.T, out string) string {
 	if start < 0 {
 		t.Fatalf("missing doctor report: %s", out)
 	}
-	report, _, _ := strings.Cut(out[start:], "lyon-business>")
+	report, _, _ := strings.Cut(ui.StripANSI(out[start:]), "lyon-business>")
 	return strings.TrimSpace(report)
 }
 

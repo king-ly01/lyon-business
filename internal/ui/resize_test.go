@@ -1,10 +1,44 @@
 package ui
 
 import (
+	"bufio"
 	"bytes"
+	"context"
+	"io"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestInlineResizeFlushBeforeKey(t *testing.T) {
+	keys, send := io.Pipe()
+	defer send.Close()
+	var out bytes.Buffer
+	term := NewTestTerminal(keys, bufio.NewWriter(&out), 80, 24, false)
+	rs := NewRenderState(term)
+	lines := []string{strings.Repeat("─", 78), "› ", "● [2/2] ✓ ready"}
+	if err := rs.RenderWithCursor(lines, 1, 2); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range lines {
+		if !strings.Contains(out.String(), "\r\x1b[?7l"+line+"\x1b[?7h") {
+			t.Fatalf("unguarded row: %q", out.String())
+		}
+	}
+	out.Reset()
+	term.SetSize(48, 24)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	timer := time.AfterFunc(150*time.Millisecond, func() { _, _ = send.Write([]byte("x")) })
+	defer timer.Stop()
+	key, err, redraw := rs.waitKey(ctx, 80, 24)
+	if err != nil || redraw || key.Rune != 'x' {
+		t.Fatalf("key during resize: %+v err=%v redraw=%v", key, err, redraw)
+	}
+	if got := out.String(); got != "\x1b[?2026h\x1b[1A\r\x1b[J\x1b[?2026l" {
+		t.Fatalf("buffered resize erase: %q", got)
+	}
+}
 
 // A resize in inline mode must not emit a clear or a scroll region: the
 // primary screen and its native scrollback belong to the terminal.

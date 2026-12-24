@@ -77,7 +77,7 @@ func (a *app) watchBusyInput(ctx context.Context, cancelTurn func()) (stop func(
 				t.ShowBusyInput("")
 				echo("\r\n")
 				cancelTurn()
-				typed = joinTyped(completed, nil)
+				typed = joinTyped(completed, line)
 				return
 			case ui.KeyEsc:
 				line = nil

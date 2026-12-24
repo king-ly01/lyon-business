@@ -772,9 +772,18 @@ func (t *Terminal) beginInteractive() func() {
 }
 
 func (t *Terminal) writeString(s string) error {
+	return t.writeFrame(s, false)
+}
+
+func (t *Terminal) writeFrame(s string, flush bool) error {
 	t.writeMu.Lock()
 	defer t.writeMu.Unlock()
 	_, err := io.WriteString(t.out, s)
+	if flush && err == nil {
+		if w, ok := t.out.(interface{ Flush() error }); ok {
+			return w.Flush()
+		}
+	}
 	return err
 }
 
@@ -946,13 +955,10 @@ func (t *Terminal) readPlainLine() (string, bool, error) {
 // RenderState tracks an inline block of lines printed relative to the cursor
 // so only those lines are erased and rewritten.
 type RenderState struct {
-	t          *Terminal
-	mu         sync.Mutex
-	lines      int
-	curRow     int
-	curCol     int
-	cols       int
-	lineWidths []int
+	t      *Terminal
+	mu     sync.Mutex
+	lines  int
+	curRow int
 }
 
 func NewRenderState(t *Terminal) *RenderState {
@@ -965,37 +971,28 @@ func (rs *RenderState) Lines() int {
 	return rs.lines
 }
 
-func wrappedRows(width, cols int) int {
-	if width <= 0 || cols <= 0 {
-		return 1
-	}
-	return 1 + (width-1)/cols
-}
-
-func (rs *RenderState) eraseLocked() error {
+func (rs *RenderState) eraseLocked(syncResize bool) error {
 	if rs.t == nil || rs.lines == 0 {
 		return nil
 	}
-	// The terminal may have reflowed the block since the last frame. Only
-	// rows above the editing cursor contribute to the distance back to its top.
-	curCols, curRows := rs.t.Size()
-	up := 0
-	for _, width := range rs.lineWidths[:rs.curRow] {
-		up += wrappedRows(width, curCols)
-	}
-	if curCols < rs.cols {
-		up += wrappedRows(rs.curCol+1, curCols) - 1
-	}
+	// DECAWM is disabled for every row. Estimating extra wraps at the new
+	// width would move the erase into the user's scrollback.
 	var b strings.Builder
-	if up = min(up, curRows-1); up > 0 {
+	if syncResize {
+		b.WriteString("\x1b[?2026h")
+	}
+	if up := rs.curRow; up > 0 {
 		b.WriteString("\x1b[" + itoa(up) + "A")
 	}
 	b.WriteString("\r\x1b[J")
 	if rs.t.Color() {
 		b.WriteString("\x1b[0m")
 	}
-	rs.lines, rs.curRow, rs.curCol, rs.cols = 0, 0, 0, 0
-	rs.lineWidths = rs.lineWidths[:0]
+	rs.lines, rs.curRow = 0, 0
+	if syncResize {
+		b.WriteString("\x1b[?2026l")
+		return rs.t.writeFrame(b.String(), true)
+	}
 	return rs.t.writeString(b.String())
 }
 
@@ -1014,7 +1011,7 @@ func (rs *RenderState) RenderWithCursor(lines []string, cursorRow, cursorCol int
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if len(lines) == 0 {
-		return rs.eraseLocked()
+		return rs.eraseLocked(false)
 	}
 	cursorRow = max(cursorRow, 0)
 	if cursorRow >= len(lines) {
@@ -1022,24 +1019,20 @@ func (rs *RenderState) RenderWithCursor(lines []string, cursorRow, cursorCol int
 	}
 	cursorCol = max(cursorCol, 0)
 	var b strings.Builder
-	if err := rs.eraseLocked(); err != nil {
+	if err := rs.eraseLocked(false); err != nil {
 		return err
 	}
-	rs.cols, _ = rs.t.Size()
-	cursorCol = min(cursorCol, rs.cols-1)
-	up := -1 // writing ends on the last physical row
+	cols, _ := rs.t.Size()
+	cursorCol = min(cursorCol, cols-1)
 	for i, line := range lines {
 		if i > 0 {
 			b.WriteString("\r\n")
 		}
+		b.WriteString(rowStartSeq)
 		b.WriteString(line)
-		width := cells(StripANSI(line))
-		rs.lineWidths = append(rs.lineWidths, width)
-		if i >= cursorRow {
-			up += wrappedRows(width, rs.cols)
-		}
+		b.WriteString(rowEndSeq)
 	}
-	if up > 0 {
+	if up := len(lines) - 1 - cursorRow; up > 0 {
 		b.WriteString("\x1b[" + itoa(up) + "A")
 	}
 	b.WriteByte('\r')
@@ -1050,15 +1043,14 @@ func (rs *RenderState) RenderWithCursor(lines []string, cursorRow, cursorCol int
 	}
 	rs.lines = len(lines)
 	rs.curRow = cursorRow
-	rs.curCol = cursorCol
-	return rs.t.writeString(b.String())
+	return rs.t.writeFrame(b.String(), true)
 }
 
 // Clear erases every line rendered by this state and returns to the start.
 func (rs *RenderState) Clear() error {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	return rs.eraseLocked()
+	return rs.eraseLocked(false)
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }

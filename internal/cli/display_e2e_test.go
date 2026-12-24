@@ -35,40 +35,8 @@ func TestDisplayPTY(t *testing.T) {
 			parts = append(parts, "FINISHED")
 			srv := newCLIChatServer(t, sseHandler("", "", tools), func(w http.ResponseWriter, _ *http.Request) { writeSSEStream(w, nil, parts, nil, nil) }, sseHandler("", "", tools), sseHandler("EXPANDED", "", nil))
 			configureProfile(t, srv.URL(), "gpt-4o")
-			master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer master.Close()
+			master := startDisplayPTY(t, ws, "TestDisplayPTY", cols)
 			fd := int(master.Fd())
-			if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
-				t.Fatal(err)
-			}
-			n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
-			if err != nil {
-				t.Fatal(err)
-			}
-			slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer slave.Close()
-			if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: 32}); err != nil {
-				t.Fatal(err)
-			}
-			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.Command(exe, "-test.run=^TestDisplayPTY$")
-			cmd.Dir = ws
-			cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
-			cmd.Env = append(os.Environ(), "LYON_TEST_DISPLAY_CHILD=yes", "TERM=xterm-256color", "COLORTERM=")
-			if err := cmd.Start(); err != nil {
-				t.Fatal(err)
-			}
-			defer func() { cmd.Process.Kill(); cmd.Wait() }()
-			slave.Close()
 			var transcript strings.Builder
 			defer func() {
 				if dir := os.Getenv("LYON_TEST_CAPTURE"); dir != "" {
@@ -160,4 +128,43 @@ func TestDisplayPTY(t *testing.T) {
 			}
 		})
 	}
+}
+
+func startDisplayPTY(t *testing.T, ws, test string, cols int) *os.File {
+	t.Helper()
+	master, err := os.OpenFile("/dev/ptmx", os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { master.Close() })
+	fd := int(master.Fd())
+	if err := unix.IoctlSetPointerInt(fd, unix.TIOCSPTLCK, 0); err != nil {
+		t.Fatal(err)
+	}
+	n, err := unix.IoctlGetInt(fd, unix.TIOCGPTN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slave, err := os.OpenFile(fmt.Sprintf("/dev/pts/%d", n), os.O_RDWR|unix.O_NOCTTY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { slave.Close() })
+	if err := unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: 32}); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(exe, "-test.run=^"+test+"$")
+	cmd.Dir = ws
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
+	cmd.Env = append(os.Environ(), "LYON_TEST_DISPLAY_CHILD=yes", "TERM=xterm-256color", "COLORTERM=")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	slave.Close()
+	return master
 }

@@ -136,12 +136,12 @@ func applyLineEdit(buf []rune, cursor int, ke KeyEvent) (newBuf []rune, newCurso
 		return next, cursor + len(ins), true, true
 	case KeyLeft:
 		if cursor > 0 {
-			cursor--
+			cursor = graphemeEdge(buf, cursor, false)
 		}
 		return buf, cursor, true, false
 	case KeyRight:
 		if cursor < len(buf) {
-			cursor++
+			cursor = graphemeEdge(buf, cursor, true)
 		}
 		return buf, cursor, true, false
 	case KeyHome, KeyCtrlA:
@@ -150,14 +150,16 @@ func applyLineEdit(buf []rune, cursor int, ke KeyEvent) (newBuf []rune, newCurso
 		return buf, len(buf), true, false
 	case KeyBackspace:
 		if cursor > 0 {
-			buf = append(buf[:cursor-1], buf[cursor:]...)
-			cursor--
+			prev := graphemeEdge(buf, cursor, false)
+			buf = append(buf[:prev], buf[cursor:]...)
+			cursor = prev
 			return buf, cursor, true, true
 		}
 		return buf, cursor, true, false
 	case KeyDelete:
 		if cursor < len(buf) {
-			buf = append(buf[:cursor], buf[cursor+1:]...)
+			next := graphemeEdge(buf, cursor, true)
+			buf = append(buf[:cursor], buf[next:]...)
 			return buf, cursor, true, true
 		}
 		return buf, cursor, true, false
@@ -360,7 +362,59 @@ func (t *Terminal) renderPromptMenu(matches []SlashCommand, sel int) []string {
 
 // promptSizePoll is how long a prompt waits for a key before it looks at the
 // grid again.
-const promptSizePoll = 100 * time.Millisecond
+const promptSizePoll = 32 * time.Millisecond
+const inlineResizeQuiet = 320 * time.Millisecond
+
+// Keep a single key reader even during resize storms. Only the first change
+// erases; subsequent samples extend the quiet period without touching the TTY.
+func (rs *RenderState) waitKey(ctx context.Context, cols, rows int) (KeyEvent, error, bool) {
+	t := rs.t
+	var until time.Time
+	for {
+		wait := promptSizePoll
+		if !until.IsZero() {
+			wait = min(wait, max(time.Nanosecond, time.Until(until)))
+		}
+		key, err, idle := t.ReadKeyContextWait(ctx, wait)
+		if !idle {
+			return key, err, false
+		}
+		c, r := t.Size()
+		if c != cols || r != rows {
+			if t.InAltScreen() {
+				return KeyEvent{}, nil, true
+			}
+			if until.IsZero() {
+				rs.mu.Lock()
+				err = rs.eraseLocked(true)
+				rs.mu.Unlock()
+				if err != nil {
+					return KeyEvent{}, err, false
+				}
+			}
+			cols, rows = c, r
+			until = time.Now().Add(inlineResizeQuiet)
+		} else if !until.IsZero() && !time.Now().Before(until) {
+			return KeyEvent{}, nil, true
+		}
+	}
+}
+
+// Movement and deletion must use the same graphemes as layoutWrappedInput.
+func graphemeEdge(buf []rune, cursor int, forward bool) int {
+	g := uniseg.NewGraphemes(string(buf))
+	for start := 0; g.Next(); {
+		end := start + len(g.Runes())
+		if forward && end > cursor {
+			return end
+		}
+		if !forward && end >= cursor {
+			return start
+		}
+		start = end
+	}
+	return cursor
+}
 
 // ReadPrompt reads one line of input with interactive editing and an inline
 // fuzzy slash-command menu.
@@ -458,26 +512,18 @@ read:
 			return "", false, false, rerr
 		}
 
-		// Some terminals change the grid without a resize event (Windows
-		// Terminal's font zoom), so the size is polled between keys; only a
-		// change draws the prompt again, and nothing is consumed while waiting.
-		var ke KeyEvent
-		var kerr error
-		for {
-			var idle bool
-			ke, kerr, idle = t.ReadKeyContextWait(ctx, promptSizePoll)
-			if !idle {
-				break
+		active := rs
+		if dock.inline != nil {
+			active = dock.inline
+		}
+		ke, kerr, redraw := active.waitKey(ctx, cols, rows)
+		if redraw {
+			// Clear before the fullscreen hook repaints the transcript.
+			if err := clear(); err != nil {
+				return "", false, false, err
 			}
-			if c, r := t.Size(); c != cols || r != rows {
-				// Forget the old frame before a fullscreen hook repaints the
-				// transcript; erasing it afterwards could wipe fresh content.
-				if err := clear(); err != nil {
-					return "", false, false, err
-				}
-				t.resized()
-				continue read
-			}
+			t.resized()
+			continue read
 		}
 		if kerr == nil && len(matches) > 0 && !menuDismissed {
 			switch ke.Kind {
@@ -633,7 +679,8 @@ read:
 		switch ke.Kind {
 		case KeyCtrlD:
 			if cursor < len(buf) {
-				buf = append(buf[:cursor], buf[cursor+1:]...)
+				next := graphemeEdge(buf, cursor, true)
+				buf = append(buf[:cursor], buf[next:]...)
 				edited = true
 			}
 		case KeyEnter:

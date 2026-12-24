@@ -178,7 +178,7 @@ func (t *Terminal) record(s string) bool {
 	if notify && t.realFD {
 		cols, rows := t.Size()
 		if h := rows - t.reservedRows(); h > 1 {
-			fmt.Fprintf(t.out, savePos+"\x1b[%d;1H\x1b[2K%s"+restorePos, h, fit(newOutputHint, cols))
+			fmt.Fprintf(t.out, savePos+"\x1b[%d;1H\x1b[2K"+rowStartSeq+"%s"+rowEndSeq+restorePos, h, fit(newOutputHint, cols))
 		}
 	}
 	return scrolled
@@ -679,7 +679,7 @@ func (t *Terminal) paintViewport(delta int, toBottom bool) {
 		if tr.unread {
 			hint = newOutputHint
 		}
-		fmt.Fprintf(&b, "\x1b[%d;1H%s", h, fit(hint, cols))
+		fmt.Fprintf(&b, "\x1b[%d;1H"+rowStartSeq+"%s"+rowEndSeq, h, fit(hint, cols))
 	}
 	b.WriteString(savePos)
 	_, _ = io.WriteString(t.out, b.String())

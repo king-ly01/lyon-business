@@ -33,7 +33,7 @@ func (t *Terminal) ShowActivity(status string) {
 		}
 		t.stateMu.Unlock()
 	}
-	_ = t.writeString(prefix + "\x1b[" + itoa(rows) + ";1H\x1b[2K" + line + restorePos)
+	_ = t.writeString(prefix + "\x1b[" + itoa(rows) + ";1H\x1b[2K" + rowStartSeq + line + rowEndSeq + restorePos)
 }
 
 // ShowBusyInput shows text typed while a task runs in the dock's input row,
@@ -63,6 +63,6 @@ func (t *Terminal) ShowBusyInput(text string) bool {
 		}
 		t.stateMu.Unlock()
 	}
-	_ = t.writeString(prefix + "\x1b[" + itoa(rows-1) + ";1H\x1b[2K" + line + restorePos)
+	_ = t.writeString(prefix + "\x1b[" + itoa(rows-1) + ";1H\x1b[2K" + rowStartSeq + line + rowEndSeq + restorePos)
 	return true
 }

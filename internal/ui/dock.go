@@ -8,10 +8,12 @@ import (
 )
 
 const (
-	dockLabel  = "› "
-	dockRows   = 3
-	savePos    = "\x1b7"
-	restorePos = "\x1b8"
+	dockLabel   = "› "
+	dockRows    = 3
+	savePos     = "\x1b7"
+	restorePos  = "\x1b8"
+	rowStartSeq = "\r\x1b[?7l"
+	rowEndSeq   = "\x1b[?7h"
 )
 
 // EnterScreen reserves the dock before the banner or any replay is printed.
@@ -136,6 +138,18 @@ func dockStatus(left, ready string, width int, color bool) string {
 	return paint("●", 7, color) + " " + left + strings.Repeat(" ", max(0, room-cells(left))) + paint(ready, 1, color)
 }
 
+func inlineStatus(left, ready string, width int, color bool) string {
+	status := paint(fit("●", width), 7, color)
+	left = strings.TrimSpace(fit(dockText(left), max(0, width-2)))
+	if left != "" {
+		status += " " + left
+	}
+	if ready = dockText(ready); ready != "" && cells(StripANSI(status))+1+cells(ready) <= width {
+		status += " " + paint(ready, 1, color)
+	}
+	return status
+}
+
 func dockMenu(matches []SlashCommand, sel, width, rows int, lang string, color bool) ([]string, string) {
 	// The key hint replaces the status, leaving two rows for output.
 	perPage := min(6, rows-dockRows-2)
@@ -194,14 +208,8 @@ func reserveRows(b *strings.Builder, n int) {
 }
 
 func (d *promptDock) erase(b *strings.Builder, cols, rows int) {
-	// Alternate screens can retain the old absolute rows or reflow the
-	// bottom-anchored block. Cover both footprints, including the status.
+	// Every dock row is written with autowrap disabled.
 	height := len(d.lines)
-	if cols < d.cols {
-		for _, line := range d.lines {
-			height += wrappedRows(cells(StripANSI(line)), cols) - 1
-		}
-	}
 	top := max(1, min(d.rows-len(d.lines), rows-height)+1)
 	fmt.Fprintf(b, "\x1b[%d;1H\x1b[J", top)
 }
@@ -222,6 +230,9 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 		t.screenRows = rows
 	}
 	t.stateMu.Unlock()
+	if screenRows == 0 {
+		width = max(0, cols-2)
+	}
 	compact := rows < dockRows+2 || width < 3
 	relative := screenRows == 0 || compact
 	if (relative && d.rows != 0) || (!relative && d.inline != nil) {
@@ -252,7 +263,10 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 	menu, status := dockMenu(matches, sel, width, rows, d.lang, color)
 	if len(menu) == 0 {
 		if transientHint != "" {
-			status = dockStatus(transientHint, "", width, color)
+			left, ready = transientHint, ""
+		}
+		if screenRows == 0 {
+			status = inlineStatus(left, ready, width, color)
 		} else {
 			status = dockStatus(left, ready, width, color)
 		}
@@ -294,7 +308,7 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 	}
 	for i, line := range lines {
 		if changed || line != d.lines[i] {
-			fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K%s", rows-len(lines)+1+i, line)
+			fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K"+rowStartSeq+"%s"+rowEndSeq, rows-len(lines)+1+i, line)
 		}
 	}
 	cursorScreenRow := rows - len(lines) + 1 + promptStartIdx + cursorRow
