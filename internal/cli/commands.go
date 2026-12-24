@@ -2557,7 +2557,7 @@ func (a *app) clearScreen() {
 		// Clear the alternate screen and its scrollback together.
 		a.term.Repaint(nil)
 	}
-	fmt.Fprint(a.stdout, "\x1b[H\x1b[2J")
+	fmt.Fprint(a.stdout, "\x1b[3J\x1b[H\x1b[2J")
 	fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))
 	if a.docked && a.opts.Inline {
 		fmt.Fprintln(a.stdout)
