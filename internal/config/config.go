@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -566,6 +567,7 @@ func loadProfilesFromPath(path string) (*ProfilesFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var pf ProfilesFile
 	if err := json.Unmarshal(data, &pf); err != nil {
 		return nil, err
@@ -656,6 +658,7 @@ func RememberModel(p Profile) error {
 		if err != nil {
 			return err
 		}
+		data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 		var pf ProfilesFile
 		if err = json.Unmarshal(data, &pf); err != nil {
 			return err
@@ -855,6 +858,7 @@ func loadMCPFileInto(path string, dst map[string]MCPServerConfig) error {
 	if err != nil {
 		return err
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var cfg MCPConfig
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return fmt.Errorf("parse %s: %w", path, err)
@@ -1362,6 +1366,7 @@ func LoadPinned() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var pf PinnedFile
 	if err := json.Unmarshal(data, &pf); err != nil {
 		return nil, err

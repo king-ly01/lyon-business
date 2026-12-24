@@ -1,6 +1,7 @@
 package permissions
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -169,6 +170,7 @@ func loadPolicyFile(path string) (PolicyFile, error) {
 	if err != nil {
 		return PolicyFile{}, err
 	}
+	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	var pf PolicyFile
 	if err := json.Unmarshal(data, &pf); err != nil {
 		return PolicyFile{}, err
