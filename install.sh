@@ -82,7 +82,25 @@ install_binary() {
     fi
     case :$PATH: in
         *:"$dir":*) ;;
-        *) printf 'Add %s to your PATH to run lyon-business.\n' "$dir" ;;
+        *)
+            _updated=
+            case $dir in
+                "$HOME"/*)
+                    if [ "${LYON_NO_PATH_MODIFY:-}" != "1" ]; then
+                        for _rc in "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
+                            if [ -f "$_rc" ] || { [ "$_rc" = "$HOME/.zshrc" ] && [ "$(uname -s)" = "Darwin" ]; }; then
+                                if ! grep -Fq "$dir" "$_rc" 2>/dev/null; then
+                                    printf '\n# Lyon Business CLI\nexport PATH="%s:$PATH"\n' "$dir" >> "$_rc" 2>/dev/null && _updated="${_updated:+$_updated, }$_rc"
+                                fi
+                            fi
+                        done
+                    fi ;;
+            esac
+            if [ -n "$_updated" ]; then
+                printf 'Added %s to PATH in %s. Run `source ~/.zshrc` (or open a new terminal).\n' "$dir" "$_updated"
+            else
+                printf 'Add %s to your PATH to run lyon-business.\n' "$dir"
+            fi ;;
     esac
 }
 
