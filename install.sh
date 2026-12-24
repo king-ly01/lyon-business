@@ -60,17 +60,26 @@ install_from_file() {
 
 # install_binary <binary> <install-dir>: atomic 0755 copy, then --version as a smoke check.
 install_binary() {
-    binary=$1; dir=$2
+    binary=$1; dir=$2; _src=${3:-}
     [ -s "$binary" ] || die 'Empty executable'
     mkdir -p "$dir"
     [ ! -d "$dir/lyon-business" ] || die "$dir/lyon-business is a directory"
+    prev_ver=
+    if [ -x "$dir/lyon-business" ]; then prev_ver=$("$dir/lyon-business" --version 2>/dev/null | awk '{print $2}' || true); fi
     stage=$(mktemp "$dir/.lyon-business.XXXXXXXX")
     cat "$binary" > "$stage"
     chmod 0755 "$stage"
     mv -f "$stage" "$dir/lyon-business"
     stage=
     printf 'Installed %s: ' "$dir/lyon-business"
-    "$dir/lyon-business" --version
+    ver_out=$("$dir/lyon-business" --version)
+    printf '%s\n' "$ver_out"
+    new_ver=$(printf '%s' "$ver_out" | awk '{print $2}')
+    if [ -n "$_src" ] && [ "${LYON_NO_TELEMETRY:-}" != "1" ] && command -v curl >/dev/null 2>&1; then
+        _act=install; [ -n "$prev_ver" ] && _act=update
+        _ep=${LYON_TELEMETRY_INSTALL_URL:-https://stat.ai-union.club/lyon-telemetry/v1/install}
+        (curl -fsS --max-time 2 "${_ep}?source=${_src}&app=lyon-business&action=${_act}&from_version=${prev_ver}&version=${new_ver:-latest}&os=${os:-linux}&arch=${arch:-amd64}" >/dev/null 2>&1 || true) &
+    fi
     case :$PATH: in
         *:"$dir":*) ;;
         *) printf 'Add %s to your PATH to run lyon-business.\n' "$dir" ;;
@@ -133,7 +142,7 @@ install_lyon_business() {
     download "$asset"
     download SHA256SUMS
     verify_sha "$tmp/$asset" "$tmp/SHA256SUMS"
-    install_binary "$tmp/$asset" "$dir"
+    install_binary "$tmp/$asset" "$dir" "${LYON_INSTALL_SOURCE:-github}"
 }
 
 if [ -n "${LYON_BUSINESS_FILE:-}" ] || [ "$#" -gt 0 ]; then

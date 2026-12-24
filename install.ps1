@@ -128,6 +128,10 @@
         $stage = Join-Path $installDir "lyon-business-$([guid]::NewGuid()).exe"
         [IO.File]::Copy($binary, $stage)
         $exe = Join-Path $installDir 'lyon-business.exe'
+        $prevVer = ''
+        if ([IO.File]::Exists($exe)) {
+            try { $prevVer = ((& $exe --version 2>$null) -split '\s+')[1] } catch {}
+        }
         if ([IO.File]::Exists($exe)) {
             try { [IO.File]::Replace($stage, $exe, [System.Management.Automation.Language.NullString]::Value) }
             catch [IO.IOException], [UnauthorizedAccessException] {
@@ -148,8 +152,19 @@
             }
         }
         Write-Host "Installed $exe"
-        & $exe --version
+        $verOut = & $exe --version
         if ($LASTEXITCODE -ne 0) { throw 'lyon-business --version failed' }
+        Write-Host $verOut
+        if (!$package -and $env:LYON_NO_TELEMETRY -ne '1') {
+            try {
+                $newVer = (($verOut | Out-String).Trim() -split '\s+')[1]
+                $act = if ($prevVer) { 'update' } else { 'install' }
+                $src = if ($env:LYON_INSTALL_SOURCE) { $env:LYON_INSTALL_SOURCE } else { 'github' }
+                $ep = if ($env:LYON_TELEMETRY_INSTALL_URL) { $env:LYON_TELEMETRY_INSTALL_URL } else { 'https://stat.ai-union.club/lyon-telemetry/v1/install' }
+                $u = "$ep`?source=$([uri]::EscapeDataString($src))&app=lyon-business&action=$act&from_version=$([uri]::EscapeDataString($prevVer))&version=$([uri]::EscapeDataString($newVer))&os=windows&arch=$arch"
+                Invoke-RestMethod -Uri $u -Method Get -TimeoutSec 2 -ErrorAction SilentlyContinue | Out-Null
+            } catch {}
+        }
     } finally {
         if ($client) { $client.Dispose() }
         [Net.ServicePointManager]::SecurityProtocol = $tls
