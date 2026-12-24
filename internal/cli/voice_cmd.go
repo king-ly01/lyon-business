@@ -7,9 +7,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/king-ly01/lyon-business/internal/config"
+	"github.com/king-ly01/lyon-business/internal/desktop"
 	"github.com/king-ly01/lyon-business/internal/ui"
 	"github.com/king-ly01/lyon-business/internal/voice"
 )
@@ -40,16 +42,116 @@ func (a *app) finishVoiceTranscription(res voice.Result, cfg voice.Config) {
 	}
 	badge := fmt.Sprintf("✓ 语音识别 [%s · %.1fs · %dms%s]",
 		res.DetectedLanguage, float64(res.AudioMS)/1000.0, res.STTMS, polished)
+
+	if cfg.ReflexEnabled {
+		if intent, ok := desktop.MatchReflex(res.Text); ok {
+			switch intent.Kind {
+			case desktop.IntentBargeInStop:
+				voice.StopSpeaking()
+				fmt.Fprintf(a.stdout, "⚡ 语音打断（%s）：已停止当前播报。\n", res.Text)
+				return
+			case desktop.IntentExitLiveMode:
+				voice.StopSpeaking()
+				fmt.Fprintln(a.stdout, "✓ 已退出连续实时语音对话。")
+				return
+			default:
+				out, err := desktop.ExecuteReflex(intent)
+				if err != nil {
+					ui.PrintError(a.stderr, fmt.Sprintf("反射执行失败（%s）：%v", res.Text, err))
+					return
+				}
+				fmt.Fprintf(a.stdout, "⚡ 反射执行 [%dms]（%s）：%s\n", out.ElapsedMS, res.Text, out.Summary)
+				if cfg.SpeakReplies {
+					voice.SpeakAsync(out.Summary)
+				}
+				return
+			}
+		}
+	}
+
 	if cfg.AutoSend {
 		fmt.Fprintln(a.stdout, badge)
 		a.runAgentTurn(res.Text)
 		return
 	}
-	fmt.Fprintf(a.stdout, "%s · 已填入输入框（按 Enter 发送；/voice autosend on 可自动发送）\n", badge)
+	fmt.Fprintf(a.stdout, "%s · 已填入输入框（按 Enter 发送；/voice autosend on 或 /voice live 可免提直发）\n", badge)
 	if a.nextDraft != "" && !strings.HasSuffix(a.nextDraft, " ") {
 		a.nextDraft += " "
 	}
 	a.nextDraft += res.Text
+}
+
+func (a *app) cmdDesktop(arg string) {
+	trimmed := strings.TrimSpace(arg)
+	sub, rest, _ := strings.Cut(trimmed, " ")
+	subLow := strings.ToLower(strings.TrimSpace(sub))
+	rest = strings.TrimSpace(rest)
+
+	switch subLow {
+	case "", "status", "observe":
+		incImg := strings.EqualFold(rest, "--image") || strings.EqualFold(rest, "image")
+		obs := desktop.ObserveScreen(incImg)
+		chg := "画面无变化"
+		if obs.FrameChanged {
+			chg = "画面已更新"
+		}
+		fmt.Fprintf(a.stdout, "Lyonfall 原生桌面感知 [%s · frame #%d · %s · %dms]\n", obs.Platform, obs.FrameSeq, chg, obs.ElapsedMS)
+		fmt.Fprintln(a.stdout, obs.UISummary)
+		if obs.ScreenshotPath != "" {
+			fmt.Fprintf(a.stdout, "截图已保存：%s\n", obs.ScreenshotPath)
+		}
+		fmt.Fprintln(a.stdout, "子命令：/desktop windows · /desktop observe [image] · /desktop reflex <口语指令> · /desktop note <内容>")
+	case "windows", "list":
+		wins := desktop.ListWindows()
+		if len(wins) == 0 {
+			fmt.Fprintln(a.stdout, "未检测到可见桌面窗口（无头 SSH 环境正常）。")
+			return
+		}
+		fmt.Fprintf(a.stdout, "可见桌面窗口（共 %d 个）：\n", len(wins))
+		for i, w := range wins {
+			if i >= 20 {
+				break
+			}
+			fmt.Fprintf(a.stdout, "  %d. [%s] %s\n", w.Index, w.Process, w.Title)
+		}
+	case "note":
+		if rest == "" {
+			fmt.Fprintf(a.stdout, "本地笔记路径：%s（用法：/desktop note <内容>）\n", desktop.NotesFilePath())
+			return
+		}
+		p, err := desktop.SaveLocalNote(rest)
+		if err != nil {
+			ui.PrintError(a.stderr, err.Error())
+			return
+		}
+		fmt.Fprintf(a.stdout, "✓ 已保存笔记到 %s：%s\n", p, rest)
+	case "reflex":
+		if rest == "" {
+			fmt.Fprintln(a.stdout, "用法：/desktop reflex <自然语言指令>（如：往下翻一页 / 列出窗口 / 看看屏幕 / 记一下 明天开会）")
+			return
+		}
+		if intent, ok := desktop.MatchReflex(rest); ok {
+			out, err := desktop.ExecuteReflex(intent)
+			if err != nil {
+				ui.PrintError(a.stderr, err.Error())
+				return
+			}
+			fmt.Fprintf(a.stdout, "⚡ 反射执行 [%dms]：%s\n", out.ElapsedMS, out.Summary)
+		} else {
+			fmt.Fprintf(a.stdout, "「%s」不属于本地毫秒反射规则，将交由 Lyon 智能体规划执行。\n", rest)
+		}
+	default:
+		if intent, ok := desktop.MatchReflex(trimmed); ok {
+			out, err := desktop.ExecuteReflex(intent)
+			if err != nil {
+				ui.PrintError(a.stderr, err.Error())
+				return
+			}
+			fmt.Fprintf(a.stdout, "⚡ 反射执行 [%dms]：%s\n", out.ElapsedMS, out.Summary)
+			return
+		}
+		fmt.Fprintln(a.stdout, "用法：/desktop [windows | observe [image] | reflex <口语指令> | note <内容>]")
+	}
 }
 
 func (a *app) selectVoiceModelInteractive(cfg *voice.Config) bool {
@@ -474,9 +576,118 @@ func (a *app) cmdVoice(arg string) {
 		default:
 			fmt.Fprintln(a.stdout, "用法：/voice glossary [list | add 词1,词2 | clear]")
 		}
+	case "live":
+		low := strings.ToLower(rest)
+		if low == "off" || low == "0" || low == "false" || low == "stop" {
+			voice.StopSpeaking()
+			fmt.Fprintln(a.stdout, "✓ 已关闭免提连续实时语音对话。")
+			return
+		}
+		if cfg.NeedsInitialSetup() {
+			cfg.Source = "local"
+			_ = voice.SaveConfig(cfg)
+		}
+		if strings.EqualFold(cfg.Source, "local") {
+			nid := voice.PreferredNativeModelID(cfg)
+			_, _, binOK := voice.SherpaBinPath()
+			_, modOK := voice.NativeModelDir(nid)
+			if !binOK || !modOK {
+				if !a.applyLocalVoiceModel(&cfg, nid) {
+					return
+				}
+			}
+		}
+		a.runContinuousVoiceLive(cfg)
+	case "speak", "tts":
+		switch strings.ToLower(rest) {
+		case "", "status":
+			st := "关闭"
+			if cfg.SpeakReplies {
+				st = "开启（精简 1-2 句播报）"
+			}
+			fmt.Fprintf(a.stdout, "语音结果播报（TTS）：%s（用法：/voice speak on|off|stop）\n", st)
+		case "on", "1", "true":
+			cfg.SpeakReplies = true
+			_ = voice.SaveConfig(cfg)
+			fmt.Fprintln(a.stdout, "已开启低延迟原生语音播报（仅播报 1-2 句核心结论，随时可打断静音）。")
+		case "off", "0", "false":
+			cfg.SpeakReplies = false
+			_ = voice.SaveConfig(cfg)
+			voice.StopSpeaking()
+			fmt.Fprintln(a.stdout, "已关闭语音播报。")
+		case "stop", "mute":
+			voice.StopSpeaking()
+			fmt.Fprintln(a.stdout, "已静音当前语音播报。")
+		default:
+			fmt.Fprintln(a.stdout, "用法：/voice speak on|off|stop")
+		}
+	case "reflex":
+		switch strings.ToLower(rest) {
+		case "", "status":
+			st := "关闭"
+			if cfg.ReflexEnabled {
+				st = "开启"
+			}
+			fmt.Fprintf(a.stdout, "Lyonfall 本地毫秒反射：%s（用法：/voice reflex on|off）\n", st)
+		case "on", "1", "true":
+			cfg.ReflexEnabled = true
+			_ = voice.SaveConfig(cfg)
+			fmt.Fprintln(a.stdout, "已开启本地毫秒反射：口语控制指令（翻页/缩放/笔记/看屏/停一下）<10ms 直达。")
+		case "off", "0", "false":
+			cfg.ReflexEnabled = false
+			_ = voice.SaveConfig(cfg)
+			fmt.Fprintln(a.stdout, "已关闭本地反射。")
+		default:
+			fmt.Fprintln(a.stdout, "用法：/voice reflex on|off")
+		}
+	case "subtitles", "stream":
+		switch strings.ToLower(rest) {
+		case "", "status":
+			st := "关闭"
+			if cfg.StreamingSubtitles {
+				st = "开启"
+			}
+			fmt.Fprintf(a.stdout, "边说边出实时字幕：%s（用法：/voice subtitles on|off）\n", st)
+		case "on", "1", "true":
+			cfg.StreamingSubtitles = true
+			_ = voice.SaveConfig(cfg)
+			fmt.Fprintln(a.stdout, "已开启边说边出实时字幕。")
+		case "off", "0", "false":
+			cfg.StreamingSubtitles = false
+			_ = voice.SaveConfig(cfg)
+			fmt.Fprintln(a.stdout, "已关闭实时字幕预览。")
+		default:
+			fmt.Fprintln(a.stdout, "用法：/voice subtitles on|off")
+		}
+	case "daemon":
+		switch strings.ToLower(rest) {
+		case "", "status":
+			fmt.Fprintf(a.stdout, "常驻热语音引擎：%s\n", voice.DaemonStatus())
+		case "start", "warm":
+			fmt.Fprintln(a.stdout, "正在预热启动常驻本地语音引擎…")
+			port, mid, err := voice.EnsureDaemonRunning(context.Background(), cfg)
+			if err != nil {
+				ui.PrintError(a.stderr, err.Error())
+				return
+			}
+			fmt.Fprintf(a.stdout, "✓ 常驻语音引擎已热启动：%s @ 127.0.0.1:%d（后续识别 0ms 重载）。\n", mid, port)
+		case "stop":
+			voice.StopDaemon()
+			fmt.Fprintln(a.stdout, "✓ 已停止常驻本地语音引擎并释放内存。")
+		case "restart":
+			voice.StopDaemon()
+			port, mid, err := voice.EnsureDaemonRunning(context.Background(), cfg)
+			if err != nil {
+				ui.PrintError(a.stderr, err.Error())
+				return
+			}
+			fmt.Fprintf(a.stdout, "✓ 常驻语音引擎已重启：%s @ 127.0.0.1:%d。\n", mid, port)
+		default:
+			fmt.Fprintln(a.stdout, "用法：/voice daemon [status | start | stop | restart]")
+		}
 	case "config", "status", "doctor":
-		fmt.Fprintf(a.stdout, "Lyon Voice 诊断：%s\n", voice.Diagnose())
-		fmt.Fprintln(a.stdout, "子命令：/voice（录音/首次选模型）· /voice model（切换本地/外部模型）· /voice <音频路径> · /voice lang · /voice translate · /voice autosend on|off · /voice polish on|off · /voice vad · /voice glossary")
+		fmt.Fprintf(a.stdout, "Lyon Voice 2.0 诊断：%s\n", voice.Diagnose())
+		fmt.Fprintln(a.stdout, "子命令：/voice（录音）· /voice live（免提连续对话）· /voice model · /voice lang · /voice speak on|off · /voice reflex on|off · /voice subtitles on|off · /voice daemon [start|stop|status] · /voice vad <ms> · /voice glossary · /voice <音频路径>")
 	default:
 		full := trimmed
 		if !filepath.IsAbs(full) && a.workspace != "" {
@@ -498,6 +709,7 @@ func (a *app) cmdVoice(arg string) {
 }
 
 func (a *app) runLiveVoiceCapture(cfg voice.Config) {
+	voice.PrewarmInBackground(cfg)
 	rec, err := voice.StartRecorder(cfg)
 	if err != nil {
 		ui.PrintError(a.stderr, err.Error())
@@ -511,8 +723,8 @@ func (a *app) runLiveVoiceCapture(cfg voice.Config) {
 	if strings.EqualFold(cfg.Source, "external") && cfg.ExternalProfile != "" {
 		sourceLabel = fmt.Sprintf("外部(%s)", cfg.ExternalProfile)
 	}
-	fmt.Fprintf(a.stdout, "🎙 开始语音录音（采集：%s · 语音源：%s · 语言：%s · 模式：%s）——说完停顿自动结束，或按 Enter / Alt+V 结束，Esc 取消。\n",
-		rec.Backend(), sourceLabel, cfg.LangBadge(), modeLabel)
+	fmt.Fprintf(a.stdout, "🎙 开始语音录音（采集：%s · 语音源：%s · 语言：%s · 实时字幕：%v · 模式：%s）——说完停顿自动结束，或按 Enter / Alt+V 结束，Esc 取消。\n",
+		rec.Backend(), sourceLabel, cfg.LangBadge(), cfg.StreamingSubtitles, modeLabel)
 
 	canceled := false
 	keyDone := make(chan ui.KeyEvent, 1)
@@ -536,6 +748,11 @@ func (a *app) runLiveVoiceCapture(cfg voice.Config) {
 	ticker := time.NewTicker(60 * time.Millisecond)
 	defer ticker.Stop()
 	tick := 0
+	var partialMu sync.Mutex
+	partialText := ""
+	previewRunning := false
+	lastPreview := time.Now()
+
 	for {
 		select {
 		case ke := <-keyDone:
@@ -548,9 +765,45 @@ func (a *app) runLiveVoiceCapture(cfg voice.Config) {
 			if rec.AutoStopped() {
 				goto doneCapture
 			}
+			if cfg.StreamingSubtitles && rec.HasSpeech() && time.Since(lastPreview) >= 450*time.Millisecond {
+				partialMu.Lock()
+				busy := previewRunning
+				partialMu.Unlock()
+				if !busy {
+					snap := rec.SnapshotPCM(voice.SampleRate * 8)
+					if len(snap) > 0 {
+						lastPreview = time.Now()
+						partialMu.Lock()
+						previewRunning = true
+						partialMu.Unlock()
+						go func(pcm []int16) {
+							ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+							defer cancel()
+							txt := voice.PreviewPartialWarm(ctx, pcm, voice.SampleRate, cfg)
+							partialMu.Lock()
+							if txt != "" {
+								partialText = txt
+							}
+							previewRunning = false
+							partialMu.Unlock()
+						}(snap)
+					}
+				}
+			}
 			if a.term != nil && a.term.InAltScreen() {
-				hud := fmt.Sprintf("🎙 录音中 [%s] %s  %.1fs · Enter/Alt+V 结束 · Esc 取消",
-					cfg.LangBadge(), voice.VUMeter(rec.Level(), tick), float64(rec.ElapsedMS())/1000.0)
+				partialMu.Lock()
+				pt := partialText
+				partialMu.Unlock()
+				snip := ""
+				if pt != "" {
+					runes := []rune(pt)
+					if len(runes) > 28 {
+						runes = runes[len(runes)-28:]
+					}
+					snip = fmt.Sprintf(" · 「%s」", string(runes))
+				}
+				hud := fmt.Sprintf("🎙 录音中 [%s] %s %.1fs%s · Enter/Alt+V 结束 · Esc 取消",
+					cfg.LangBadge(), voice.VUMeter(rec.Level(), tick), float64(rec.ElapsedMS())/1000.0, snip)
 				a.term.ShowActivity(hud)
 			}
 		}
@@ -562,6 +815,7 @@ doneCapture:
 	}
 	if canceled {
 		rec.Cancel()
+		voice.StopSpeaking()
 		fmt.Fprintln(a.stdout, "已取消语音录音。")
 		return
 	}
@@ -571,9 +825,9 @@ doneCapture:
 		return
 	}
 	if a.term != nil && a.term.InAltScreen() {
-		a.term.ShowActivity(fmt.Sprintf("◌ 正在高精度识别语音 [%s]…", cfg.LangBadge()))
+		a.term.ShowActivity(fmt.Sprintf("◌ 正在极速识别语音 [%s]…", cfg.LangBadge()))
 	} else {
-		fmt.Fprintf(a.stdout, "◌ 正在高精度识别语音 [%s]…\n", cfg.LangBadge())
+		fmt.Fprintf(a.stdout, "◌ 正在极速识别语音 [%s]…\n", cfg.LangBadge())
 	}
 	res, err := voice.TranscribePCM(context.Background(), samples, cfg, a.voiceEndpoint(), a.workspace)
 	if a.term != nil && a.term.InAltScreen() {
@@ -584,4 +838,83 @@ doneCapture:
 		return
 	}
 	a.finishVoiceTranscription(res, cfg)
+}
+
+func (a *app) runContinuousVoiceLive(cfg voice.Config) {
+	voice.PrewarmInBackground(cfg)
+	fmt.Fprintf(a.stdout, "🎙 已开启免提连续实时语音（LIVE · 语言：%s · 本地反射：%v · 播报：%v）——直接说话即可，喊「停一下」打断，喊「关闭麦克风」或按 Esc 退出。\n",
+		cfg.LangBadge(), cfg.ReflexEnabled, cfg.SpeakReplies)
+	liveCfg := cfg
+	liveCfg.AutoSend = true
+	for {
+		rec, err := voice.StartRecorder(liveCfg)
+		if err != nil {
+			ui.PrintError(a.stderr, err.Error())
+			return
+		}
+		canceled := false
+		keyDone := make(chan ui.KeyEvent, 1)
+		if a.term != nil && a.term.TTY() {
+			restore := a.term.HoldRaw()
+			go func() {
+				for {
+					ke, kerr := a.term.ReadKey()
+					if kerr != nil || ke.Kind == ui.KeyEsc || ke.Kind == ui.KeyCtrlC || ke.Kind == ui.KeyEnter {
+						select {
+						case keyDone <- ke:
+						default:
+						}
+						return
+					}
+				}
+			}()
+			ticker := time.NewTicker(60 * time.Millisecond)
+			tick := 0
+			for !rec.AutoStopped() {
+				select {
+				case ke := <-keyDone:
+					if ke.Kind == ui.KeyEsc || ke.Kind == ui.KeyCtrlC {
+						canceled = true
+					}
+					goto liveEndOne
+				case <-ticker.C:
+					tick++
+					if a.term.InAltScreen() {
+						a.term.ShowActivity(fmt.Sprintf("🎙 LIVE [%s] %s %.1fs · Esc 退出",
+							liveCfg.LangBadge(), voice.VUMeter(rec.Level(), tick), float64(rec.ElapsedMS())/1000.0))
+					}
+				}
+			}
+		liveEndOne:
+			ticker.Stop()
+			restore()
+			if a.term.InAltScreen() {
+				a.term.ShowActivity("")
+			}
+		} else {
+			for !rec.AutoStopped() {
+				time.Sleep(50 * time.Millisecond)
+			}
+		}
+		if canceled {
+			rec.Cancel()
+			voice.StopSpeaking()
+			fmt.Fprintln(a.stdout, "✓ 已退出免提连续实时语音（/voice live）。")
+			return
+		}
+		samples, err := rec.Finish()
+		if err != nil {
+			continue
+		}
+		res, err := voice.TranscribePCM(context.Background(), samples, liveCfg, a.voiceEndpoint(), a.workspace)
+		if err != nil {
+			continue
+		}
+		if intent, ok := desktop.MatchReflex(res.Text); ok && intent.Kind == desktop.IntentExitLiveMode {
+			voice.StopSpeaking()
+			fmt.Fprintln(a.stdout, "✓ 已退出免提连续实时语音（/voice live）。")
+			return
+		}
+		a.finishVoiceTranscription(res, liveCfg)
+	}
 }

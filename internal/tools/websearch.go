@@ -217,7 +217,7 @@ func (t *WebSearchTool) validateEndpoint(ctx context.Context, rawURL string) err
 }
 
 func (t *WebSearchTool) decodeSearch(req *http.Request, dst any) error {
-	req.Header.Set("User-Agent", "Lyon Business/0.22.0")
+	req.Header.Set("User-Agent", "Lyon Business/0.23.0")
 
 	resp, err := t.httpClient().Do(req)
 	if err != nil {
@@ -345,7 +345,7 @@ func (t *WebSearchTool) searchDuckDuckGo(ctx context.Context, query string, maxR
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Lyon Business/0.22.0")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Lyon Business/0.23.0")
 	req.Header.Set("Accept", "text/html")
 
 	resp, err := t.httpClient().Do(req)

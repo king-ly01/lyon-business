@@ -6,6 +6,7 @@ import (
 
 	"github.com/king-ly01/lyon-business/internal/cli"
 	"github.com/king-ly01/lyon-business/internal/sandbox"
+	"github.com/king-ly01/lyon-business/internal/voice"
 )
 
 func main() {
@@ -21,5 +22,8 @@ func main() {
 		debug.SetMemoryLimit(256 << 20)
 		debug.SetGCPercent(80)
 	}
-	os.Exit(cli.Main(os.Args[1:]))
+	code := cli.Main(os.Args[1:])
+	voice.StopSpeaking()
+	voice.StopDaemon()
+	os.Exit(code)
 }

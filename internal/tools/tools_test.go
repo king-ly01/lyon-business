@@ -1799,10 +1799,16 @@ func TestAskQuestionTool(t *testing.T) {
 func TestDefaultRegistry(t *testing.T) {
 	reg := NewDefaultRegistry()
 	names := reg.Names()
-	if len(names) != 24 {
-		t.Fatalf("expected 24 built-in tools, got %d: %v", len(names), names)
+	if len(names) != 27 {
+		t.Fatalf("expected 27 built-in tools, got %d: %v", len(names), names)
 	}
-	for name, cap := range map[string]permissions.Capability{"office_create": permissions.CapWrite, "orchestrate": permissions.CapRead} {
+	for name, cap := range map[string]permissions.Capability{
+		"office_create":   permissions.CapWrite,
+		"orchestrate":     permissions.CapRead,
+		"desktop_windows": permissions.CapShell,
+		"desktop_observe": permissions.CapShell,
+		"desktop_act":     permissions.CapShell,
+	} {
 		if tool, ok := reg.Get(name); !ok || tool.Capability() != cap || !json.Valid(tool.Parameters()) {
 			t.Errorf("invalid built-in %s", name)
 		}

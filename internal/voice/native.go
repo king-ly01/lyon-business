@@ -275,7 +275,7 @@ func downloadAndExtractTarBz2(ctx context.Context, client *http.Client, archiveN
 				lastErr = err
 				continue
 			}
-			req.Header.Set("User-Agent", "Lyon-Voice/0.22.0")
+			req.Header.Set("User-Agent", "Lyon-Voice/0.23.0")
 			resp, err := client.Do(req)
 			if err != nil {
 				lastErr = fmt.Errorf("%s: %w", u, err)

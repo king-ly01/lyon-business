@@ -71,39 +71,47 @@ var Languages = []LanguagePreset{
 
 // Config stores Lyon Business Voice preferences in ~/.config/lyon-business/voice.json.
 type Config struct {
-	Source          string `json:"source"`           // "" (unset -> prompt) | "local" | "external"
-	Backend         string `json:"backend"`          // "auto" | "local" | "external" | "multimodal"
-	ExternalProfile string `json:"external_profile"` // Profile name from /connect (credentials stay in /connect!)
-	BaseURL         string `json:"base_url"`         // Optional env override (LYON_VOICE_URL)
-	APIKey          string `json:"api_key"`          // Optional env override (LYON_VOICE_KEY)
-	Model           string `json:"model"`
-	Language        string `json:"language"`
-	TranslateTo     string `json:"translate_to"`
-	VADAutoStop     bool   `json:"vad_auto_stop"`
-	VADSilenceMS    int    `json:"vad_silence_ms"`
-	MaxDurationSecs int    `json:"max_duration_secs"`
-	Polish          bool   `json:"polish"`
-	AutoSend        bool   `json:"autosend"`
-	LocalEngine     string `json:"local_engine"`
-	LocalModelPath  string `json:"local_model_path"`
-	LocalHTTPURL    string `json:"local_http_url"`
-	NativeModel     string `json:"native_model"`
+	Source             string `json:"source"`           // "" (unset -> prompt) | "local" | "external"
+	Backend            string `json:"backend"`          // "auto" | "local" | "external" | "multimodal"
+	ExternalProfile    string `json:"external_profile"` // Profile name from /connect (credentials stay in /connect!)
+	BaseURL            string `json:"base_url"`         // Optional env override (LYON_VOICE_URL)
+	APIKey             string `json:"api_key"`          // Optional env override (LYON_VOICE_KEY)
+	Model              string `json:"model"`
+	Language           string `json:"language"`
+	TranslateTo        string `json:"translate_to"`
+	VADAutoStop        bool   `json:"vad_auto_stop"`
+	VADSilenceMS       int    `json:"vad_silence_ms"`
+	MaxDurationSecs    int    `json:"max_duration_secs"`
+	Polish             bool   `json:"polish"`
+	AutoSend           bool   `json:"autosend"`
+	LocalEngine        string `json:"local_engine"`
+	LocalModelPath     string `json:"local_model_path"`
+	LocalHTTPURL       string `json:"local_http_url"`
+	NativeModel        string `json:"native_model"`
+	LiveMode           bool   `json:"live_mode"`
+	SpeakReplies       bool   `json:"speak_replies"`
+	ReflexEnabled      bool   `json:"reflex_enabled"`
+	StreamingSubtitles bool   `json:"streaming_subtitles"`
 }
 
 func DefaultConfig() Config {
 	return Config{
-		Source:          "",
-		Backend:         "auto",
-		Model:           "gpt-4o-transcribe",
-		Language:        "auto",
-		VADAutoStop:     true,
-		VADSilenceMS:    1600,
-		MaxDurationSecs: 60,
-		Polish:          false,
-		AutoSend:        false,
-		LocalEngine:     "auto",
-		LocalHTTPURL:    "",
-		NativeModel:     "sensevoice-small",
+		Source:             "",
+		Backend:            "auto",
+		Model:              "gpt-4o-transcribe",
+		Language:           "auto",
+		VADAutoStop:        true,
+		VADSilenceMS:       850,
+		MaxDurationSecs:    60,
+		Polish:             false,
+		AutoSend:           false,
+		LocalEngine:        "auto",
+		LocalHTTPURL:       "",
+		NativeModel:        "sensevoice-small",
+		LiveMode:           false,
+		SpeakReplies:       false,
+		ReflexEnabled:      true,
+		StreamingSubtitles: true,
 	}
 }
 
@@ -1084,13 +1092,26 @@ func TranscribeAudioBytes(ctx context.Context, audioBytes []byte, filename, mime
 		}
 	}
 
-	// Route 3: Native built-in compact offline model (default when source=local/unset, or fallback when external fails)
+	// Route 3: Native built-in compact offline model (prefer warm resident WS daemon ~100-350ms,
+	// fall back transparently to one-shot sherpa-onnx-offline subprocess if unavailable).
 	if !got && (backendMode == "auto" || backendMode == "local" || backendMode == "native") {
 		if cfg.LocalEngine == "" || cfg.LocalEngine == "auto" || cfg.LocalEngine == "native" || cfg.LocalEngine == "sherpa-onnx" {
-			if t, l, b, err := trySherpaNativeSTT(ctx, cfg, audioBytes, langParam); err == nil {
-				rawText, detectedLang, backendUsed, got = t, l, b, true
-			} else {
-				errs = append(errs, "原生本地小模型: "+err.Error())
+			mid := PreferredNativeModelID(cfg)
+			if _, _, wsOK := SherpaWSServerPath(); wsOK {
+				if _, modOK := NativeModelDir(mid); modOK {
+					if pcm, sr, wavOK := ExtractPCM16WAV(audioBytes); wavOK {
+						if t, l, b, err := TranscribePCMWarm(ctx, pcm, sr, cfg); err == nil {
+							rawText, detectedLang, backendUsed, got = t, l, b, true
+						}
+					}
+				}
+			}
+			if !got {
+				if t, l, b, err := trySherpaNativeSTT(ctx, cfg, audioBytes, langParam); err == nil {
+					rawText, detectedLang, backendUsed, got = t, l, b, true
+				} else {
+					errs = append(errs, "原生本地小模型: "+err.Error())
+				}
 			}
 		}
 		if !got && strings.TrimSpace(cfg.LocalHTTPURL) != "" && (cfg.LocalEngine == "" || cfg.LocalEngine == "auto" || cfg.LocalEngine == "http") {
@@ -1106,10 +1127,11 @@ func TranscribeAudioBytes(ctx context.Context, audioBytes []byte, filename, mime
 		return Result{}, fmt.Errorf("语音识别失败（%s）。请运行 `/voice model` 选择本地原生小模型或 `/connect` 已接入的外部语音模型。", strings.Join(errs, "；"))
 	}
 
-	clean, ok := FilterHallucination(rawText)
+	cleanRaw, ok := FilterHallucination(rawText)
 	if !ok {
 		return Result{}, errors.New("未检测到有效语音内容（已拦截静音幻觉），请靠近麦克风重试。")
 	}
+	clean := RestoreWorkspaceTerms(cleanRaw, workspace)
 
 	finalText := clean
 	polished := false
@@ -1166,6 +1188,18 @@ func Diagnose() string {
 	if cfg.AutoSend {
 		auto = "开"
 	}
-	return fmt.Sprintf("采集: %s · 当前语音源: %s · 原生小模型: %s · 语种: %s · 精校: %s · 自动发送: %s",
-		capBackend, sourceState, nativeState, cfg.LangBadge(), polish, auto)
+	subtitles := "关"
+	if cfg.StreamingSubtitles {
+		subtitles = "开"
+	}
+	reflex := "关"
+	if cfg.ReflexEnabled {
+		reflex = "开"
+	}
+	speak := "关"
+	if cfg.SpeakReplies {
+		speak = "开"
+	}
+	return fmt.Sprintf("采集: %s · 当前语音源: %s · 常驻热引擎: %s · 原生小模型: %s · 语种: %s · 实时字幕: %s · 本地反射: %s · 语音播报: %s · 精校: %s · 自动发送: %s",
+		capBackend, sourceState, DaemonStatus(), nativeState, cfg.LangBadge(), subtitles, reflex, speak, polish, auto)
 }

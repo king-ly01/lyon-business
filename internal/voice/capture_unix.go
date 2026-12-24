@@ -46,18 +46,42 @@ func ProbeCaptureBackend() string {
 }
 
 type LiveRecorder struct {
-	backend    string
-	stopFlag   atomic.Bool
-	cancelFlag atomic.Bool
-	vadDone    atomic.Bool
-	levelMilli atomic.Int32
-	elapsedMS  atomic.Int32
+	backend        string
+	stopFlag       atomic.Bool
+	cancelFlag     atomic.Bool
+	vadDone        atomic.Bool
+	speechDetected atomic.Bool
+	levelMilli     atomic.Int32
+	elapsedMS      atomic.Int32
 
 	mu      sync.Mutex
 	samples []int16
 	err     error
 	cmd     *exec.Cmd
 	doneCh  chan struct{}
+}
+
+func detectLinuxPulseServer() string {
+	if ps := strings.TrimSpace(os.Getenv("PULSE_SERVER")); ps != "" {
+		return ps
+	}
+	if _, err := os.Stat("/mnt/wslg/PulseServer"); err == nil {
+		return "unix:/mnt/wslg/PulseServer"
+	}
+	if xdg := strings.TrimSpace(os.Getenv("XDG_RUNTIME_DIR")); xdg != "" {
+		if _, err := os.Stat(filepath.Join(xdg, "pulse", "native")); err == nil {
+			return "unix:" + filepath.Join(xdg, "pulse", "native")
+		}
+		if _, err := os.Stat(filepath.Join(xdg, "pipewire-0")); err == nil {
+			return "unix:" + filepath.Join(xdg, "pipewire-0")
+		}
+	}
+	return ""
+}
+
+func hasLinuxALSACapture() bool {
+	data, err := os.ReadFile("/proc/asound/pcm")
+	return err == nil && strings.Contains(string(data), "capture")
 }
 
 func StartRecorder(cfg Config) (*LiveRecorder, error) {
@@ -70,6 +94,7 @@ func StartRecorder(cfg Config) (*LiveRecorder, error) {
 	}
 	exe := lookupCaptureExe(backend)
 	var args []string
+	extraEnv := ""
 	switch backend {
 	case "pw-record":
 		args = []string{"--format", "s16", "--rate", "16000", "--channels", "1", "-"}
@@ -85,16 +110,22 @@ func StartRecorder(cfg Config) (*LiveRecorder, error) {
 		if runtime.GOOS == "darwin" {
 			args = []string{"-hide_banner", "-loglevel", "error", "-f", "avfoundation", "-i", ":0", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"}
 		} else {
-			inFmt := "alsa"
-			if os.Getenv("PULSE_SERVER") != "" {
-				inFmt = "pulse"
-			} else if _, err := os.Stat("/run/user"); err == nil {
-				inFmt = "pulse"
+			if ps := detectLinuxPulseServer(); ps != "" {
+				if os.Getenv("PULSE_SERVER") == "" {
+					extraEnv = "PULSE_SERVER=" + ps
+				}
+				args = []string{"-hide_banner", "-loglevel", "error", "-f", "pulse", "-i", "default", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"}
+			} else if hasLinuxALSACapture() {
+				args = []string{"-hide_banner", "-loglevel", "error", "-f", "alsa", "-i", "default", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"}
+			} else {
+				return nil, errors.New("当前环境未检测到可用麦克风服务（无 PulseAudio/PipeWire/WSLg/ALSA 录音设备，常见于无麦 SSH 服务器）；请在本机终端使用，或直接运行 `/voice <音频路径>`。")
 			}
-			args = []string{"-hide_banner", "-loglevel", "error", "-f", inFmt, "-i", "default", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"}
 		}
 	}
 	cmd := exec.Command(exe, args...)
+	if extraEnv != "" {
+		cmd.Env = append(os.Environ(), extraEnv)
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -111,7 +142,7 @@ func StartRecorder(cfg Config) (*LiveRecorder, error) {
 		doneCh:  make(chan struct{}),
 	}
 	vadAuto := cfg.VADAutoStop
-	vadSilence := max(600, min(6000, cfg.VADSilenceMS))
+	vadSilence := max(400, min(6000, cfg.VADSilenceMS))
 	maxMS := max(5, min(180, cfg.MaxDurationSecs)) * 1000
 
 	go func() {
@@ -156,6 +187,7 @@ func StartRecorder(cfg Config) (*LiveRecorder, error) {
 					speechMS += chunkMS
 					if speechMS >= 220 {
 						heardSpeech = true
+						rec.speechDetected.Store(true)
 					}
 					silenceMS = 0
 				} else if heardSpeech {
@@ -203,6 +235,22 @@ func (r *LiveRecorder) Backend() string   { return r.backend }
 func (r *LiveRecorder) Level() float64    { return float64(r.levelMilli.Load()) / 1000.0 }
 func (r *LiveRecorder) ElapsedMS() int    { return int(r.elapsedMS.Load()) }
 func (r *LiveRecorder) AutoStopped() bool { return r.vadDone.Load() }
+func (r *LiveRecorder) HasSpeech() bool   { return r.speechDetected.Load() }
+
+func (r *LiveRecorder) SnapshotPCM(maxSamples int) []int16 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.samples) == 0 {
+		return nil
+	}
+	start := 0
+	if len(r.samples) > maxSamples {
+		start = len(r.samples) - maxSamples
+	}
+	cp := make([]int16, len(r.samples)-start)
+	copy(cp, r.samples[start:])
+	return cp
+}
 
 func (r *LiveRecorder) Cancel() {
 	r.cancelFlag.Store(true)

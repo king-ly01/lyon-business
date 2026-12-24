@@ -1386,7 +1386,7 @@ func TestV030RemoteHTTPMCPAndImageE2E(t *testing.T) {
 	}
 	init := with("initialize", "1", map[string]any{
 		"protocolVersion": "2024-11-05", "capabilities": map[string]any{},
-		"clientInfo": map[string]any{"name": "lyon-business", "version": "0.22.0"},
+		"clientInfo": map[string]any{"name": "lyon-business", "version": "0.23.0"},
 	})
 	init.Session = ""
 	want := []v030MCPCall{
