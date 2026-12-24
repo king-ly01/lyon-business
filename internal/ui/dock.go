@@ -365,6 +365,13 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 		steps = make([]TaskStep, len(t.taskSteps))
 		copy(steps, t.taskSteps)
 	}
+	var activities []ActivityItem
+	if len(t.activities) > 0 {
+		activities = make([]ActivityItem, len(t.activities))
+		copy(activities, t.activities)
+		t.activityTick++
+	}
+	actTick := t.activityTick
 	if len(steps) == 0 && t.taskProgress != "" {
 		left = t.taskProgress
 	}
@@ -404,10 +411,22 @@ func (d *promptDock) renderWithHint(buf []rune, cursor int, matches []SlashComma
 	}
 	menu, status := dockMenu(matches, sel, width, rows, d.lang, color)
 	var panel []string
-	if len(menu) == 0 && len(steps) > 0 {
-		maxPanel := min(7, max(0, rows-dockRows-len(inputLines)-2))
-		if maxPanel >= 2 {
-			panel = taskPanelLines(steps, width, maxPanel, color)
+	if len(menu) == 0 && (len(steps) > 0 || len(activities) > 0) {
+		maxPanel := min(8, max(0, rows-dockRows-len(inputLines)-2))
+		hasTasks := len(steps) > 0
+		hasAct := len(activities) > 0
+		if hasTasks && hasAct && maxPanel >= 3 {
+			taskBudget := max(2, maxPanel/2)
+			actBudget := max(1, maxPanel-taskBudget)
+			panel = append(panel, taskPanelLines(steps, width, taskBudget, color)...)
+			panel = append(panel, activityMarqueeLines(activities, width, actBudget, actTick, color)...)
+		} else if hasTasks && maxPanel >= 2 {
+			panel = taskPanelLines(steps, width, min(6, maxPanel), color)
+		} else if hasAct && maxPanel >= 1 {
+			panel = activityMarqueeLines(activities, width, min(5, maxPanel), actTick, color)
+		}
+		if len(panel) > maxPanel {
+			panel = panel[:maxPanel]
 		}
 	}
 	if len(menu) == 0 {

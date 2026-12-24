@@ -303,7 +303,7 @@ func TestHumanCLITorture(t *testing.T) {
 	if idx := strings.LastIndex(raw, "STREAM-END"); idx >= 0 && strings.Contains(ui.StripANSI(raw[idx:]), taskDone) {
 		t.Errorf("completed checklist %q lingered after turn finished", taskDone)
 	}
-	for _, part := range []string{"Checks completed: 3", "1 partial", "\x1b[38;5;222m!", "a|b", "中文", "👩‍💻", "println(42)", "STREAM-END"} {
+	for _, part := range []string{"Read(note.txt)", "Search(.)", "!", "a|b", "中文", "👩‍💻", "println(42)", "STREAM-END"} {
 		if !strings.Contains(raw, part) && !strings.Contains(ui.StripANSI(raw), part) {
 			t.Errorf("missing %q", part)
 		}

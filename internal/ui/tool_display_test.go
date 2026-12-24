@@ -20,13 +20,10 @@ func TestPartialAndCollapsedTools(t *testing.T) {
 	sp.OnToolEnd("shell", "12G /home\nPermission denied", nil)
 	sp.OnToolEnd("grep", "3 matches", nil)
 	sp.OnToolEnd("edit_file", "file.go +5 -2", nil)
-	if out.Len() != 0 {
-		t.Fatalf("not collapsed: %q", out.String())
-	}
 	sp.OnTextDelta("结论\n")
 	got := StripANSI(out.String())
-	if !strings.HasPrefix(got, "! 已完成 3 项检查（1 项部分完成） +5 -2 · ") || !strings.HasSuffix(got, "(/verbose 展开)\n  结论\n") {
-		t.Fatalf("summary: %q", got)
+	if !strings.Contains(got, "! Bash") || !strings.Contains(got, "● Search") || !strings.Contains(got, "● Edit +5 -2") || !strings.HasSuffix(got, "  结论\n") {
+		t.Fatalf("marquee summary: %q", got)
 	}
 	out.Reset()
 	sp.OnToolEnd("shell", "exit code 1\nPermission denied", errors.New("tool reported failure"))
@@ -35,7 +32,7 @@ func TestPartialAndCollapsedTools(t *testing.T) {
 	}
 	sp.OnToolEnd("read_file", "file", nil)
 	sp.Finish(0)
-	if !strings.Contains(StripANSI(out.String()), "✓ 已完成 1 项检查") {
+	if !strings.Contains(StripANSI(out.String()), "● Read") {
 		t.Fatalf("turn end: %q", out.String())
 	}
 }

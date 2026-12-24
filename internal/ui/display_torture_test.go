@@ -214,7 +214,7 @@ func TestDisplayTortureTools(t *testing.T) {
 	sp.OnToolEnd("shell", "170G\t.\nPermission denied", nil)
 	sp.OnToolEnd("edit_file", "file.go +2 -1", nil)
 	sp.Flush()
-	if got := StripANSI(out.String()); !strings.HasPrefix(got, "! ") || strings.Contains(got, "hidden") || !strings.Contains(got, "+2 -1") || !strings.Contains(got, "/verbose") {
+	if got := StripANSI(out.String()); !strings.HasPrefix(got, "! Bash(hidden)") || !strings.Contains(got, "● Edit +2 -1") {
 		t.Fatal(got)
 	}
 	out.Reset()

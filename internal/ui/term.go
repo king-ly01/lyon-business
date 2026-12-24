@@ -591,6 +591,8 @@ type Terminal struct {
 	statusLeft     string
 	taskProgress   string
 	taskSteps      []TaskStep
+	activities     []ActivityItem
+	activityTick   int
 	statusReady    string
 	screenRows     int
 	primaryDock    bool

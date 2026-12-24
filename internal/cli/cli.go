@@ -1660,6 +1660,7 @@ func (a *app) runInteractive() int {
 			// rows never hang above `›`. Full history remains available via `/tasks`.
 			a.term.SetTaskSteps(nil)
 			a.term.SetTaskProgress("")
+			a.term.ClearActivities()
 		}
 		if draft == "" && a.nextDraft != "" {
 			draft = a.nextDraft

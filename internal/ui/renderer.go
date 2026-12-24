@@ -215,12 +215,21 @@ func thinkingSection(full string, chars int, elapsed time.Duration, lang, densit
 		icon = "▾ "
 	}
 	header := icon + i18n.T(lang, "copy_thinking_title")
-	if elapsed > 0 {
-		header += fmt.Sprintf(" · %.1fs", elapsed.Seconds())
+	estTokens := 0
+	if chars > 0 {
+		estTokens = max(1, (chars+2)/3)
 	}
 	if density == "diagnostic" {
 		// Headless stderr retains its localized character-count summary.
 		header = icon + i18n.T(lang, "thought_summary", chars, elapsed.Seconds())
+	} else if elapsed > 0 && estTokens > 0 {
+		if strings.HasPrefix(strings.ToLower(lang), "en") {
+			header = fmt.Sprintf("%sThought for %.1fs, %d tokens", icon, elapsed.Seconds(), estTokens)
+		} else {
+			header = fmt.Sprintf("%s思考 · %.1fs · %d tokens", icon, elapsed.Seconds(), estTokens)
+		}
+	} else if elapsed > 0 {
+		header += fmt.Sprintf(" · %.1fs", elapsed.Seconds())
 	}
 	var b strings.Builder
 	b.WriteString(tint(header, thinkingHeader, color) + "\n")
@@ -400,6 +409,14 @@ func (sp *StreamPrinter) OnToolStart(name, args string) {
 	}
 	sp.tools[name] = append(sp.tools[name], pendingTool{started: time.Now(), args: args})
 	sp.activeTools++
+	if sp.term != nil {
+		sp.term.UpsertActivity(ActivityItem{
+			Key:    fmt.Sprintf("tool:%s:%d", name, len(sp.tools[name])),
+			Kind:   ActivityTool,
+			Label:  FormatToolMarquee(name, args, 88),
+			Status: "running",
+		})
+	}
 }
 
 type toolBatch struct {
@@ -530,8 +547,47 @@ func (sp *StreamPrinter) OnToolEnd(name, output string, err error) {
 	partial := partialTool(output, err)
 	failed := err != nil && !partial
 	add, del := toolDiff(name, output)
+	if sp.term != nil {
+		st := "done"
+		if failed {
+			st = "failed"
+		} else if partial {
+			st = "partial"
+		}
+		sp.term.CompleteActivity(fmt.Sprintf("tool:%s:%d", name, len(sp.tools[name])+1), st, duration)
+	}
 	if failed {
 		sp.flushBatchLocked()
+	} else if sp.collapseTools && sp.density == "rich" {
+		// Option A (AGY-surpassing inline execution marquee): emit a crisp 1-line
+		// semantic event (`● Bash(...)  ✓ 142ms`) with inline diff stats & partial
+		// diagnostic instead of burying tools in an opaque check counter.
+		color := sp.term != nil && sp.term.Color()
+		maxArg := max(16, min(110, sp.maxCols()-24))
+		argsStr := ""
+		if matched != nil {
+			argsStr = matched.args
+		}
+		headline := FormatToolMarquee(name, argsStr, maxArg)
+		timeStr := fmt.Sprintf("%dms", duration.Milliseconds())
+		if duration >= time.Second {
+			timeStr = fmt.Sprintf("%.1fs", duration.Seconds())
+		}
+		dot, dotTone, mark, badgeTone := "●", 7, "✓", 1
+		if partial {
+			dot, dotTone, mark, badgeTone = "!", 8, "!", 8
+		}
+		extra := diffStat(add, del, color)
+		row := paint(dot, dotTone, color) + " " + headline + extra + "  " + paint(mark+" "+timeStr, badgeTone, color)
+		sp.writeLocked(row + "\n")
+		if partial && output != "" {
+			firstLine, _, _ := strings.Cut(output, "\n")
+			firstLine = strings.TrimSpace(firstLine)
+			if firstLine != "" {
+				sp.writeLocked(paint("  • ", 8, color) + fit(firstLine, max(20, sp.maxCols()-6)) + "\n")
+			}
+		}
+		return
 	} else if sp.collapseTools {
 		sp.batch.count++
 		if partial {

@@ -1075,7 +1075,7 @@ func TestStreamPrinter(t *testing.T) {
 		out.Reset()
 		sp.OnThinkingDelta("abc")
 		sp.OnThinkingDone(0, time.Second)
-		assertColoredCleanup(t, out.String(), "▸ Thinking · 1.0s\n")
+		assertColoredCleanup(t, out.String(), "▸ Thought for 1.0s, 1 tokens\n")
 	})
 	t.Run("thinking folded", func(t *testing.T) {
 		var out bytes.Buffer
@@ -1084,7 +1084,7 @@ func TestStreamPrinter(t *testing.T) {
 		sp.OnThinkingDelta("abcdef")
 		sp.OnThinkingDone(6, 1500*time.Millisecond)
 		text := out.String()
-		if !strings.Contains(text, "▸ Thinking · 1.5s") {
+		if !strings.Contains(text, "▸ Thought for 1.5s, 2 tokens") {
 			t.Fatalf("missing folded summary: %q", text)
 		}
 		if strings.Contains(text, "abcdef") {

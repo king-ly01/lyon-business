@@ -93,13 +93,13 @@ func TestDisplayPTY(t *testing.T) {
 				send(strings.Repeat("\x7f", len(q.query)), "› ")
 			}
 			raw := send("inspect\r", "FINISHED")
-			for _, key := range []string{"First reply", "a|b", "中文", "println(42)", "Important", "\x1b]8;;file:///tmp/note.txt", "Checks completed: 2", "1 partial", "\x1b[38;5;222m!"} {
+			for _, key := range []string{"First reply", "a|b", "中文", "println(42)", "Important", "\x1b]8;;file:///tmp/note.txt", "Read(note.txt)", "Search(.)", "!"} {
 				if !strings.Contains(raw, key) && !strings.Contains(ui.StripANSI(raw), key) {
 					t.Errorf("missing %q", key)
 				}
 			}
 			plain := ui.StripANSI(raw)
-			start, end := strings.Index(plain, "Checks completed"), strings.Index(plain, "FINISHED")
+			start, end := strings.Index(plain, "Read(note.txt)"), strings.Index(plain, "FINISHED")
 			if start < 0 || end < start {
 				t.Fatal("missing stream bounds")
 			}

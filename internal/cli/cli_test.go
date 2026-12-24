@@ -279,7 +279,7 @@ func TestVerboseCommand(t *testing.T) {
 		sp.OnToolStart("grep", "pattern")
 		sp.OnToolEnd("grep", "3 matches", nil)
 		sp.sp.Flush()
-		if strings.Contains(out.String(), "3 matches") != verbose || strings.Contains(out.String(), "已完成 1 项检查") == verbose {
+		if strings.Contains(out.String(), "3 matches") != verbose || strings.Contains(out.String(), "● Search(pattern)") == verbose {
 			t.Fatalf("verbose=%v: %q", verbose, out.String())
 		}
 	}

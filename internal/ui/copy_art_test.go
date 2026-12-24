@@ -53,7 +53,7 @@ func TestCleanCopyArt(t *testing.T) {
 				sp.OnThinkingDelta(body[:40])
 				sp.OnThinkingDelta(body[40:])
 				sp.OnThinkingDone(140, 3200*time.Millisecond)
-				if got := StripANSI(out.String()); got != "▾ Thinking · 3.2s\n"+body+"\n" {
+				if got := StripANSI(out.String()); got != "▾ Thought for 3.2s, 47 tokens\n"+body+"\n" {
 					t.Fatalf("thinking: %q", got)
 				}
 			}

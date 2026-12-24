@@ -141,6 +141,31 @@ func (b *agentBoard) draw(t *ui.Terminal, closing bool) {
 			phase = r.Phase
 		}
 		lines = append(lines, fmt.Sprintf("%s %s %s   %.28s   %s   %d tools · %.1fs", branch, icon, r.Role, activityText(r.Model), activityText(phase), r.ToolsDone, elapsed.Seconds()))
+		actStatus := r.Status
+		if actStatus != "running" && actStatus != "done" {
+			actStatus = "failed"
+		}
+		tailSnip := ""
+		if tailFields := strings.Fields(r.Tail); len(tailFields) > 0 {
+			tailSnip = activityText(strings.Join(tailFields, " "))
+		}
+		detail := ui.FormatToolMarquee(phase, "", 32)
+		if tailSnip != "" {
+			detail = detail + " · " + tailSnip
+		}
+		item := ui.ActivityItem{
+			Key:             fmt.Sprintf("agent:%d", r.ID),
+			Kind:            ui.ActivitySubagent,
+			Label:           fmt.Sprintf("Agent:%s (%s)", r.Role, activityText(r.Model)),
+			Detail:          detail,
+			ToolsDone:       r.ToolsDone,
+			Status:          actStatus,
+			ElapsedOverride: elapsed.Seconds(),
+		}
+		if actStatus != "running" {
+			item.Finished = time.Now()
+		}
+		t.UpsertActivity(item)
 	}
 	if b.detail {
 		r := b.rows[b.selected]

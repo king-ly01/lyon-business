@@ -35,7 +35,7 @@ func TestThinkingAndErrorPalette(t *testing.T) {
 			first := strings.Repeat("a", 35)
 			sp.OnThinkingDelta(first + "界\nnext")
 			sp.OnThinkingDone(40, time.Second)
-			want := style(tc.header, "▾ Thinking · 1.0s") + "\n"
+			want := style(tc.header, "▾ Thought for 1.0s, 14 tokens") + "\n"
 			for _, s := range []string{first + "界", "next"} {
 				want += style(tc.body, s) + "\n"
 			}
@@ -45,7 +45,7 @@ func TestThinkingAndErrorPalette(t *testing.T) {
 			out.Reset()
 			sp = NewStreamPrinter(term, "en", false)
 			sp.OnThinkingDone(6, time.Second)
-			if got := out.String(); got != style(tc.header, "▸ Thinking · 1.0s")+"\n" {
+			if got := out.String(); got != style(tc.header, "▸ Thought for 1.0s, 2 tokens")+"\n" {
 				t.Fatalf("collapsed: %q", got)
 			}
 			out.Reset()
