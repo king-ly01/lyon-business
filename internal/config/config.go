@@ -189,16 +189,16 @@ func BuiltinProviders() []ProviderPreset {
 }
 
 type Profile struct {
-	AutoAPI   bool              `json:"-"`
-	Env       map[string]string `json:"env,omitempty"`
-	TmpDir    string            `json:"tmpdir,omitempty"`
-	Fallback  []string          `json:"fallback,omitempty"`
-	Name      string            `json:"name"`
-	Provider  string            `json:"provider"`
-	BaseURL   string            `json:"base_url"`
-	Model     string            `json:"model"`
-	API       string            `json:"api,omitempty"` // a model.APILabels value; empty means auto
-	APIKeyEnv string            `json:"api_key_env,omitempty"`
+	AutoAPI      bool              `json:"-"`
+	Env          map[string]string `json:"env,omitempty"`
+	TmpDir       string            `json:"tmpdir,omitempty"`
+	Fallback     []string          `json:"fallback,omitempty"`
+	Name         string            `json:"name"`
+	Provider     string            `json:"provider"`
+	BaseURL      string            `json:"base_url"`
+	Model        string            `json:"model"`
+	API          string            `json:"api,omitempty"` // a model.APILabels value; empty means auto
+	APIKeyEnv    string            `json:"api_key_env,omitempty"`
 	Effort       string            `json:"effort,omitempty"`
 	ModelEfforts map[string]string `json:"model_efforts,omitempty"`
 	// Provider tuning. Each field is read only by the protocols that

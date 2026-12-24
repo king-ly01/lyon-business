@@ -103,7 +103,7 @@ func TestDisplayPTY(t *testing.T) {
 			if start < 0 || end < start {
 				t.Fatal("missing stream bounds")
 			}
-			answer := plain[start:end+len("FINISHED")]
+			answer := plain[start : end+len("FINISHED")]
 			for _, line := range strings.Split(strings.ReplaceAll(answer, "\r", ""), "\n") {
 				if strings.TrimRight(line, " \t") != line || strings.Contains(line, "\t") {
 					t.Fatalf("invalid display row %q", line)
