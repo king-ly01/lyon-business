@@ -519,7 +519,7 @@ func TestV040BackgroundModelRefresh(t *testing.T) {
 		v040WriteCache(t, cfgDir, time.Hour, entries(providerA, providerB)...)
 		session.send(t, "/models\r")
 		v040WaitCached(t, providerA.URL(), "m-delta")
-		session.send(t, "m-beta\r/exit\r")
+		session.send(t, "m-beta\r\r/exit\r")
 		code, out, stderr := session.finish(t)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)

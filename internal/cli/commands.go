@@ -315,7 +315,7 @@ func normalizeEffort(raw string) (string, bool) {
 		return "low", true
 	case "medium", "med":
 		return "medium", true
-	case "high":
+	case "high", "max", "xhigh":
 		return "high", true
 	default:
 		return "", false
@@ -352,11 +352,21 @@ func (a *app) cmdEffort(arg string) {
 		}
 		return
 	}
-	items := []ui.SelectItem{
-		{Label: "none", Description: "use model default", Value: "none", Selected: current == "none"},
-		{Label: "low", Description: "light reasoning", Value: "low", Selected: current == "low"},
-		{Label: "medium", Description: "balanced reasoning", Value: "medium", Selected: current == "medium"},
-		{Label: "high", Description: "deep reasoning", Value: "high", Selected: current == "high"},
+	var items []ui.SelectItem
+	if strings.HasPrefix(strings.ToLower(a.lang), "zh") {
+		items = []ui.SelectItem{
+			{Label: "none", Description: "关闭深度思考 / 模型默认（最快）", Value: "none", Selected: current == "none"},
+			{Label: "low", Description: "低强度思考（轻量推理，省 Token）", Value: "low", Selected: current == "low"},
+			{Label: "medium", Description: "中等强度思考（平衡速度与质量）", Value: "medium", Selected: current == "medium"},
+			{Label: "high", Description: "高强度思考（复杂编程与排查推荐）", Value: "high", Selected: current == "high"},
+		}
+	} else {
+		items = []ui.SelectItem{
+			{Label: "none", Description: "use model default (fastest)", Value: "none", Selected: current == "none"},
+			{Label: "low", Description: "light reasoning", Value: "low", Selected: current == "low"},
+			{Label: "medium", Description: "balanced reasoning", Value: "medium", Selected: current == "medium"},
+			{Label: "high", Description: "deep reasoning (recommended)", Value: "high", Selected: current == "high"},
+		}
 	}
 	item, picked := a.pickItem(i18n.T(a.lang, "effort_title"), items, false)
 	if !picked {
@@ -1475,6 +1485,9 @@ func (a *app) modelPicker() bool {
 		} else {
 			a.applyModelWithPersistence(item.Value, persistDefault)
 		}
+		if a.term.TTY() && !a.signals.isTerminated() {
+			a.cmdEffort("")
+		}
 		return false
 	}
 	if len(active) == 0 && client != nil {
@@ -1559,8 +1572,14 @@ func (a *app) modelPicker() bool {
 		return a.cmdModelsRefresh() && a.term.TTY() && !a.signals.isTerminated()
 	case modelPickerCustom:
 		a.promptCustomModel(persistDefault)
+		if a.term.TTY() && !a.signals.isTerminated() {
+			a.cmdEffort("")
+		}
 	default:
 		a.applyModelWithPersistence(item.Value, persistDefault)
+		if a.term.TTY() && !a.signals.isTerminated() {
+			a.cmdEffort("")
+		}
 	}
 	return false
 }

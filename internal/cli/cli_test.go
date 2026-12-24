@@ -706,7 +706,7 @@ func TestInteractiveModelsDiscoveryFallback(t *testing.T) {
 		defer srv.Close()
 		// No profiles.json yet; configured via CLI flags (--base-url + --model).
 		// Filter "Custom input" -> Enter -> type "manual-model-v2\r" -> verify profiles.json stays untouched until /models default -> /exit.
-		script := "/models\rCustom input\rmanual-model-v2\r/exit\r"
+		script := "/models\rCustom input\rmanual-model-v2\r\r/exit\r"
 		code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--base-url", srv.URL, "--model", "custom-init"}, script)
 		if code != 0 {
 			t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, stderr)
@@ -722,7 +722,7 @@ func TestInteractiveModelsDiscoveryFallback(t *testing.T) {
 			t.Errorf("window-only custom switch must not write profiles.json, got %+v", active)
 		}
 
-		scriptDefault := "/models\rCustom input\rmanual-model-v2\r/models default\r/exit\r"
+		scriptDefault := "/models\rCustom input\rmanual-model-v2\r\r/models default\r/exit\r"
 		code, out, stderr = runInteractiveCLI(t, []string{"-C", ws, "--base-url", srv.URL, "--model", "custom-init"}, scriptDefault)
 		if code != 0 {
 			t.Fatalf("default exit code = %d, want 0 (stderr=%q)", code, stderr)
@@ -1774,7 +1774,7 @@ func TestInteractiveModelsLiveSwitchKeepsSession(t *testing.T) {
 	// status (baseline) -> turn 1 with a background task -> /models: Down picks
 	// "beta" -> turn 2 -> status -> /tasks: Enter inspects task-1, Enter kills it
 	// -> /sessions shows the switched model on the same session -> exit.
-	script := "/status\rstart task\r/models\r\x1b[B\rhello again\r/status\r/tasks\r\r\r/sessions\r/exit\r"
+	script := "/status\rstart task\r/models\r\x1b[B\r\rhello again\r/status\r/tasks\r\r\r/sessions\r/exit\r"
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--auto"}, script)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0 (stderr=%q)\n%s", code, stderr, out)

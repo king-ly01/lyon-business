@@ -412,7 +412,7 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 		"\r" +
 		"e2e-init\r" +
 		"e2e-secret-token\r" +
-		"/models\r\x1b[B\r" +
+		"/models\r\x1b[B\r\r" +
 		"/permissions\r\r\x1b[B\r\x1b[A\r" +
 		"/permissions\r\x1b[B\r\x1b[B\x1b[B\r\x1b[A\r" +
 		"/permissions\r\x1b[B\x1b[B\r\x1b[B\x1b[B\x1b[B\r\x1b[B\r" +

@@ -52,7 +52,7 @@ func Open(path string) (*os.File, error) {
 	return os.NewFile(uintptr(h), path), nil
 }
 func Group(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP}
+	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW}
 }
 func system(name string) string {
 	dir, err := windows.GetSystemDirectory()
@@ -62,7 +62,9 @@ func system(name string) string {
 	return filepath.Join(dir, name)
 }
 func Kill(pid int) error {
-	if err := exec.Command(system("taskkill.exe"), "/PID", strconv.Itoa(pid), "/T", "/F").Run(); err == nil {
+	c := exec.Command(system("taskkill.exe"), "/PID", strconv.Itoa(pid), "/T", "/F")
+	c.SysProcAttr = &syscall.SysProcAttr{CreationFlags: windows.CREATE_NO_WINDOW}
+	if err := c.Run(); err == nil {
 		return nil
 	}
 	p, err := os.FindProcess(pid)

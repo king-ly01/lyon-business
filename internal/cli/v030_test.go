@@ -667,7 +667,7 @@ func TestV030LiveModelSwitchKeepsSessionE2E(t *testing.T) {
 		sseHandler("hello from beta", "", nil))
 	configureProfile(t, srv.URL(), "mock-model")
 
-	script := "start task\rhello again\r/status\r/models\r\x1b[B\r/status\r/tasks status task-1\rhello once more\r/exit\r"
+	script := "start task\rhello again\r/status\r/models\r\x1b[B\r\r/status\r/tasks status task-1\rhello once more\r/exit\r"
 	code, out, stderr := runInteractiveCLI(t, []string{"-C", ws, "--auto", "--sandbox", "off"}, script)
 	assertNoForbiddenCLI(t, out)
 	advice := i18n.T("en", "quota_error_advice", "quota_exhausted")
