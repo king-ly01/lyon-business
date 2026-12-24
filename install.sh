@@ -94,6 +94,16 @@ install_binary() {
                                 fi
                             fi
                         done
+                        if [ -z "$_updated" ]; then
+                            case ${SHELL:-} in
+                                */zsh) _default_rc="$HOME/.zshrc" ;;
+                                */bash) _default_rc="$HOME/.bashrc" ;;
+                                *) if [ "$(uname -s)" = "Darwin" ]; then _default_rc="$HOME/.zshrc"; else _default_rc="$HOME/.profile"; fi ;;
+                            esac
+                            if ! grep -Fq "$dir" "$_default_rc" 2>/dev/null; then
+                                printf '# Lyon Business CLI\nexport PATH="%s:$PATH"\n' "$dir" >> "$_default_rc" 2>/dev/null && _updated="$_default_rc"
+                            fi
+                        fi
                     fi ;;
             esac
             if [ -n "$_updated" ]; then

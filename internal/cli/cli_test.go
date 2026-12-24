@@ -1011,7 +1011,7 @@ func TestInteractiveDiffTasksSkillsStatusClear(t *testing.T) {
 				t.Errorf("output missing %q:\n%s", want, out)
 			}
 		}
-		if !strings.Contains(out, "\x1b[H\x1b[2J") {
+		if !strings.Contains(out, "\x1b[3J\x1b[2J\x1b[H") {
 			t.Errorf("clear did not emit clear sequence: %q", out)
 		}
 		if count := strings.Count(out, "Lyon Business 0.21.0 · Go"); count < 2 {

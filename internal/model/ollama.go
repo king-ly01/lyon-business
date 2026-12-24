@@ -110,8 +110,19 @@ func encodeOllama(c *Client, id *identity, h *history, req ChatRequest) ([]byte,
 		}
 		body["tools"] = defs
 	}
-	if effort := req.reasoningEffort(); effort != "" && !probe && DetectCapabilities("ollama", id.model).SupportsReasoning {
-		body["think"] = true
+	if effort := req.reasoningEffort(); effort != "" && !probe && DetectEffortSpec("ollama", id.model, "").IsConfigurable() {
+		if strings.Contains(strings.ToLower(id.model), "gpt-oss") {
+			switch effort {
+			case "minimal", "low":
+				body["think"] = "low"
+			case "medium":
+				body["think"] = "medium"
+			default:
+				body["think"] = "high"
+			}
+		} else {
+			body["think"] = true
+		}
 	}
 	opts := map[string]any{}
 	if c.opts.NumCtx != nil {

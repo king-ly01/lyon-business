@@ -199,6 +199,8 @@ type Profile struct {
 	Model     string            `json:"model"`
 	API       string            `json:"api,omitempty"` // a model.APILabels value; empty means auto
 	APIKeyEnv string            `json:"api_key_env,omitempty"`
+	Effort       string            `json:"effort,omitempty"`
+	ModelEfforts map[string]string `json:"model_efforts,omitempty"`
 	// Provider tuning. Each field is read only by the protocols that
 	// define it and never sent generically; the pointers mark the ones
 	// whose absence means "provider default".
@@ -581,6 +583,39 @@ func marshalProfiles(pf *ProfilesFile) ([]byte, error) {
 		return nil, err
 	}
 	return append(data, '\n'), nil
+}
+
+// EffectiveEffort returns the saved effort for modelID (per-model override > profile default).
+func (p Profile) EffectiveEffort(modelID string) string {
+	if mid := strings.TrimSpace(modelID); mid != "" && len(p.ModelEfforts) > 0 {
+		if eff := strings.TrimSpace(p.ModelEfforts[mid]); eff != "" {
+			return eff
+		}
+	}
+	return strings.TrimSpace(p.Effort)
+}
+
+// SaveModelEffort persists effort for (profileName, modelID) into profiles.json atomically.
+func SaveModelEffort(profileName, modelID, effort string) error {
+	profileName = strings.TrimSpace(profileName)
+	effort = strings.TrimSpace(effort)
+	if profileName == "" || effort == "" {
+		return nil
+	}
+	return UpdateProfiles(func(pf *ProfilesFile) error {
+		p := pf.profileByName(profileName)
+		if p == nil {
+			return nil
+		}
+		p.Effort = effort
+		if mid := strings.TrimSpace(modelID); mid != "" {
+			if p.ModelEfforts == nil {
+				p.ModelEfforts = map[string]string{}
+			}
+			p.ModelEfforts[mid] = effort
+		}
+		return nil
+	})
 }
 
 // LoadProfiles reads profiles.json from ConfigDir. Returns an empty ProfilesFile if not found.

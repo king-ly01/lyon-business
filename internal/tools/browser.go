@@ -219,13 +219,17 @@ func (t *BrowserTool) ensureStartedLocked(ctx context.Context) error {
 		return fmt.Errorf("create browser profile dir: %w", err)
 	}
 
-	cmd := exec.Command(bin,
+	args := []string{
 		"--headless",
 		"--disable-gpu",
 		"--remote-debugging-port=0",
-		"--user-data-dir="+userDataDir,
-		"about:blank",
-	)
+		"--user-data-dir=" + userDataDir,
+	}
+	if os.Getenv("LYON_BUSINESS_BROWSER_NO_SANDBOX") == "1" || os.Getenv("LYON_BROWSER_NO_SANDBOX") == "1" {
+		args = append(args, "--no-sandbox")
+	}
+	args = append(args, "about:blank")
+	cmd := exec.Command(bin, args...)
 	osport.Group(cmd)
 	osport.BrowserLifetime(cmd)
 	stderrPipe, err := cmd.StderrPipe()

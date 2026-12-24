@@ -191,7 +191,7 @@ func (m *markdown) prose(b *strings.Builder, prefix, s string, w int, partial bo
 		pad += DisplayWidth(prefix)
 	}
 	width := max(2, w-pad)
-	if m.reflow && prefix == "" || w <= pad+1 || len(s)+m.col <= width || DisplayWidth(s)+m.col <= width {
+	if m.reflow || w <= pad+1 || len(s)+m.col <= width || DisplayWidth(s)+m.col <= width {
 		b.WriteString(s)
 		if partial {
 			m.col += DisplayWidth(s)

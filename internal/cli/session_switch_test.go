@@ -229,7 +229,7 @@ func TestIdleForkClearsTheScreenAndReplaysHistory(t *testing.T) {
 		t.Fatalf("fork was not announced:\n%s", got)
 	}
 	stale := strings.Index(got, "stale output of the source session")
-	if cleared := strings.LastIndex(got[:announced], "\x1b[H\x1b[2J"); cleared < 0 || cleared < stale {
+	if cleared := strings.LastIndex(got[:announced], "\x1b[3J\x1b[2J\x1b[H"); cleared < 0 || cleared < stale {
 		t.Fatalf("the old page was not cleared before the fork was announced:\n%q", got)
 	}
 	if after := got[announced:]; !strings.Contains(after, "you> earlier question") || !strings.Contains(after, "earlier answer") {

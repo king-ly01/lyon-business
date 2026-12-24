@@ -95,12 +95,24 @@ func geminiRoute(c *Client, req ChatRequest) (Route, *identity, error) {
 // geminiEffort is the thinkingConfig for the model family: Gemini 3 takes a
 // level, earlier models a token budget.
 func geminiThinking(model, effort string) map[string]any {
-	if effort == "" || !DetectCapabilities("gemini", model).SupportsReasoning {
+	if effort == "" || !DetectEffortSpec("gemini", model, "").IsConfigurable() {
 		return nil
 	}
 	cfg := map[string]any{"includeThoughts": true}
-	if strings.HasPrefix(strings.ToLower(model), "gemini-3") {
-		if effort == "high" || effort == "max" {
+	lower := strings.ToLower(model)
+	if strings.HasPrefix(lower, "gemini-3") {
+		if strings.Contains(lower, "flash") {
+			switch effort {
+			case "minimal":
+				cfg["thinkingLevel"] = "MINIMAL"
+			case "medium":
+				cfg["thinkingLevel"] = "MEDIUM"
+			case "high", "xhigh", "max":
+				cfg["thinkingLevel"] = "HIGH"
+			default:
+				cfg["thinkingLevel"] = "LOW"
+			}
+		} else if effort == "high" || effort == "xhigh" || effort == "max" {
 			cfg["thinkingLevel"] = "HIGH"
 		} else {
 			cfg["thinkingLevel"] = "LOW"

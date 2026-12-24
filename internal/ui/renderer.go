@@ -106,11 +106,6 @@ func (sp *StreamPrinter) writeLocked(s string) {
 	if sp.term == nil || s == "" {
 		return
 	}
-	if sp.term.realFD && sp.term.TTY() && !sp.term.InAltScreen() && strings.HasSuffix(s, "\n") {
-		if cols := sp.maxCols(); len(s) > cols {
-			s = wrapStreamRows(s, cols)
-		}
-	}
 	sp.term.contentWrite(s)
 }
 
@@ -309,11 +304,8 @@ func (sp *StreamPrinter) renderLocked(delta string, finish bool) {
 		return
 	}
 	cols := sp.maxCols()
-	sp.md.reflow = sp.term.InAltScreen()
+	sp.md.reflow = true
 	s := sp.md.push(delta, finish, cols, sp.density, sp.term.Color())
-	if !strings.HasSuffix(s, "\n") && len(s) > cols && sp.term.realFD && sp.term.TTY() && !sp.term.InAltScreen() {
-		s = wrapStreamRows(s, cols)
-	}
 	if s != "" {
 		sp.writeLocked(s)
 		sp.atLineStart = strings.HasSuffix(s, "\n")
@@ -379,16 +371,18 @@ func (sp *StreamPrinter) writeStatusLocked(s string) {
 
 func (sp *StreamPrinter) formatToolHeaderLocked(name, args string) string {
 	color := sp.term != nil && sp.term.Color()
-	detail := strings.TrimSpace(displayText(args))
+	detail := collapseWhitespace(displayText(args))
 	head := paint("┌─ ", 0, color) + boldText(paint(name, 4, color), color)
 	if detail == "" {
 		return head
 	}
-	lines := strings.Split(detail, "\n")
-	for i, line := range lines {
-		lines[i] = paint(line, 1, color)
+	if sp.collapseTools {
+		budget := max(20, sp.maxCols()-DisplayWidth(name)-6)
+		if DisplayWidth(detail) > budget {
+			detail = truncateWidth(detail, budget-1) + "…"
+		}
 	}
-	return head + "  " + strings.Join(lines, "\n")
+	return head + "  " + paint(detail, 1, color)
 }
 
 func collapseWhitespace(s string) string {

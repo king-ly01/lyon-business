@@ -48,3 +48,46 @@ func TestNoIncompatibleReasoningFields(t *testing.T) {
 		}
 	}
 }
+
+func TestAdaptiveEffortSpecAnd400Learning(t *testing.T) {
+	astra := DetectEffortSpec("responses", "business-gpt-6.3-astra", "")
+	if astra.AllowedLabels() != "none|low|medium|high|xhigh" || astra.OpenAIWire("max") != "xhigh" {
+		t.Fatalf("astra spec = %+v, wire(max)=%q", astra, astra.OpenAIWire("max"))
+	}
+	if got := DetectEffortSpec("responses", "gpt-5-mini", "").AllowedLabels(); got != "minimal|low|medium|high" {
+		t.Fatalf("gpt-5-mini = %q", got)
+	}
+	if got := DetectEffortSpec("responses", "openai/o3", "").AllowedLabels(); got != "low|medium|high" {
+		t.Fatalf("o3 = %q", got)
+	}
+	if DetectEffortSpec("chat", "gpt-4o", "").IsConfigurable() {
+		t.Fatal("gpt-4o should not be configurable")
+	}
+	if got := DetectEffortSpec("anthropic", "claude-opus-4-6", "").AllowedLabels(); got != "off|low|medium|high|max" {
+		t.Fatalf("claude-opus-4-6 = %q", got)
+	}
+	if got := DetectEffortSpec("gemini", "gemini-3-pro", "").AllowedLabels(); got != "low|high" {
+		t.Fatalf("gemini-3-pro = %q", got)
+	}
+	if got := DetectEffortSpec("gemini", "gemini-3-flash", "").AllowedLabels(); got != "minimal|low|medium|high" {
+		t.Fatalf("gemini-3-flash = %q", got)
+	}
+	if got := DetectEffortSpec("ollama", "gpt-oss:20b", "").AllowedLabels(); got != "low|medium|high" {
+		t.Fatalf("ollama gpt-oss = %q", got)
+	}
+	if got := DetectEffortSpec("ollama", "qwen3:32b", "").Mode; got != EffortBinary {
+		t.Fatalf("ollama qwen3 mode = %q", got)
+	}
+	if DetectEffortSpec("ollama", "llama3:8b", "").IsConfigurable() {
+		t.Fatal("ollama llama3 should not be configurable")
+	}
+	orig := "https://go-learn-test.example.invalid"
+	learned, ok := LearnEffortFrom400(orig, "custom-acme", "Invalid value 'xhigh' for reasoning_effort. Supported values are: 'low', 'medium', and 'high'.")
+	if !ok || learned.AllowedLabels() != "low|medium|high" {
+		t.Fatalf("learned = (%+v, %v)", learned, ok)
+	}
+	cached := DetectEffortSpec("chat", "custom-acme", orig)
+	if cached.Source != "learned" || cached.AllowedLabels() != "low|medium|high" {
+		t.Fatalf("cached = %+v", cached)
+	}
+}

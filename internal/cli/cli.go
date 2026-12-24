@@ -690,6 +690,10 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 	if scheduleErr != nil {
 		fmt.Fprintf(stderr, "agent-scheduler.json: %v (using auto)\n", scheduleErr)
 	}
+	initialEffort := opts.Effort
+	if initialEffort == "" {
+		initialEffort = profile.EffectiveEffort(modelName)
+	}
 	engine := &agent.Engine{
 		Scheduler:       agent.NewScheduler(schedule),
 		Client:          client,
@@ -702,7 +706,7 @@ func Run(args []string, term *ui.Terminal, stdout, stderr io.Writer) (exit int) 
 		SessionID:            meta.ID,
 		StoreRevision:        meta.Revision,
 		Model:                modelName,
-		ReasoningEffort:      opts.Effort,
+		ReasoningEffort:      initialEffort,
 		Quality:              opts.Quality,
 		Verify:               opts.Verify,
 		VisionModel:          opts.VisionModel,

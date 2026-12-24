@@ -308,18 +308,7 @@ func (a *app) cmdHelp() {
 }
 
 func normalizeEffort(raw string) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "none", "off", "default":
-		return "none", true
-	case "low":
-		return "low", true
-	case "medium", "med":
-		return "medium", true
-	case "high", "max", "xhigh":
-		return "high", true
-	default:
-		return "", false
-	}
+	return model.ParseFlexibleEffort(raw)
 }
 
 func effortDisplay(raw string) string {
@@ -328,6 +317,83 @@ func effortDisplay(raw string) string {
 		return "none"
 	}
 	return norm
+}
+
+func (a *app) currentEffortSpec() model.EffortSpec {
+	curModel := ""
+	if a.engine != nil {
+		curModel = a.effectiveModel()
+	}
+	if curModel == "" {
+		curModel = a.profile.Model
+	}
+	proto := effectiveAPI(a.profile, curModel)
+	return model.DetectEffortSpec(proto, curModel, a.profile.BaseURL)
+}
+
+func effortDescription(lang string, spec model.EffortSpec, level string) string {
+	zh := strings.HasPrefix(strings.ToLower(lang), "zh")
+	if spec.Mode == model.EffortBinary {
+		if level == "none" {
+			if zh {
+				return "关闭深度思考（最快）"
+			}
+			return "disable thinking (fastest)"
+		}
+		if zh {
+			return "开启深度思考"
+		}
+		return "enable thinking"
+	}
+	switch level {
+	case "none":
+		if zh {
+			return "关闭深度思考 / 模型默认（最快）"
+		}
+		return "use model default (fastest)"
+	case "minimal":
+		if zh {
+			return "极低思考强度（最低延迟，极少推理 Token）"
+		}
+		return "minimal reasoning (lowest latency)"
+	case "low":
+		if zh {
+			return "低强度思考（轻量推理，省 Token）"
+		}
+		return "light reasoning"
+	case "medium":
+		if zh {
+			return "中等强度思考（平衡速度与质量）"
+		}
+		return "balanced reasoning"
+	case "high":
+		if zh {
+			return "高强度思考（复杂编程与排查推荐）"
+		}
+		return "deep reasoning (recommended)"
+	case "xhigh":
+		if zh {
+			return "超高强度思考（深度架构与复杂难题）"
+		}
+		return "extra-high reasoning (hardest tasks)"
+	case "max":
+		if zh {
+			return "最大思考预算（深度推理上限）"
+		}
+		return "maximum thinking budget"
+	default:
+		return ""
+	}
+}
+
+func (a *app) promptEffortIfSupported() {
+	if !a.term.TTY() || a.signals.isTerminated() {
+		return
+	}
+	if !a.currentEffortSpec().IsConfigurable() {
+		return
+	}
+	a.cmdEffort("")
 }
 
 func (a *app) pickItem(title string, items []ui.SelectItem, filter bool) (ui.SelectItem, bool) {
@@ -339,34 +405,36 @@ func (a *app) pickItem(title string, items []ui.SelectItem, filter bool) (ui.Sel
 }
 
 func (a *app) cmdEffort(arg string) {
+	spec := a.currentEffortSpec()
 	var raw string
 	if a.engine != nil {
 		raw = a.engine.CurrentReasoningEffort()
 	}
-	current := effortDisplay(raw)
-	if arg = strings.TrimSpace(arg); arg != "" {
-		if norm, ok := normalizeEffort(arg); ok {
-			a.applyEffort(norm)
+	if !spec.IsConfigurable() {
+		if spec.Mode == model.EffortFixedOn {
+			fmt.Fprintln(a.stdout, "当前模型固定开启深度思考，不支持档位调节。")
 		} else {
-			fmt.Fprintf(a.stdout, "Usage: /effort [none|low|medium|high] (current: %s)\n", current)
+			fmt.Fprintln(a.stdout, "当前模型不支持思考强度调节。")
 		}
 		return
 	}
-	var items []ui.SelectItem
-	if strings.HasPrefix(strings.ToLower(a.lang), "zh") {
-		items = []ui.SelectItem{
-			{Label: "none", Description: "关闭深度思考 / 模型默认（最快）", Value: "none", Selected: current == "none"},
-			{Label: "low", Description: "低强度思考（轻量推理，省 Token）", Value: "low", Selected: current == "low"},
-			{Label: "medium", Description: "中等强度思考（平衡速度与质量）", Value: "medium", Selected: current == "medium"},
-			{Label: "high", Description: "高强度思考（复杂编程与排查推荐）", Value: "high", Selected: current == "high"},
+	current := spec.Clamp(effortDisplay(raw))
+	if arg = strings.TrimSpace(arg); arg != "" {
+		if norm, ok := spec.ParseInput(arg); ok {
+			a.applyEffort(norm)
+		} else {
+			fmt.Fprintf(a.stdout, "Usage: /effort [%s] (current: %s)\n", spec.AllowedLabels(), spec.DisplayLabel(current))
 		}
-	} else {
-		items = []ui.SelectItem{
-			{Label: "none", Description: "use model default (fastest)", Value: "none", Selected: current == "none"},
-			{Label: "low", Description: "light reasoning", Value: "low", Selected: current == "low"},
-			{Label: "medium", Description: "balanced reasoning", Value: "medium", Selected: current == "medium"},
-			{Label: "high", Description: "deep reasoning (recommended)", Value: "high", Selected: current == "high"},
-		}
+		return
+	}
+	items := make([]ui.SelectItem, 0, len(spec.Levels))
+	for _, lv := range spec.Levels {
+		items = append(items, ui.SelectItem{
+			Label:       spec.DisplayLabel(lv),
+			Description: effortDescription(a.lang, spec, lv),
+			Value:       lv,
+			Selected:    current == lv,
+		})
 	}
 	item, picked := a.pickItem(i18n.T(a.lang, "effort_title"), items, false)
 	if !picked {
@@ -376,9 +444,13 @@ func (a *app) cmdEffort(arg string) {
 }
 
 func (a *app) applyEffort(effort string) {
+	spec := a.currentEffortSpec()
 	norm, ok := normalizeEffort(effort)
 	if !ok {
 		return
+	}
+	if spec.IsConfigurable() && spec.Source != "fallback" {
+		norm = spec.Clamp(norm)
 	}
 	if a.isAttachedClient() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -392,7 +464,24 @@ func (a *app) applyEffort(effort string) {
 	if a.engine != nil {
 		a.engine.SetReasoningEffort(norm)
 	}
-	a.printMessage("effort_switched", norm)
+	curModel := ""
+	if a.engine != nil {
+		curModel = a.effectiveModel()
+	}
+	if curModel == "" {
+		curModel = a.profile.Model
+	}
+	if a.profile.Name != "" {
+		a.profile.Effort = norm
+		if curModel != "" {
+			if a.profile.ModelEfforts == nil {
+				a.profile.ModelEfforts = map[string]string{}
+			}
+			a.profile.ModelEfforts[curModel] = norm
+		}
+		_ = config.SaveModelEffort(a.profile.Name, curModel, norm)
+	}
+	a.printMessage("effort_switched", spec.DisplayLabel(norm))
 }
 
 func (a *app) cmdThinking(arg string) {
@@ -958,6 +1047,7 @@ func (a *app) cmdConnect() {
 	a.engine.SetClient(a.client)
 	a.engine.SetModel(resolved.Model)
 	a.printMessage("connect_saved", p.Name, p.BaseURL, p.Model)
+	a.promptEffortIfSupported()
 }
 
 // presetKeyEnv is the environment binding a preset offers for a base URL:
@@ -1572,14 +1662,10 @@ func (a *app) modelPicker() bool {
 		return a.cmdModelsRefresh() && a.term.TTY() && !a.signals.isTerminated()
 	case modelPickerCustom:
 		a.promptCustomModel(persistDefault)
-		if a.term.TTY() && !a.signals.isTerminated() {
-			a.cmdEffort("")
-		}
+		a.promptEffortIfSupported()
 	default:
 		a.applyModelWithPersistence(item.Value, persistDefault)
-		if a.term.TTY() && !a.signals.isTerminated() {
-			a.cmdEffort("")
-		}
+		a.promptEffortIfSupported()
 	}
 	return false
 }
@@ -2557,7 +2643,7 @@ func (a *app) clearScreen() {
 		// Clear the alternate screen and its scrollback together.
 		a.term.Repaint(nil)
 	}
-	fmt.Fprint(a.stdout, "\x1b[3J\x1b[H\x1b[2J")
+	fmt.Fprint(a.stdout, "\x1b[3J\x1b[2J\x1b[H")
 	fmt.Fprint(a.stdout, ui.RenderBanner(a.bannerInfo(), a.term.Color()))
 	if a.docked && a.opts.Inline {
 		fmt.Fprintln(a.stdout)

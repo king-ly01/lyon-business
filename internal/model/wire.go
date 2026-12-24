@@ -994,13 +994,13 @@ func matchesImageMagic(mime string, b []byte) bool {
 // thinkingBudget maps an effort to the thinking token budget native APIs use.
 func thinkingBudget(effort string) int {
 	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case "low":
+	case "minimal", "low":
 		return 1024
 	case "medium":
 		return 4096
 	case "high":
 		return 8192
-	case "max":
+	case "xhigh", "max":
 		return 16384
 	}
 	return 0

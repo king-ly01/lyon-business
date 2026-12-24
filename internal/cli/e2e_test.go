@@ -411,7 +411,7 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 		srv.URL + "/chat/completions\r" +
 		"\r" +
 		"e2e-init\r" +
-		"e2e-secret-token\r" +
+		"e2e-secret-token\r\r" +
 		"/models\r\x1b[B\r\r" +
 		"/permissions\r\r\x1b[B\r\x1b[A\r" +
 		"/permissions\r\x1b[B\r\x1b[B\x1b[B\r\x1b[A\r" +
@@ -498,7 +498,7 @@ func TestE2EInteractiveREPLLifecycle(t *testing.T) {
 		"Language: zh-TW",
 		"Model: e2e-beta",
 		"Permissions: read=allow write=allow shell=allow web=deny mcp=ask",
-		"\x1b[H\x1b[2J",
+		"\x1b[3J\x1b[2J\x1b[H",
 		"再見！",
 	} {
 		if !strings.Contains(out1, want) {

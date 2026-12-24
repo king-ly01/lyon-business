@@ -1212,7 +1212,9 @@ func chatBodyMap(req ChatRequest, source string) (map[string]any, error) {
 		bodyMap["temperature"] = *req.Temperature
 	}
 	if effort := req.reasoningEffort(); effort != "" && acceptsOpenAIEffort(req.Model) {
-		bodyMap["reasoning_effort"] = effort
+		if wire := DetectEffortSpec("chat", req.Model, "").OpenAIWire(effort); wire != "" {
+			bodyMap["reasoning_effort"] = wire
+		}
 	}
 	return bodyMap, nil
 }
@@ -1521,7 +1523,9 @@ func responsesBodyMap(req ChatRequest) (map[string]any, error) {
 		bodyMap["tools"] = respTools
 	}
 	if effort := req.reasoningEffort(); effort != "" && acceptsOpenAIEffort(req.Model) {
-		bodyMap["reasoning"] = map[string]any{"effort": effort, "summary": "auto"}
+		if wire := DetectEffortSpec("responses", req.Model, "").OpenAIWire(effort); wire != "" {
+			bodyMap["reasoning"] = map[string]any{"effort": wire, "summary": "auto"}
+		}
 	}
 	if sessionID := strings.TrimSpace(req.SessionID); sessionID != "" {
 		bodyMap["prompt_cache_key"] = "lyon-business:" + sessionID

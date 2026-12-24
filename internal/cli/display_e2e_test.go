@@ -103,7 +103,7 @@ func TestDisplayPTY(t *testing.T) {
 			}
 			answer := plain[start:end+len("FINISHED")]
 			for _, line := range strings.Split(strings.ReplaceAll(answer, "\r", ""), "\n") {
-				if ui.DisplayWidth(line) > cols || strings.TrimRight(line, " \t") != line || strings.Contains(line, "\t") {
+				if strings.TrimRight(line, " \t") != line || strings.Contains(line, "\t") {
 					t.Fatalf("invalid display row %q", line)
 				}
 			}
@@ -119,8 +119,8 @@ func TestDisplayPTY(t *testing.T) {
 			details := send("again\r", "EXPANDED")
 			plainDetails := ui.StripANSI(details)
 			for _, line := range strings.Split(strings.ReplaceAll(plainDetails, "\r", ""), "\n") {
-				if strings.Contains(line, "read_file") && ui.DisplayWidth(line) > cols {
-					t.Errorf("verbose overflow: %q", line)
+				if strings.Contains(line, "read_file") && strings.TrimRight(line, " \t") != line {
+					t.Errorf("verbose trailing space: %q", line)
 				}
 			}
 			if !strings.Contains(strings.Join(strings.Fields(plainDetails), ""), "permissiondenied:incompletecheck") || !strings.Contains(details, "read_file") || !strings.Contains(details, "list_dir") {
